@@ -1,0 +1,31 @@
+{
+  "name": "counsel-probe",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Platform probe Office Add-in (developer test tool, not product code)",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json && vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.node.json",
+    "certs": "office-addin-dev-certs install",
+    "validate": "office-addin-manifest validate manifest-word.xml && office-addin-manifest validate manifest-outlook.xml",
+    "start:word": "office-addin-debugging start manifest-word.xml desktop --app word",
+    "start:word:web": "office-addin-debugging start manifest-word.xml web --app word --document \"$WORD_DOC_URL\"",
+    "stop": "office-addin-debugging stop manifest-word.xml",
+    "report": "node scripts/report.mjs",
+    "icons": "node scripts/make-icons.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "@types/office-js": "^1.0.618",
+    "@vitejs/plugin-basic-ssl": "^2.3.0",
+    "office-addin-debugging": "^7.0.1",
+    "office-addin-dev-certs": "^3.0.1",
+    "office-addin-dev-settings": "^4.0.1",
+    "office-addin-manifest": "^3.0.1",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0"
+  }
+}

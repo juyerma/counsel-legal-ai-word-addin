@@ -1,0 +1,9 @@
+node_modules
+dist
+.counsel/
+**/.env
+probe/results/*.json
+probe/results/**/REPORT.md
+test-results
+playwright-report
+packages/agent/spikes/out

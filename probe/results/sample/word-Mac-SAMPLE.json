@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "sample": true,
+  "probeVersion": "0.1.0",
+  "runId": "00000000-sample-0000",
+  "startedAt": "2026-12-04T00:00:00.000Z",
+  "finishedAt": "2026-12-04T00:01:00.000Z",
+  "host": "Word",
+  "platform": "Mac",
+  "officeVersion": "SAMPLE",
+  "userAgent": "SAMPLE — fabricated to test scripts/report.mjs; not a real result",
+  "requirementSets": { "WordApi 1.6": true, "WordApi 1.7": true, "WordApiDesktop 1.4": false },
+  "results": [
+    { "id": "env.capabilities", "title": "Capabilities", "status": "info", "ms": 3, "summary": "SAMPLE", "data": null, "startedAt": "2026-12-04T00:00:00.000Z" },
+    { "id": "word.text.model", "title": "Text model", "status": "info", "ms": 40, "summary": "SAMPLE: Word tokens == our tokens in 1/2; mismatch: F_FIELD", "data": { "fixtures": [ { "key": "F_PLAIN", "tokensMatch": true }, { "key": "F_FIELD", "tokensMatch": false } ] }, "startedAt": "2026-12-04T00:00:01.000Z" },
+    { "id": "word.offsets.mapping", "title": "Offsets", "status": "info", "ms": 900, "summary": "SAMPLE: A 1/2, B 1/2, C n/a", "data": { "results": [
+      { "strategy": "A", "case": "plain.replace", "ok": true, "syncs": 2, "ms": 30, "protected": { "survived": true } },
+      { "strategy": "A", "case": "field.adjacent", "ok": false, "skipped": "tokenMismatch" },
+      { "strategy": "B", "case": "plain.replace", "ok": true, "syncs": 2, "ms": 25 },
+      { "strategy": "B", "case": "field.adjacent", "ok": false, "error": { "code": "GeneralException" } },
+      { "strategy": "C", "case": "plain.replace", "ok": false, "skipped": "WordApiDesktop 1.4 not supported" }
+    ] }, "startedAt": "2026-12-04T00:00:02.000Z" },
+    { "id": "word.batch.partialFailure", "title": "Partial failure", "status": "info", "ms": 50, "summary": "SAMPLE", "data": null, "error": { "kind": "OfficeExtension.Error", "code": "ItemNotFound", "message": "SAMPLE" }, "startedAt": "2026-12-04T00:00:03.000Z" }
+  ]
+}
