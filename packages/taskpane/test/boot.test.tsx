@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BootGate } from "../src/app/BootGate";
 import { bootHost, loadServiceConfig, type HostContext } from "../src/boot/boot";
@@ -39,6 +39,7 @@ function configFetch(initialStatus: number) {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   delete testWindow.Office;
   delete window.__counselFake;
   setSearch("");
@@ -138,5 +139,42 @@ describe("BootGate", () => {
 
     expect(await screen.findByText(t("boot.updateOffice"))).toBeTruthy();
     expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
+  });
+});
+
+describe("BootGate mock scenario", () => {
+  /** Boots a host in `mode`, asks a question, and returns the `x-mock-scenario` header the run was created with. */
+  async function scenarioHeaderFor(mode: HostContext["mode"]): Promise<string | null> {
+    setSearch("?fake=1");
+    const host: HostContext = { ...(await bootHost(window)), mode };
+    const fetchMock = vi.fn<typeof fetch>(() => Promise.resolve(new Response("", { status: 503 })));
+    vi.stubGlobal("fetch", fetchMock);
+    render(
+      <BootGate
+        boot={() => Promise.resolve(host)}
+        loadConfig={() => Promise.resolve({ apiBase: "/api/v1", devToken: "tok" })}
+        scenario="tool-error"
+      />,
+    );
+
+    fireEvent.change(await screen.findByRole("textbox", { name: t("ask.placeholder") }), {
+      target: { value: "What is the term?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: t("ask.submit") }));
+
+    const createRun = await waitFor(() => {
+      const call = fetchMock.mock.calls.find(([input]) => input === "/api/v1/runs");
+      expect(call).toBeDefined();
+      return call;
+    });
+    return new Headers(createRun?.[1]?.headers).get("x-mock-scenario");
+  }
+
+  it("sends the scenario with runs in fake mode", async () => {
+    expect(await scenarioHeaderFor("fake")).toBe("tool-error");
+  });
+
+  it("never sends the scenario in Office mode", async () => {
+    expect(await scenarioHeaderFor("office")).toBeNull();
   });
 });

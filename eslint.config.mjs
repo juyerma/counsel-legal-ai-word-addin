@@ -3,7 +3,13 @@ import { defineConfig, globalIgnores } from "eslint/config";
 import tseslint from "typescript-eslint";
 
 export default defineConfig(
-  globalIgnores(["probe/**", "**/dist/**", "**/node_modules/**"]),
+  globalIgnores([
+    "probe/**",
+    "**/dist/**",
+    "**/node_modules/**",
+    "**/test-results/**",
+    "**/playwright-report/**",
+  ]),
   js.configs.recommended,
   tseslint.configs.recommendedTypeChecked,
   {

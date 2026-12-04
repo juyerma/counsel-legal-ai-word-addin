@@ -1,0 +1,86 @@
+# Counsel
+
+An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service, and the
+model reads the live document through tools that run in the pane. This milestone (M1) runs an "Ask" round trip
+with a scripted mock model; real providers arrive later.
+
+| Package | What it is |
+|---|---|
+| `packages/shared` | Contracts (runs, tools, events) and the SSE encoder/parser |
+| `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000` |
+| `packages/office-gateway` | Office.js document tools, and the fake Word document used in fake mode |
+| `packages/taskpane` | Task pane (React + Fluent UI, Vite) on `https://localhost:3000` |
+| `packages/e2e` | Playwright end-to-end tests |
+
+## Prerequisites
+
+- Node ≥ 22.12
+- For Word: Microsoft Word on Mac (desktop)
+
+```sh
+npm install
+```
+
+## Run in a browser (fake mode)
+
+```sh
+npm run dev:fake
+```
+
+Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
+with an in-memory mutual NDA, and the agent answers with its mock runner. To try the mock runner's failure
+paths, add `&scenario=tool-error`, `tool-timeout`, `pane-disconnect` or `slow` to the URL (fake mode only).
+
+`dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
+
+## Run in Word on Mac
+
+Once, trust the Office dev certificate (asks for your password):
+
+```sh
+npx office-addin-dev-certs install
+```
+
+Then start the agent and the pane, and sideload the add-in into Word:
+
+```sh
+npm run dev
+npx office-addin-debugging start packages/taskpane/manifests/word.xml desktop --app word
+```
+
+In Word, open a document and choose **Home → Counsel**.
+
+The pane proxies `/api` to the agent, so both share one origin. The agent writes a fresh dev token to
+`.counsel/dev-token` at every start, and the pane picks it up from `/config.json`.
+
+## Keys
+
+Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start from the template:
+
+```sh
+cp packages/agent/.env.example packages/agent/.env
+```
+
+Only the `mock` provider runs today; real providers (GitHub Copilot, Anthropic, OpenAI) arrive later. The
+Copilot SDK spike uses the same keys:
+
+```sh
+npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>
+```
+
+See [`packages/agent/spikes/README.md`](packages/agent/spikes/README.md).
+
+## Checks
+
+```sh
+npm test            # Vitest, every package except e2e
+npm run typecheck
+npm run lint
+npm run e2e         # Playwright, Chromium; starts `npm run dev:fake` (outside CI, reuses a running dev server)
+```
+
+Before the first `npm run e2e`, install the browser: `npx playwright install chromium`.
+
+## Docs
+
+- [Platform probe](probe/README.md): a throwaway add-in that checks Office API behaviour on each client

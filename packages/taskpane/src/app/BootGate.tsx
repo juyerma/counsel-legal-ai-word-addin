@@ -19,6 +19,8 @@ export type BootGateProps = {
   /** Boots the host once; Retry only reloads the service config. */
   boot: () => Promise<HostContext>;
   loadConfig: () => Promise<ServiceConfig>;
+  /** Mock runner scenario (`?scenario=`); passed on only when the host booted in fake mode. */
+  scenario?: string;
 };
 
 type BootState =
@@ -33,7 +35,7 @@ function hostBlocker(host: HostContext): string | undefined {
   return undefined;
 }
 
-export function BootGate({ boot, loadConfig }: BootGateProps) {
+export function BootGate({ boot, loadConfig, scenario }: BootGateProps) {
   const [state, setState] = useState<BootState>({ status: "booting" });
   const [attempt, setAttempt] = useState(0);
   const hostPromise = useRef<Promise<HostContext> | null>(null);
@@ -76,7 +78,7 @@ export function BootGate({ boot, loadConfig }: BootGateProps) {
   return (
     <FluentProvider theme={state.host?.theme === "dark" ? webDarkTheme : webLightTheme}>
       {state.status === "ready" ? (
-        <App host={state.host} api={state.api} />
+        <App host={state.host} api={state.api} scenario={state.host.mode === "fake" ? scenario : undefined} />
       ) : state.status === "blocked" ? (
         <MessageBar intent={state.retry ? "error" : "warning"} layout="multiline">
           <MessageBarBody>{t(state.messageKey)}</MessageBarBody>
