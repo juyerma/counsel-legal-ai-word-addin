@@ -12,7 +12,7 @@ import type { Capabilities } from "../capabilities";
 import type { WriteQueue } from "../queue/writeQueue";
 import { queueCanonicalText } from "./canonicalText";
 import type { CitationOutcome, WordDocumentPort } from "./documentPort";
-import { locateParagraphs, PAGE_SIZE, pageParagraphs, type LocatedParagraph } from "./locate";
+import { locateParagraphs, PAGE_SIZE, pageParagraphs, queueIdentityCheck, type LocatedParagraph } from "./locate";
 import { buildOutline, headingLevel, type OutlineSource } from "./outline";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "./runWord";
 import { escapeWordSearch, escapeWordSearchPrefix } from "./searchEscape";
@@ -70,9 +70,16 @@ async function readLocated(
   sync: () => Promise<void>,
   caps: Capabilities,
 ): Promise<ParagraphRead[]> {
-  const pending = located.map((l) => ({ located: l, details: queueDetails(l.paragraph, caps) }));
+  const pending = located.map((l) => ({
+    located: l,
+    check: queueIdentityCheck(l),
+    details: queueDetails(l.paragraph, caps),
+  }));
   if (pending.length > 0) await sync();
-  return pending.map(({ located: l, details }) => toParagraphRead(l, details()));
+  return pending.map(({ located: l, check, details }) => {
+    check();
+    return toParagraphRead(l, details());
+  });
 }
 
 /** The snippet for the `nth` hit Word reported in this paragraph, found again in the canonical text. */
@@ -97,11 +104,19 @@ export function createOfficeWordDocument(deps: OfficeWordDocumentDeps): WordDocu
           paragraphCount = skip + items.length;
           const candidates = items.flatMap((paragraph, i) =>
             paragraph.isListItem || headingLevel(paragraph.styleBuiltIn, paragraph.style) !== undefined
-              ? [{ paragraph, ordinal: skip + i, details: queueDetails(paragraph, caps) }]
+              ? [
+                  {
+                    paragraph,
+                    ordinal: skip + i,
+                    check: queueIdentityCheck({ paragraph, ordinal: skip + i }),
+                    details: queueDetails(paragraph, caps),
+                  },
+                ]
               : [],
           );
           if (candidates.length > 0) await sync();
-          for (const { paragraph, ordinal, details } of candidates) {
+          for (const { paragraph, ordinal, check, details } of candidates) {
+            check();
             const { text, list } = details();
             sources.push({
               pid: paragraph.uniqueLocalId,
@@ -186,8 +201,10 @@ export function createOfficeWordDocument(deps: OfficeWordDocumentDeps): WordDocu
         const located = (await locateParagraphs(ctx, sync, new Set([pid]), "uniqueLocalId")).get(pid);
         if (!located) return "missing";
         const { paragraph } = located;
+        const check = queueIdentityCheck(located);
         const readText = queueCanonicalText(paragraph, caps);
         await sync();
+        check();
         const quoted = quote.length > 0 && readText().includes(quote);
         if (quoted) {
           const matches = paragraph.search(escapeWordSearchPrefix(quote), { matchCase: true });

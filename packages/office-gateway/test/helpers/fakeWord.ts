@@ -21,6 +21,13 @@ export type FakeParagraph = {
 export type FakeWordInit = {
   paragraphs: FakeParagraph[];
   selection?: { pids: string[]; text: string };
+  /**
+   * Simulates a host that doesn't return an absolute `_Index` for `$skip` pages. Paragraphs have no id, so
+   * Office.js addresses a collection item as `GetItemAt(index)`; without `_Index` that index is the item's
+   * position within its page. Items of a `body.paragraphs` page loaded with skip > 0 keep the values loaded
+   * with the page, but later loads and methods on them reach the paragraph at their index within the page.
+   */
+  relativeSkipIndexes?: boolean;
 };
 
 export type FakeLoad = { select: string[]; top?: number; skip?: number };
@@ -215,9 +222,9 @@ class FakeParagraphProxy {
     readonly model: FakeParagraph,
   ) {}
 
-  /** Called while a sync runs, for fields a collection load selected. */
-  setLoaded(fields: string[]): void {
-    for (const field of fields) this.#loaded.set(field, paragraphField(this.model, field));
+  /** Called while a sync runs, for fields a collection load selected (from `source`, which defaults to `model`). */
+  setLoaded(fields: string[], source: FakeParagraph = this.model): void {
+    for (const field of fields) this.#loaded.set(field, paragraphField(source, field));
   }
 
   load(arg: LoadArg): this {
@@ -289,10 +296,12 @@ class FakeParagraphCollection {
     if (this.isBody) this.ctx.world.log.bodyPageLoads.push(load);
     this.ctx.queue(() => {
       const skip = load.skip ?? 0;
-      const page = this.source().slice(skip, load.top === undefined ? undefined : skip + load.top);
-      this.#items = page.map((model) => {
-        const p = new FakeParagraphProxy(this.ctx, model);
-        p.setLoaded(load.select);
+      const all = this.source();
+      const page = all.slice(skip, load.top === undefined ? undefined : skip + load.top);
+      const relative = this.isBody && skip > 0 && this.ctx.world.init.relativeSkipIndexes === true;
+      this.#items = page.map((model, i) => {
+        const p = new FakeParagraphProxy(this.ctx, relative ? (all[i] ?? model) : model);
+        p.setLoaded(load.select, model);
         return p;
       });
     });

@@ -1,6 +1,7 @@
 import { hashText, OutlineResult, ReadParagraphsResult, SearchResult, SelectionResult } from "@counsel/shared";
 import { expect, test } from "vitest";
 import type { Capabilities } from "../src/capabilities";
+import { CounselError } from "../src/errors";
 import { WriteQueue } from "../src/queue/writeQueue";
 import { createOfficeWordDocument } from "../src/word/officeWordDocument";
 import type { WordRunMetrics } from "../src/word/runWord";
@@ -154,6 +155,50 @@ test("no more than 2 syncs per page", async () => {
     [400, 400],
     [400, 800],
     [80, 900],
+  ]);
+});
+
+test("a paragraph proxy from a skip page that reaches another paragraph fails the read instead of returning its text", async () => {
+  const paragraphs = Array.from({ length: 1000 }, (_, i): FakeParagraph => ({
+    pid: `g${i}`,
+    text: `Paragraph ${i}`,
+    ...(i % 7 === 0 ? { list: { level: i % 2, listString: `${i}.` } } : {}),
+  }));
+  const mismatch = {
+    kind: "office",
+    officeCode: "ParagraphIndexMismatch",
+    retryable: false,
+    userMessageKey: "office.generic",
+  };
+
+  const broken = open({ paragraphs, relativeSkipIndexes: true });
+  const rangeError: unknown = await broken.doc.readParagraphs({ fromOrdinal: 450, count: 5 }).catch((e: unknown) => e);
+  expect(rangeError).toBeInstanceOf(CounselError);
+  expect(rangeError).toMatchObject(mismatch);
+  const { message, debug } = rangeError as CounselError;
+  expect(JSON.stringify({ message, debug })).not.toMatch(/Paragraph \d/);
+  await expect(broken.doc.readParagraphs({ pids: ["g450"] })).rejects.toMatchObject(mismatch);
+  await expect(broken.doc.selectCitation("g450", "Paragraph 450")).rejects.toMatchObject(mismatch);
+  expect(broken.log.selected).toBeNull();
+  await expect(broken.doc.getOutline({ maxItems: 500 })).rejects.toMatchObject(mismatch);
+
+  const healthy = open({ paragraphs });
+  const range = await healthy.doc.readParagraphs({ fromOrdinal: 450, count: 2 });
+  expect(range.paragraphs).toMatchObject([
+    { pid: "g450", ordinal: 450, text: "Paragraph 450" },
+    { pid: "g451", ordinal: 451, text: "Paragraph 451" },
+  ]);
+  expect(await healthy.doc.readParagraphs({ pids: ["g450"] })).toMatchObject({
+    paragraphs: [{ pid: "g450", ordinal: 450, text: "Paragraph 450" }],
+  });
+  await expect(healthy.doc.selectCitation("g450", "Paragraph 450")).resolves.toBe("selected");
+  expect(healthy.log.selected).toEqual({ pid: "g450", text: "Paragraph 450" });
+  expect((await healthy.doc.getOutline({ maxItems: 500 })).paragraphCount).toBe(1000);
+  expect(healthy.metrics.map((m) => [m.label, m.syncs])).toEqual([
+    ["read_paragraphs", 2],
+    ["read_paragraphs", 3],
+    ["select_citation", 5],
+    ["get_outline", 6],
   ]);
 });
 

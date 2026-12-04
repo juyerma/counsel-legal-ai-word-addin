@@ -1,3 +1,5 @@
+import { CounselError } from "../errors";
+
 /** Paragraphs per page when paging `body.paragraphs`. */
 export const PAGE_SIZE = 400;
 
@@ -22,6 +24,27 @@ export async function pageParagraphs(
     const more = await onPage(items, skip);
     if (!more || items.length < pageSize) return;
   }
+}
+
+/**
+ * Queues a reload of `uniqueLocalId` on a paragraph found while paging, in the batch the caller syncs next anyway,
+ * and returns a check to call after that sync. Paragraphs have no id, so Office.js addresses a collection item
+ * by index; a host that addressed the items of a skip page by their index within the page would silently hand
+ * back another paragraph's text. The check throws instead.
+ */
+export function queueIdentityCheck({ paragraph, ordinal }: LocatedParagraph): () => void {
+  const expected = paragraph.uniqueLocalId;
+  paragraph.load("uniqueLocalId");
+  return () => {
+    if (paragraph.uniqueLocalId === expected) return;
+    throw new CounselError({
+      kind: "office",
+      officeCode: "ParagraphIndexMismatch",
+      retryable: false,
+      userMessageKey: "office.generic",
+      debug: { ordinal },
+    });
+  };
 }
 
 function withField(select: string, field: string): string {
