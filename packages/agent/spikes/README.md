@@ -30,9 +30,13 @@ the evidence behind them: advertised tool names, permission requests, executed t
 warnings and the disk scan. Nothing printed or saved contains keys, document text or prompts. The exit code is 1
 if any check fails.
 
-Without a provider's key (or BYOK model), the checks that need a model are **SKIPPED** with "missing key".
-`start` still runs, and `session` and `advertisedTools` run as a *keyless probe*: the session is created with
-no credentials and no model call is made.
+Without a provider's key (or BYOK model), every check except `start` is **SKIPPED** with "missing key".
+The one exception: `diskConfinement` still FAILs if run data leaks outside the root, or the root can't be
+deleted.
+
+`session` and `advertisedTools` still run as a *keyless probe*: the session is created with no credentials and
+no model call is made. The probe's result goes in the detail ("keyless probe OK: …"), but the check stays
+SKIPPED, because a placeholder model isn't gate evidence.
 
 ## Checks
 
@@ -46,7 +50,7 @@ no credentials and no model call is made.
 | `streaming` | At least 2 `assistant.message_delta` events arrive before `session.idle`. |
 | `abort` | After the first delta of a long essay, `session.abort()` yields `session.idle` or `abort` within 5 s. |
 | `noGitHubAuth` (BYOK only) | The edit turn completes with no GitHub token anywhere and GitHub `isAuthenticated=false`. |
-| `diskConfinement` | After `disconnect()` and `stop()`, the canary appears in no file outside the temporary root; the root is then deleted. |
+| `diskConfinement` | After `disconnect()` and `stop()`: the canary is in at least one file under the temporary root (otherwise the run is inconclusive and FAILs), and in no file outside it; neither the root's name nor the session id appears in any file outside it; and the root is then deleted. |
 
 ## Lockdown settings
 
@@ -68,9 +72,10 @@ only at files modified since the spike started.
 - **Baseline.** Other Copilot CLI sessions on the machine may already mention the canary (for example, a session
   that read this task). At start the spike counts the canary in files modified in the previous 24 hours. A file
   counts as a leak only if it is new or its count grew.
-- **Run marker.** The temporary root's random name is also searched; each leak says whether that file contains
-  it too.
-- If a leak is in a Copilot CLI file such as `~/.copilot/session-store.db-wal` and has no run marker, it is
-  probably another Copilot CLI session writing its own history. Close those sessions and rerun.
+- **Run marker and session id.** The temporary root's random name and the session id are unique to the run, so
+  any file outside the root that contains either is a FAIL, whatever the baseline. The detail also reports how
+  many `~/.copilot` files changed during the run.
+- If a canary hit is in a Copilot CLI file such as `~/.copilot/session-store.db-wal`, with no run marker or
+  session id, it is probably another Copilot CLI session writing its own history. Close those sessions and rerun.
 - The canary is built at runtime, so neither the script nor tsx's compile cache in the temp directory contains it.
 - The search is for UTF-8 text; content written compressed or encrypted would not be found.

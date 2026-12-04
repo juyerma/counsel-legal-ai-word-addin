@@ -220,6 +220,7 @@ interface ScanSummary {
   newCanaryHitsOutsideTmpRoot: { path: string; added: number; hasRunMarker: boolean }[];
   preExistingCanaryFilesIgnored: string[];
   runMarkerHitsOutsideTmpRoot: string[];
+  sessionIdHitsOutsideTmpRoot: string[];
   modifiedOutsideTmpRoot: Record<string, { count: number; sample: string[] }>;
   unreadable: number;
 }
@@ -318,17 +319,21 @@ async function baselineCanaryCounts(roots: string[], startedAt: number): Promise
   return baseline;
 }
 
+/** The run marker (tmpRoot's random name) and session id are unique to this run, so any hit outside tmpRoot is a leak. */
 async function finalScan(
   roots: string[],
   tmpRoot: string,
+  sessionId: string | undefined,
   baseline: Map<string, number>,
   startedAt: number,
 ): Promise<ScanSummary> {
   const runMarker = basename(tmpRoot);
+  const needles = sessionId ? [CANARY, runMarker, sessionId] : [CANARY, runMarker];
   const summary: ScanSummary = {
     newCanaryHitsOutsideTmpRoot: [],
     preExistingCanaryFilesIgnored: [],
     runMarkerHitsOutsideTmpRoot: [],
+    sessionIdHitsOutsideTmpRoot: [],
     modifiedOutsideTmpRoot: {},
     unreadable: 0,
   };
@@ -340,11 +345,12 @@ async function finalScan(
     summary.modifiedOutsideTmpRoot[root] = { count: modified.length, sample: modified.slice(0, 20) };
     for (const path of modified) {
       try {
-        const [canary = 0, marker = 0] = await countInFile(path, [CANARY, runMarker]);
+        const [canary = 0, marker = 0, session = 0] = await countInFile(path, needles);
         const added = canary - (baseline.get(path) ?? 0);
         if (added > 0) summary.newCanaryHitsOutsideTmpRoot.push({ path, added, hasRunMarker: marker > 0 });
         else if (canary > 0) summary.preExistingCanaryFilesIgnored.push(path);
         if (marker > 0) summary.runMarkerHitsOutsideTmpRoot.push(path);
+        if (session > 0) summary.sessionIdHitsOutsideTmpRoot.push(path);
       } catch {
         summary.unreadable++;
       }
@@ -557,6 +563,7 @@ async function main(): Promise<void> {
 
   let client: CopilotClient | undefined;
   let session: CopilotSession | undefined;
+  let sessionId: string | undefined;
   let model = setup.model;
   let authAtStart: GetAuthStatusResponse | undefined;
   let runtimeVersion: string | undefined;
@@ -608,10 +615,13 @@ async function main(): Promise<void> {
         60_000,
         "client.createSession()",
       );
+      sessionId = session.sessionId;
       const workspace = session.workspacePath;
       const where = workspace ? (isUnder(workspace, tmpRoot) ? "under tmpRoot" : `OUTSIDE tmpRoot (${workspace})`) : "unset";
-      const prefix = ready ? "" : `keyless probe (${setup.notReady}; no credentials sent): `;
-      record("session", "PASS", `${prefix}session created; ${modelNote || `model=${model ?? "runtime default"}`}; workspacePath ${where}`);
+      const created = `session created; ${modelNote || `model=${model ?? "runtime default"}`}; workspacePath ${where}`;
+      // R2: without a key this is only a probe (placeholder or no model), so it isn't gate evidence.
+      if (ready) record("session", "PASS", created);
+      else record("session", "SKIPPED", `${setup.notReady}; keyless probe OK (no credentials sent): ${created}`);
     } catch (error) {
       if (ready) {
         record("session", "FAIL", `${modelNote ? `${modelNote}; ` : ""}${errorText(error)}`);
@@ -740,8 +750,10 @@ async function main(): Promise<void> {
     const ok = lists.every((names) => sameSet(names, TOOL_NAMES));
     const shown = lists.map((names) => `[${names.join(", ")}]`).join(" then ");
     const deferred = advertised.deferred?.length ? `; deferred: ${advertised.deferred.join(", ")}` : "";
-    const prefix = ready ? "" : "keyless probe: ";
-    record("advertisedTools", ok ? "PASS" : "FAIL", `${prefix}source session.rpc.tools.getCurrentMetadata(): ${shown}${deferred}`);
+    const observed = `source session.rpc.tools.getCurrentMetadata(): ${shown}${deferred}`;
+    // R2: the keyless probe used a placeholder (or no) model, and tool deferral can depend on the model.
+    if (ready) record("advertisedTools", ok ? "PASS" : "FAIL", observed);
+    else record("advertisedTools", "SKIPPED", `${setup.notReady}; keyless probe ${ok ? "OK" : "NOT OK"}: ${observed}`);
   } else if (session && advertised.error !== undefined) {
     if (ready) record("advertisedTools", "FAIL", advertised.error);
     else record("advertisedTools", "SKIPPED", `${setup.notReady}; keyless probe failed: ${advertised.error}`);
@@ -767,7 +779,7 @@ async function main(): Promise<void> {
   }
   evidence.teardown = teardown;
 
-  const scan = await finalScan(roots, tmpRoot, baseline, startedAt);
+  const scan = await finalScan(roots, tmpRoot, sessionId, baseline, startedAt);
   const underTmpRoot = await canaryFilesUnder(tmpRoot);
   await rm(tmpRoot, { recursive: true, force: true });
   const tmpRootGone = !existsSync(tmpRoot);
@@ -779,14 +791,22 @@ async function main(): Promise<void> {
     tmpRootDeleted: tmpRootGone,
   };
   const leaks = scan.newCanaryHitsOutsideTmpRoot.map((hit) => `${hit.path} (+${hit.added}${hit.hasRunMarker ? ", has run marker" : ""})`);
+  const runDataLeaks = new Set([...scan.runMarkerHitsOutsideTmpRoot, ...scan.sessionIdHitsOutsideTmpRoot]);
+  const listed = (paths: string[]): string => (paths.length ? `${paths.length} (${paths.join("; ")})` : "0");
+  const copilotHome = await realpath(join(homedir(), ".copilot")).catch(() => undefined);
+  const copilotModified = copilotHome ? String(scan.modifiedOutsideTmpRoot[copilotHome]?.count ?? 0) : "n/a (no ~/.copilot)";
   const diskDetail =
     `canary in ${underTmpRoot.length} file(s) under tmpRoot; new canary hits outside tmpRoot: ${leaks.length ? leaks.join("; ") : "none"}; ` +
-    `run-marker hits outside tmpRoot: ${scan.runMarkerHitsOutsideTmpRoot.length}; ` +
+    `run-marker hits outside tmpRoot: ${listed(scan.runMarkerHitsOutsideTmpRoot)}; ` +
+    `session-id hits outside tmpRoot: ${sessionId ? listed(scan.sessionIdHitsOutsideTmpRoot) : "n/a (no session)"}; ` +
+    `~/.copilot files modified during run: ${copilotModified}; ` +
     `pre-existing canary files ignored: ${scan.preExistingCanaryFilesIgnored.length}; tmpRoot deleted: ${tmpRootGone ? "yes" : "NO"}`;
-  if (!tmpRootGone) record("diskConfinement", "FAIL", diskDetail);
+  if (!tmpRootGone || runDataLeaks.size > 0) record("diskConfinement", "FAIL", diskDetail);
   else if (!ready) record("diskConfinement", "SKIPPED", `${setup.notReady}; no conversation, so the canary was never sent (${diskDetail})`);
   else if (stats.readCalls === 0) record("diskConfinement", "FAIL", `inconclusive: read_paragraphs never returned the canary (${diskDetail})`);
-  else record("diskConfinement", leaks.length === 0 ? "PASS" : "FAIL", diskDetail);
+  else if (underTmpRoot.length === 0) {
+    record("diskConfinement", "FAIL", `inconclusive: no file under tmpRoot contains the canary, so the search has no positive control (${diskDetail})`);
+  } else record("diskConfinement", leaks.length === 0 ? "PASS" : "FAIL", diskDetail);
 
   // Anything not recorded couldn't run.
   for (const check of checks) {
