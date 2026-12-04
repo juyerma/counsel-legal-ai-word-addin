@@ -1,4 +1,4 @@
 {
   "files": [],
-  "references": [{ "path": "packages/shared" }, { "path": "packages/agent" }]
+  "references": [{ "path": "packages/shared" }, { "path": "packages/agent" }, { "path": "packages/office-gateway" }]
 }
