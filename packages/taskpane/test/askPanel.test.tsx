@@ -180,6 +180,40 @@ describe("Ask panel", () => {
     expect(api.cancelRun).toHaveBeenLastCalledWith("run-2");
   });
 
+  // WebKit (Word on Mac, Safari) fires compositionend before the committing keydown, which then has
+  // isComposing false and keyCode 229; other engines report isComposing true.
+  const imeKeys = [
+    { name: "isComposing", init: { isComposing: true } },
+    { name: "keyCode 229", init: { keyCode: 229 } },
+  ];
+
+  it.each(imeKeys)("Enter that commits an IME composition ($name) does not submit", async ({ init }) => {
+    const { api } = renderApp();
+    await settle();
+    fireEvent.change(prompt(), { target: { value: "契約の期間は" } });
+
+    let notPrevented = false;
+    await settle(() => {
+      notPrevented = fireEvent.keyDown(prompt(), { key: "Enter", ...init });
+    });
+
+    // The IME keeps the key: no newline suppression, no submit.
+    expect(notPrevented).toBe(true);
+    expect(api.createRun).not.toHaveBeenCalled();
+  });
+
+  it.each(imeKeys)("Escape that cancels an IME composition ($name) does not stop the run", async ({ init }) => {
+    const { api } = renderApp();
+    await settle();
+    await ask();
+    expect(stopButton()).not.toBeNull();
+
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Escape", ...init }));
+
+    expect(api.cancelRun).not.toHaveBeenCalled();
+    expect(stopButton()).not.toBeNull();
+  });
+
   it("renders answer as text even if it contains <img src=x onerror=alert(1)>", async () => {
     const { feed } = renderApp();
     await settle();

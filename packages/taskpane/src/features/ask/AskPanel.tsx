@@ -57,12 +57,18 @@ function useScope(doc: Pick<WordDocumentPort, "getSelection">) {
   return [scope, choose] as const;
 }
 
+/**
+ * The key belongs to an IME composition. WebKit (Word on Mac, Safari) fires compositionend before the keydown that
+ * commits or cancels it, so that keydown has `isComposing` false and only `keyCode` 229 gives it away.
+ */
+const isImeKey = (event: globalThis.KeyboardEvent) => event.isComposing || event.keyCode === 229;
+
 /** Esc stops the active run from anywhere in the pane. */
 function useEscapeToCancel(store: RunStore, active: boolean) {
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key === "Escape" && !event.defaultPrevented) void store.getState().cancel();
+      if (event.key === "Escape" && !event.defaultPrevented && !isImeKey(event)) void store.getState().cancel();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
@@ -106,7 +112,7 @@ export function AskPanel({ store, served, doc }: AskPanelProps) {
   };
 
   const onPromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing) return;
+    if (event.key !== "Enter" || event.shiftKey || isImeKey(event.nativeEvent)) return;
     event.preventDefault();
     submit();
   };
