@@ -1,0 +1,175 @@
+import {
+  CreateRunRequest,
+  encodeSseEvent,
+  SSE_HEARTBEAT,
+  ToolResultPayload,
+  type CreateRunResponse,
+  type RunEvent,
+} from "@counsel/shared";
+import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from "fastify";
+import type { AgentConfig } from "../config";
+import { sendApiError } from "../http/apiError";
+import type { AgentRunner, RunContext, RunnerRegistry } from "../runner/types";
+import { isTerminalEvent, type Run } from "./run";
+import { createRunStore } from "./runStore";
+import { ToolBridge } from "./toolBridge";
+
+interface RunParams {
+  Params: { id: string };
+}
+
+function countStats(run: Run): Extract<RunEvent, { type: "run.completed" }>["stats"] {
+  const count = (type: RunEvent["type"]): number => run.events.filter((entry) => entry.event.type === type).length;
+  return { toolCalls: count("tool.call"), citations: count("citation"), edits: 0, findings: 0 };
+}
+
+/**
+ * Starts the runner once the create handler has returned. A runner that ends without a terminal event completes
+ * the run; one that throws fails it.
+ */
+async function drive(run: Run, runner: AgentRunner, ctx: RunContext, log: FastifyBaseLogger): Promise<void> {
+  await Promise.resolve();
+  try {
+    await runner.run(ctx);
+    if (!run.terminal) run.emit({ type: "run.completed", stats: countStats(run) });
+  } catch (error) {
+    log.error({ runId: run.id, errName: error instanceof Error ? error.name : typeof error }, "runner failed");
+    run.fail("server_error", "Unexpected error");
+  }
+}
+
+/** `Last-Event-ID` as a non-negative integer; absent means 0, anything else is invalid. */
+function parseLastEventId(header: string | string[] | undefined): number | undefined {
+  if (header === undefined) return 0;
+  return typeof header === "string" && /^\d{1,15}$/.test(header) ? Number(header) : undefined;
+}
+
+/** Replays events after `lastEventId`, then streams live ones until the terminal event or the client leaves. */
+function streamEvents(run: Run, lastEventId: number, reply: FastifyReply, heartbeatMs: number): void {
+  const res = reply.raw;
+  // Hijacked responses skip Fastify's header handling, so headers set by hooks (x-correlation-id) are copied.
+  for (const [name, value] of Object.entries(reply.getHeaders())) {
+    if (value !== undefined) res.setHeader(name, value);
+  }
+  res.statusCode = 200;
+  res.setHeader("content-type", "text/event-stream; charset=utf-8");
+  res.setHeader("cache-control", "no-cache");
+  res.setHeader("x-accel-buffering", "no");
+  res.flushHeaders();
+
+  for (const { id, event } of run.events) if (id > lastEventId) res.write(encodeSseEvent(id, event));
+  if (run.terminal) {
+    res.end();
+    return;
+  }
+
+  run.attach();
+  const heartbeat = setInterval(() => res.write(SSE_HEARTBEAT), heartbeatMs);
+  const unsubscribe = run.subscribe(({ id, event }) => {
+    res.write(encodeSseEvent(id, event));
+    if (isTerminalEvent(event)) {
+      cleanup();
+      res.end();
+    }
+  });
+  let closed = false;
+  function cleanup(): void {
+    if (closed) return;
+    closed = true;
+    clearInterval(heartbeat);
+    unsubscribe();
+    run.detach();
+  }
+  res.on("close", cleanup);
+  // The client may have gone before the handler ran, in which case "close" has already fired.
+  if (res.destroyed) cleanup();
+}
+
+export function registerRunRoutes(
+  app: FastifyInstance,
+  deps: { config: AgentConfig; runners: RunnerRegistry },
+): void {
+  const { config, runners } = deps;
+  const store = createRunStore(config, app.log);
+  const bridge = new ToolBridge(config.toolTimeoutMs, app.log);
+
+  // Ends every open stream before Fastify closes connections, so `close()` never waits on SSE clients.
+  app.addHook("preClose", (done) => {
+    store.shutdown();
+    done();
+  });
+
+  app.post("/v1/runs", (request, reply) => {
+    const parsed = CreateRunRequest.safeParse(request.body);
+    if (!parsed.success) return sendApiError(reply, 400, "protocol_error", "Invalid run request");
+    const runRequest = parsed.data;
+    const provider = runRequest.provider ?? config.defaultProvider;
+    const runner = runners.get(provider);
+    if (runner === undefined) return sendApiError(reply, 400, "provider_unavailable", "Provider is not available");
+
+    const scenarioHeader = request.headers["x-mock-scenario"];
+    const scenario = typeof scenarioHeader === "string" ? scenarioHeader : undefined;
+    const run = store.create({ request: runRequest, provider, scenario });
+    run.emit({
+      type: "run.started",
+      runId: run.id,
+      mode: runRequest.mode,
+      provider,
+      ...(runRequest.model === undefined ? {} : { model: runRequest.model }),
+    });
+    request.log.info({ runId: run.id, provider, mode: runRequest.mode }, "run created");
+
+    const ctx: RunContext = {
+      runId: run.id,
+      request: runRequest,
+      scenario,
+      emit: (event) => run.emit(event),
+      fail: (code, message) => run.fail(code, message),
+      callTool: (name, args) => bridge.call(run, name, args),
+      served: run.served,
+      signal: run.signal,
+    };
+    void drive(run, runner, ctx, app.log);
+
+    const body: CreateRunResponse = { runId: run.id };
+    return reply.code(201).send(body);
+  });
+
+  app.get<RunParams>("/v1/runs/:id/events", (request, reply) => {
+    const run = store.get(request.params.id);
+    if (run === undefined) return sendApiError(reply, 404, "run_not_found", "Run not found");
+    const lastEventId = parseLastEventId(request.headers["last-event-id"]);
+    if (lastEventId === undefined) return sendApiError(reply, 400, "protocol_error", "Invalid Last-Event-ID");
+    reply.hijack();
+    streamEvents(run, lastEventId, reply, config.heartbeatMs);
+    return reply;
+  });
+
+  app.post<RunParams>("/v1/runs/:id/tool-results", (request, reply) => {
+    const run = store.get(request.params.id);
+    if (run === undefined) return sendApiError(reply, 404, "run_not_found", "Run not found");
+    const payload = ToolResultPayload.safeParse(request.body);
+    if (!payload.success) return sendApiError(reply, 400, "protocol_error", "Invalid tool result");
+
+    switch (bridge.deliver(run, payload.data)) {
+      case "run_finished":
+        return sendApiError(reply, 409, "run_finished", "Run has finished");
+      case "unknown_call":
+        return sendApiError(reply, 404, "protocol_error", "Unknown tool call");
+      case "already_resolved":
+        return sendApiError(reply, 409, "protocol_error", "Tool call already resolved");
+      case "accepted":
+        return reply.code(204).send();
+    }
+  });
+
+  app.post<RunParams>("/v1/runs/:id/cancel", (request, reply) => {
+    const run = store.get(request.params.id);
+    if (run === undefined) return sendApiError(reply, 404, "run_not_found", "Run not found");
+    if (!run.terminal) {
+      request.log.info({ runId: run.id }, "run cancelled");
+      run.cancel();
+    }
+    return reply.code(202).send();
+  });
+}

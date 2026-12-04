@@ -3,6 +3,7 @@ import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastif
 import type { AgentConfig } from "./config";
 import { sendApiError } from "./http/apiError";
 import { registerProviderRoutes } from "./routes/providers";
+import { registerRunRoutes } from "./runs/routes";
 import type { RunnerRegistry } from "./runner/types";
 
 export interface AppDeps {
@@ -38,6 +39,8 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     logger: deps.logger ?? false,
     genReqId: () => randomUUID(),
     requestIdHeader: false,
+    // SSE responses stay open; `close()` must not wait for them (the run store also ends them in preClose).
+    forceCloseConnections: true,
     // Malformed URLs (e.g. "/v1/%zz") are rejected before onRequest and the error handler run.
     frameworkErrors: (error, request, reply) => {
       request.log.info({ errCode: error.code }, "rejected request");
@@ -71,6 +74,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/v1/health", () => ({ ok: true }));
   registerProviderRoutes(app, deps);
+  registerRunRoutes(app, deps);
 
   return app;
 }
