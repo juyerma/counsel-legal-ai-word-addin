@@ -8,5 +8,6 @@
     "lib": ["ES2022", "DOM"],
     "types": ["office-js"]
   },
-  "include": ["src", "test"]
+  "include": ["src", "test"],
+  "references": [{ "path": "../shared" }]
 }

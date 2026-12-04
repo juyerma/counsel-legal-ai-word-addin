@@ -6,6 +6,9 @@
   "exports": {
     ".": "./src/index.ts"
   },
+  "dependencies": {
+    "@counsel/shared": "0.0.0"
+  },
   "devDependencies": {
     "@types/office-js": "1.0.618"
   }
