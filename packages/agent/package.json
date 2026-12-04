@@ -1,0 +1,17 @@
+{
+  "name": "@counsel/agent",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "spike:sdk": "tsx spikes/copilot-sdk.spike.ts"
+  },
+  "dependencies": {
+    "@microsoft/copilot-sdk": "2.0.4",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "25.9.12",
+    "tsx": "4.23.15"
+  }
+}
