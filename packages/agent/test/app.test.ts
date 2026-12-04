@@ -75,6 +75,12 @@ describe("error bodies", () => {
     expectApiError(res, 404, "protocol_error");
   });
 
+  it("malformed URL → 400 protocol_error without echoing the path", async () => {
+    const res = await makeApp().inject({ method: "GET", url: "/v1/%zz", headers: auth });
+    expectApiError(res, 400, "protocol_error");
+    expect(res.body).not.toContain("%zz");
+  });
+
   it("thrown error → 500 server_error without echoing the error message", async () => {
     const a = makeApp();
     a.get("/v1/boom", () => {

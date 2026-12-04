@@ -38,6 +38,12 @@ export function buildApp(deps: AppDeps): FastifyInstance {
     logger: deps.logger ?? false,
     genReqId: () => randomUUID(),
     requestIdHeader: false,
+    // Malformed URLs (e.g. "/v1/%zz") are rejected before onRequest and the error handler run.
+    frameworkErrors: (error, request, reply) => {
+      request.log.info({ errCode: error.code }, "rejected request");
+      reply.header("x-correlation-id", request.id);
+      void sendApiError(reply, 400, "protocol_error", "Invalid request");
+    },
   });
 
   // Every route lives under /v1, so the token is checked on every request. Matching on request.url instead

@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
-import { createDevToken } from "../src/auth/devToken";
+import { generateDevToken, removeDevToken, writeDevToken } from "../src/auth/devToken";
 import { loadConfig } from "../src/config";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -65,7 +65,7 @@ describe("loadConfig", () => {
   });
 });
 
-describe("createDevToken", () => {
+describe("dev token file", () => {
   let dir: string | undefined;
 
   afterEach(async () => {
@@ -73,10 +73,11 @@ describe("createDevToken", () => {
     dir = undefined;
   });
 
-  it("createDevToken writes a 0600 file with a 43-char base64url token", async () => {
+  it("writes a 0600 file with a 43-char base64url token", async () => {
     dir = await fs.mkdtemp(path.join(testDir, ".tmp-devtoken-"));
     const file = path.join(dir, "nested", "dev-token");
-    const token = await createDevToken(file);
+    const token = generateDevToken();
+    await writeDevToken(file, token);
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(await fs.readFile(file, "utf8")).toBe(token);
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
@@ -86,10 +87,24 @@ describe("createDevToken", () => {
     dir = await fs.mkdtemp(path.join(testDir, ".tmp-devtoken-"));
     const file = path.join(dir, "dev-token");
     await fs.writeFile(file, "stale", { mode: 0o644 });
-    const first = await createDevToken(file);
-    const second = await createDevToken(file);
+    const first = generateDevToken();
+    const second = generateDevToken();
+    await writeDevToken(file, first);
+    await writeDevToken(file, second);
     expect(second).not.toBe(first);
     expect(await fs.readFile(file, "utf8")).toBe(second);
     expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it("removeDevToken removes only a file that still holds the given token", async () => {
+    dir = await fs.mkdtemp(path.join(testDir, ".tmp-devtoken-"));
+    const file = path.join(dir, "dev-token");
+    await fs.writeFile(file, "someone-else");
+    await removeDevToken(file, "mine");
+    expect(await fs.readFile(file, "utf8")).toBe("someone-else");
+    await writeDevToken(file, "mine");
+    await removeDevToken(file, "mine");
+    await expect(fs.access(file)).rejects.toThrow();
+    await expect(removeDevToken(file, "mine")).resolves.toBeUndefined();
   });
 });
