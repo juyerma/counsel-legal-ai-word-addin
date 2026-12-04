@@ -1,0 +1,142 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { BootGate } from "../src/app/BootGate";
+import { bootHost, loadServiceConfig, type HostContext } from "../src/boot/boot";
+import { t } from "../src/strings/t";
+
+type OfficeStub = {
+  onReady(): Promise<{ host: string | null; platform: string | null }>;
+  context: {
+    diagnostics: { version: string };
+    requirements: { isSetSupported(name: string, version: string): boolean };
+    officeTheme?: { isDarkTheme: boolean };
+  };
+};
+
+const testWindow = window as unknown as { Office?: OfficeStub };
+
+function installOffice(host: string, supported: (name: string, version: string) => boolean): void {
+  testWindow.Office = {
+    onReady: () => Promise.resolve({ host, platform: "Mac" }),
+    context: { diagnostics: { version: "16.0.1" }, requirements: { isSetSupported: supported } },
+  };
+}
+
+function setSearch(search: string): void {
+  window.history.replaceState(null, "", `/word.html${search}`);
+}
+
+/** A `/config.json` fetch whose status the test can flip. */
+function configFetch(initialStatus: number) {
+  const state = { status: initialStatus };
+  const fetchImpl = vi.fn((input: RequestInfo | URL) => {
+    if (input !== "/config.json") return Promise.reject(new Error("unexpected request"));
+    if (state.status !== 200) return Promise.resolve(new Response("", { status: state.status }));
+    return Promise.resolve(Response.json({ apiBase: "/api/v1", devToken: "tok" }));
+  });
+  return { state, fetchImpl: fetchImpl as unknown as typeof fetch, calls: fetchImpl.mock.calls };
+}
+
+afterEach(() => {
+  cleanup();
+  delete testWindow.Office;
+  delete window.__counselFake;
+  setSearch("");
+});
+
+describe("bootHost", () => {
+  it("uses the fake document when ?fake=1, even inside Office", async () => {
+    installOffice("Word", () => true);
+    setSearch("?fake=1");
+
+    const host = await bootHost(window);
+
+    expect(host.mode).toBe("fake");
+    expect(window.__counselFake).toBe(host.document);
+    expect(host.caps).toMatchObject({
+      host: "word",
+      minimumMet: true,
+      word: { getTextOptions: true, highlight: true, annotations: true, positions: false },
+    });
+    expect((await host.document.getOutline({ maxItems: 200 })).paragraphCount).toBeGreaterThan(0);
+  });
+
+  it("uses Office when Office is loaded", async () => {
+    installOffice("Word", (name, version) => name === "WordApi" && ["1.6", "1.7"].includes(version));
+
+    const host = await bootHost(window);
+
+    expect(host.mode).toBe("office");
+    expect(host.caps).toMatchObject({ host: "word", platform: "Mac", build: "16.0.1", minimumMet: true });
+    expect(host.caps.word?.highlight).toBe(false);
+    expect(window.__counselFake).toBeUndefined();
+  });
+});
+
+describe("loadServiceConfig", () => {
+  it("returns the API base and dev token", async () => {
+    const { fetchImpl } = configFetch(200);
+
+    await expect(loadServiceConfig(fetchImpl)).resolves.toEqual({ apiBase: "/api/v1", devToken: "tok" });
+  });
+
+  it("throws a network CounselError when the request fails", async () => {
+    const fetchImpl = (() => Promise.reject(new TypeError("Failed to fetch"))) as unknown as typeof fetch;
+
+    await expect(loadServiceConfig(fetchImpl)).rejects.toMatchObject({
+      name: "CounselError",
+      kind: "network",
+      userMessageKey: "boot.serviceUnavailable",
+    });
+  });
+});
+
+describe("BootGate", () => {
+  it("boot reports service unavailable and recovers on retry", async () => {
+    const config = configFetch(404);
+    render(<BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
+
+    expect(await screen.findByText(t("boot.serviceUnavailable"))).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
+
+    config.state.status = 200;
+    fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
+
+    expect(await screen.findByRole("heading", { name: t("app.title") })).toBeTruthy();
+    expect(screen.queryByText(t("boot.serviceUnavailable"))).toBeNull();
+    expect(config.calls).toHaveLength(2);
+  });
+
+  it("a failed host boot shows office.generic and Retry boots again", async () => {
+    const config = configFetch(200);
+    const boot = vi
+      .fn<() => Promise<HostContext>>()
+      .mockRejectedValueOnce(new Error("onReady failed"))
+      .mockImplementation(() => bootHost(window));
+    render(<BootGate boot={boot} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
+
+    expect(await screen.findByText(t("office.generic"))).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
+
+    expect(await screen.findByRole("heading", { name: t("app.title") })).toBeTruthy();
+    expect(boot).toHaveBeenCalledTimes(2);
+  });
+
+  it("unsupported host message when host is Excel", async () => {
+    installOffice("Excel", () => true);
+    const config = configFetch(200);
+    render(<BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
+
+    expect(await screen.findByText(t("boot.unsupportedHost"))).toBeTruthy();
+    expect(screen.queryByRole("button", { name: t("boot.retry") })).toBeNull();
+  });
+
+  it("update-office message when WordApi 1.6 is missing", async () => {
+    installOffice("Word", (name, version) => name === "WordApi" && version === "1.5");
+    const config = configFetch(200);
+    render(<BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
+
+    expect(await screen.findByText(t("boot.updateOffice"))).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
+  });
+});

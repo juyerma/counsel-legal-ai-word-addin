@@ -1,0 +1,328 @@
+import { CounselError } from "@counsel/office-gateway";
+import { encodeSseEvent, type CreateRunRequest, type RunEvent } from "@counsel/shared";
+import { describe, expect, it, vi } from "vitest";
+import { correlationIdOf, createApiClient } from "../src/api/apiClient";
+
+const TOKEN = "test-token";
+
+const started: RunEvent = { type: "run.started", runId: "r1", mode: "ask", provider: "mock" };
+const delta = (text: string): RunEvent => ({ type: "answer.delta", text });
+const completed: RunEvent = {
+  type: "run.completed",
+  stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
+};
+
+const runRequest: CreateRunRequest = {
+  mode: "ask",
+  instruction: "What are the payment terms?",
+  scope: { kind: "document" },
+  prefs: { applyMode: "reviewFirst" },
+  host: { app: "word", platform: "Fake", build: "fake", capabilities: { minimumMet: true } },
+};
+
+/** A response whose body delivers `chunks` (strings are UTF-8 encoded) and then closes. */
+function streamResponse(chunks: (string | Uint8Array)[]): Response {
+  const encoder = new TextEncoder();
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) controller.enqueue(typeof chunk === "string" ? encoder.encode(chunk) : chunk);
+      controller.close();
+    },
+  });
+  return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } });
+}
+
+function splitBytes(text: string, size: number): Uint8Array[] {
+  const bytes = new TextEncoder().encode(text);
+  const parts: Uint8Array[] = [];
+  for (let i = 0; i < bytes.length; i += size) parts.push(bytes.slice(i, i + size));
+  return parts;
+}
+
+/** A `fetch` mock that serves `responses` in order and records each request. */
+function mockFetch(responses: (() => Response | Promise<Response>)[]) {
+  const calls: { url: string; init: RequestInit }[] = [];
+  const fetchImpl = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+    calls.push({ url: urlOf(input), init: init ?? {} });
+    const next = responses[calls.length - 1];
+    if (!next) throw new Error(`unexpected request ${calls.length}`);
+    return Promise.resolve(next());
+  });
+  return { fetchImpl: fetchImpl as unknown as typeof fetch, calls };
+}
+
+function urlOf(input: RequestInfo | URL): string {
+  if (typeof input === "string") return input;
+  return input instanceof URL ? input.href : input.url;
+}
+
+function bodyOf(init: RequestInit): unknown {
+  return JSON.parse(init.body as string);
+}
+
+function headerOf(init: RequestInit, name: string): string | null {
+  return new Headers(init.headers).get(name);
+}
+
+function client(fetchImpl: typeof fetch, delays: number[] = []) {
+  return createApiClient({
+    baseUrl: "/api/v1",
+    token: TOKEN,
+    fetchImpl,
+    sleep: (ms) => {
+      delays.push(ms);
+      return Promise.resolve();
+    },
+  });
+}
+
+async function collect(iterable: AsyncIterable<{ id: number; event: RunEvent }>) {
+  const out: { id: number; event: RunEvent }[] = [];
+  for await (const item of iterable) out.push(item);
+  return out;
+}
+
+const signal = () => new AbortController().signal;
+
+async function rejection(promise: Promise<unknown>): Promise<CounselError> {
+  const error: unknown = await promise.then(
+    () => undefined,
+    (e: unknown) => e,
+  );
+  if (!(error instanceof CounselError)) throw new Error(`expected a CounselError, got ${String(error)}`);
+  return error;
+}
+
+describe("streamEvents", () => {
+  it("parses events across chunk boundaries", async () => {
+    const text =
+      encodeSseEvent(1, started) +
+      ": hb\n\n" +
+      encodeSseEvent(2, delta("Payment is due within 30 days — net, “as invoiced”.")) +
+      encodeSseEvent(3, completed);
+    // 5-byte chunks split lines, CRLF-free fields and the multi-byte dash and quotes.
+    const { fetchImpl, calls } = mockFetch([() => streamResponse(splitBytes(text, 5))]);
+
+    const events = await collect(client(fetchImpl).streamEvents("r1", { signal: signal() }));
+
+    expect(events).toEqual([
+      { id: 1, event: started },
+      { id: 2, event: delta("Payment is due within 30 days — net, “as invoiced”.") },
+      { id: 3, event: completed },
+    ]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.url).toBe("/api/v1/runs/r1/events");
+    expect(headerOf(calls[0]?.init ?? {}, "authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headerOf(calls[0]?.init ?? {}, "last-event-id")).toBeNull();
+  });
+
+  it("resumes without duplicates", async () => {
+    const delays: number[] = [];
+    const { fetchImpl, calls } = mockFetch([
+      () => streamResponse([encodeSseEvent(1, started), encodeSseEvent(2, delta("a"))]),
+      () =>
+        streamResponse([
+          encodeSseEvent(2, delta("a")),
+          encodeSseEvent(3, delta("b")),
+          encodeSseEvent(4, completed),
+        ]),
+    ]);
+
+    const events = await collect(client(fetchImpl, delays).streamEvents("r1", { signal: signal() }));
+
+    expect(events.map((e) => e.id)).toEqual([1, 2, 3, 4]);
+    expect(calls).toHaveLength(2);
+    expect(headerOf(calls[1]?.init ?? {}, "last-event-id")).toBe("2");
+    expect(delays).toEqual([500]);
+  });
+
+  it("starts from the given lastEventId", async () => {
+    const { fetchImpl, calls } = mockFetch([
+      () => streamResponse([encodeSseEvent(5, delta("old")), encodeSseEvent(6, completed)]),
+    ]);
+
+    const events = await collect(client(fetchImpl).streamEvents("r1", { lastEventId: 5, signal: signal() }));
+
+    expect(events.map((e) => e.id)).toEqual([6]);
+    expect(headerOf(calls[0]?.init ?? {}, "last-event-id")).toBe("5");
+  });
+
+  it("reconnects with a fresh parser and decoder", async () => {
+    const dash = new TextEncoder().encode("—");
+    const { fetchImpl } = mockFetch([
+      // The first stream ends mid-event, and mid-character (the first byte of an em dash).
+      () => streamResponse([encodeSseEvent(1, started), 'id: 2\ndata: {"type":"answer.delta","text":"x', dash.slice(0, 1)]),
+      () => streamResponse([encodeSseEvent(2, delta("y")), encodeSseEvent(3, completed)]),
+    ]);
+
+    const events = await collect(client(fetchImpl).streamEvents("r1", { signal: signal() }));
+
+    expect(events).toEqual([
+      { id: 1, event: started },
+      { id: 2, event: delta("y") },
+      { id: 3, event: completed },
+    ]);
+  });
+
+  it("gives up after 3 reconnects with network CounselError", async () => {
+    const delays: number[] = [];
+    const fail = () => Promise.reject(new TypeError("Failed to fetch"));
+    const { fetchImpl, calls } = mockFetch([fail, fail, fail, fail]);
+
+    const error = await rejection(collect(client(fetchImpl, delays).streamEvents("r1", { signal: signal() })));
+
+    expect(error.kind).toBe("network");
+    expect(calls).toHaveLength(4);
+    expect(delays).toEqual([500, 1000, 2000]);
+  });
+
+  it("resets the reconnect budget once the stream makes progress", async () => {
+    const delays: number[] = [];
+    const fail = () => Promise.reject(new TypeError("Failed to fetch"));
+    const { fetchImpl } = mockFetch([
+      () => streamResponse([encodeSseEvent(1, started)]),
+      fail,
+      fail,
+      () => streamResponse([encodeSseEvent(2, delta("a"))]),
+      fail,
+      fail,
+      () => streamResponse([encodeSseEvent(3, completed)]),
+    ]);
+
+    const events = await collect(client(fetchImpl, delays).streamEvents("r1", { signal: signal() }));
+
+    expect(events.map((e) => e.id)).toEqual([1, 2, 3]);
+    expect(delays).toEqual([500, 1000, 2000, 500, 1000, 2000]);
+  });
+
+  it("treats a response without an ApiError body as a network failure and retries", async () => {
+    const { fetchImpl, calls } = mockFetch([
+      // What the dev proxy answers while the agent is down.
+      () => new Response("", { status: 500, headers: { "content-type": "text/plain" } }),
+      () => streamResponse([encodeSseEvent(1, started), encodeSseEvent(2, completed)]),
+    ]);
+
+    const events = await collect(client(fetchImpl).streamEvents("r1", { signal: signal() }));
+
+    expect(events.map((e) => e.id)).toEqual([1, 2]);
+    expect(calls).toHaveLength(2);
+  });
+
+  it("invalid event → protocol CounselError", async () => {
+    const { fetchImpl, calls } = mockFetch([
+      () => streamResponse([encodeSseEvent(1, started), encodeSseEvent(2, { type: "answer.delta", text: 42 })]),
+    ]);
+    const seen: number[] = [];
+
+    const error = await rejection(
+      (async () => {
+        for await (const { id } of client(fetchImpl).streamEvents("r1", { signal: signal() })) seen.push(id);
+      })(),
+    );
+
+    expect(error.kind).toBe("protocol");
+    expect(seen).toEqual([1]);
+    expect(calls).toHaveLength(1);
+  });
+
+  it("stops without reconnecting when aborted", async () => {
+    const controller = new AbortController();
+    const { fetchImpl, calls } = mockFetch([
+      () => streamResponse([encodeSseEvent(1, started)]),
+      () => Promise.reject(new DOMException("Aborted", "AbortError")),
+    ]);
+    const seen: number[] = [];
+
+    const outcome = await (async () => {
+      for await (const { id } of client(fetchImpl).streamEvents("r1", { signal: controller.signal })) {
+        seen.push(id);
+        controller.abort();
+      }
+    })().then(
+      () => "done",
+      (e: unknown) => (e instanceof CounselError ? e.kind : (e as Error).name),
+    );
+
+    expect(seen).toEqual([1]);
+    expect(outcome).toBe("AbortError");
+    expect(calls).toHaveLength(1);
+  });
+});
+
+describe("requests", () => {
+  it("createRun posts JSON with the bearer token and x-mock-scenario", async () => {
+    const { fetchImpl, calls } = mockFetch([() => Response.json({ runId: "r1" }, { status: 201 })]);
+
+    const res = await client(fetchImpl).createRun(runRequest, { scenario: "tool-error" });
+
+    expect(res).toEqual({ runId: "r1" });
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/runs");
+    expect(init.method).toBe("POST");
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headerOf(init, "content-type")).toBe("application/json");
+    expect(headerOf(init, "x-mock-scenario")).toBe("tool-error");
+    expect(bodyOf(init)).toEqual(runRequest);
+  });
+
+  it("createRun omits x-mock-scenario without a scenario", async () => {
+    const { fetchImpl, calls } = mockFetch([() => Response.json({ runId: "r1" }, { status: 201 })]);
+
+    await client(fetchImpl).createRun(runRequest);
+
+    expect(headerOf(calls[0]?.init ?? {}, "x-mock-scenario")).toBeNull();
+  });
+
+  it("postToolResult posts the payload as JSON", async () => {
+    const { fetchImpl, calls } = mockFetch([() => new Response(null, { status: 204 })]);
+    const payload = { callId: "c1", ok: true as const, result: { hits: [], truncated: false } };
+
+    await client(fetchImpl).postToolResult("r1", payload);
+
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/runs/r1/tool-results");
+    expect(headerOf(init, "content-type")).toBe("application/json");
+    expect(bodyOf(init)).toEqual(payload);
+  });
+
+  it("cancelRun posts without a body or content-type", async () => {
+    const { fetchImpl, calls } = mockFetch([() => new Response(null, { status: 202 })]);
+
+    await client(fetchImpl).cancelRun("r1");
+
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/runs/r1/cancel");
+    expect(init.method).toBe("POST");
+    expect(init.body).toBeUndefined();
+    expect(headerOf(init, "content-type")).toBeNull();
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("an ApiError response → api CounselError with message key and correlation id", async () => {
+    const body = { code: "unauthenticated", message: "Missing or invalid token", correlationId: "req-7" };
+    const { fetchImpl } = mockFetch([() => Response.json(body, { status: 401, headers: { "x-correlation-id": "req-7" } })]);
+
+    const error = await rejection(client(fetchImpl).getProviders());
+
+    expect(error.kind).toBe("api");
+    expect(error.userMessageKey).toBe("run.failed.unauthenticated");
+    expect(error.message).not.toContain("Missing or invalid token");
+    expect(correlationIdOf(error)).toBe("req-7");
+  });
+
+  it("an invalid response body → protocol CounselError", async () => {
+    const { fetchImpl } = mockFetch([() => Response.json({ default: "nope", providers: [] })]);
+
+    const error = await rejection(client(fetchImpl).getProviders());
+
+    expect(error.kind).toBe("protocol");
+  });
+
+  it("a failed request → network CounselError", async () => {
+    const { fetchImpl } = mockFetch([() => Promise.reject(new TypeError("Failed to fetch"))]);
+
+    const error = await rejection(client(fetchImpl).createRun(runRequest));
+
+    expect(error.kind).toBe("network");
+  });
+});

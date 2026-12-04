@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "composite": true,
+    "emitDeclarationOnly": true,
+    "rootDir": ".",
+    "outDir": "dist/tsc",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "jsx": "react-jsx",
+    "types": ["office-js", "vite/client"],
+    "resolveJsonModule": true
+  },
+  "include": ["src", "src/**/*.json", "test"],
+  "exclude": ["src/boot/configPlugin.ts", "test/configPlugin.test.ts"],
+  "references": [{ "path": "../shared" }, { "path": "../office-gateway" }, { "path": "./tsconfig.node.json" }]
+}

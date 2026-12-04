@@ -1,0 +1,9 @@
+{
+  "app.title": "Counsel",
+  "boot.loading": "Starting Counsel…",
+  "boot.serviceUnavailable": "Counsel service isn't running. Start it with `npm run dev`, then select Retry.",
+  "boot.retry": "Retry",
+  "boot.unsupportedHost": "Counsel works in Word and Outlook.",
+  "boot.updateOffice": "Counsel needs a newer version of Office. Update Office, then reopen this pane.",
+  "office.generic": "Word couldn't complete the request. Try again; if it keeps happening, reopen the document."
+}
