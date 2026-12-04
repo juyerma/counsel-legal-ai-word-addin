@@ -1,0 +1,95 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it } from "vitest";
+import { createDevToken } from "../src/auth/devToken";
+import { loadConfig } from "../src/config";
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(testDir, "../../..");
+
+describe("loadConfig", () => {
+  it("defaults", () => {
+    expect(loadConfig({})).toEqual({
+      host: "127.0.0.1",
+      port: 4000,
+      devTokenFile: path.join(repoRoot, ".counsel", "dev-token"),
+      defaultProvider: "mock",
+      providers: {},
+      toolTimeoutMs: 20000,
+      paneDisconnectMs: 30000,
+      heartbeatMs: 15000,
+      runRetentionMs: 600000,
+    });
+  });
+
+  it("config rejects COUNSEL_HOST=0.0.0.0", () => {
+    expect(() => loadConfig({ COUNSEL_HOST: "0.0.0.0" })).toThrow(/COUNSEL_HOST/);
+    expect(loadConfig({ COUNSEL_HOST: "127.0.0.1" }).host).toBe("127.0.0.1");
+  });
+
+  it("COUNSEL_DEV_TOKEN_FILE overrides the token path", () => {
+    expect(loadConfig({ COUNSEL_DEV_TOKEN_FILE: "/x/token" }).devTokenFile).toBe("/x/token");
+  });
+
+  it("a provider entry exists only when its key (and, for Anthropic/OpenAI, its model) is set", () => {
+    const config = loadConfig({
+      COUNSEL_PROVIDER: "openai",
+      GITHUB_TOKEN: "gh-test",
+      COUNSEL_COPILOT_MODEL: "",
+      ANTHROPIC_API_KEY: "sk-ant-test",
+      COUNSEL_ANTHROPIC_MODEL: "",
+      OPENAI_API_KEY: "sk-oai-test",
+      COUNSEL_OPENAI_MODEL: "gpt-test",
+    });
+    expect(config.defaultProvider).toBe("openai");
+    expect(config.providers).toStrictEqual({
+      copilot: { token: "gh-test" },
+      openai: { apiKey: "sk-oai-test", model: "gpt-test" },
+    });
+    expect(loadConfig({ GITHUB_TOKEN: "gh-test", COUNSEL_COPILOT_MODEL: "gpt-c" }).providers).toStrictEqual({
+      copilot: { token: "gh-test", model: "gpt-c" },
+    });
+  });
+
+  it("rejects an unknown COUNSEL_PROVIDER", () => {
+    expect(() => loadConfig({ COUNSEL_PROVIDER: "gemini" })).toThrow(/COUNSEL_PROVIDER/);
+  });
+
+  it("overrides replace timing fields", () => {
+    expect(loadConfig({}, { toolTimeoutMs: 50, paneDisconnectMs: 100 })).toMatchObject({
+      toolTimeoutMs: 50,
+      paneDisconnectMs: 100,
+      heartbeatMs: 15000,
+    });
+  });
+});
+
+describe("createDevToken", () => {
+  let dir: string | undefined;
+
+  afterEach(async () => {
+    if (dir) await fs.rm(dir, { recursive: true, force: true });
+    dir = undefined;
+  });
+
+  it("createDevToken writes a 0600 file with a 43-char base64url token", async () => {
+    dir = await fs.mkdtemp(path.join(testDir, ".tmp-devtoken-"));
+    const file = path.join(dir, "nested", "dev-token");
+    const token = await createDevToken(file);
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    expect(await fs.readFile(file, "utf8")).toBe(token);
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+
+  it("replaces an existing token file with a fresh 0600 token", async () => {
+    dir = await fs.mkdtemp(path.join(testDir, ".tmp-devtoken-"));
+    const file = path.join(dir, "dev-token");
+    await fs.writeFile(file, "stale", { mode: 0o644 });
+    const first = await createDevToken(file);
+    const second = await createDevToken(file);
+    expect(second).not.toBe(first);
+    expect(await fs.readFile(file, "utf8")).toBe(second);
+    expect((await fs.stat(file)).mode & 0o777).toBe(0o600);
+  });
+});

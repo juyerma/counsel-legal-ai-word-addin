@@ -7,5 +7,6 @@
     "outDir": "dist",
     "types": ["node"]
   },
-  "include": ["spikes"]
+  "include": ["src", "test", "spikes"],
+  "references": [{ "path": "../shared" }]
 }
