@@ -4,6 +4,7 @@ import {
   createOfficeWordDocument,
   detectCapabilities,
   mutualNda,
+  readOfficeHost,
   WriteQueue,
   type Capabilities,
   type CapabilityEnv,
@@ -57,24 +58,10 @@ export async function bootHost(win: Window): Promise<HostContext> {
     };
   }
 
-  // In a plain browser onReady still resolves, with a null host (→ unsupported host) and possibly no context.
-  const info = await office.onReady();
-  const context = office.context as Office.Context | undefined;
-  const caps = detectCapabilities({
-    // The typings declare numeric enums, but at runtime these are strings such as "Word" and "Mac".
-    host: String(info.host ?? ""),
-    platform: String(info.platform ?? ""),
-    version: context?.diagnostics?.version ?? "",
-    isSetSupported: (name, version) => context?.requirements.isSetSupported(name, version) ?? false,
-  });
+  const { env, theme } = await readOfficeHost(office);
+  const caps = detectCapabilities(env);
   const queue = new WriteQueue();
-  return {
-    mode: "office",
-    caps,
-    document: createOfficeWordDocument({ caps, queue }),
-    queue,
-    theme: context?.officeTheme?.isDarkTheme ? "dark" : "light",
-  };
+  return { mode: "office", caps, document: createOfficeWordDocument({ caps, queue }), queue, theme };
 }
 
 const ServiceConfigSchema = z.object({ apiBase: z.string().min(1), devToken: z.string().min(1) });
