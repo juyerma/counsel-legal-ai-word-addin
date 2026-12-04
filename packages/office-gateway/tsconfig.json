@@ -6,8 +6,9 @@
     "rootDir": ".",
     "outDir": "dist",
     "lib": ["ES2022", "DOM"],
-    "types": ["office-js"]
+    "types": ["office-js"],
+    "resolveJsonModule": true
   },
-  "include": ["src", "test"],
+  "include": ["src", "src/**/*.json", "test"],
   "references": [{ "path": "../shared" }]
 }

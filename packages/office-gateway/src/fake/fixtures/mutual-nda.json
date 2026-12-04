@@ -1,0 +1,90 @@
+{
+  "paragraphs": [
+    { "pid": "nda-01", "text": "Mutual Non-Disclosure Agreement", "styleBuiltIn": "Title" },
+    {
+      "pid": "nda-02",
+      "text": "This Mutual Non-Disclosure Agreement (the “Agreement”) is entered into as of March 3, 2026 (the “Effective Date”) by and between Northwind Analytics, Inc., a Delaware corporation (“Northwind”), and Harbor Lane Robotics Ltd., a company registered in England and Wales (“Harbor Lane”)."
+    },
+    {
+      "pid": "nda-03",
+      "text": "Each of Northwind and Harbor Lane (each, a “Party”) may disclose information to the other in connection with evaluating a possible collaboration on warehouse automation software (the “Purpose”). The Parties therefore agree as follows."
+    },
+    { "pid": "nda-04", "text": "Definitions", "listLevel": 0, "listString": "1." },
+    {
+      "pid": "nda-05",
+      "text": "“Confidential Information” means any non-public business, technical or financial information that a Party (the “Disclosing Party”) makes available to the other Party (the “Receiving Party”), whether in writing, orally or by demonstration, that is marked as confidential or that a reasonable person would understand to be confidential."
+    },
+    {
+      "pid": "nda-06",
+      "text": "“Representatives” means a Party’s directors, officers, employees, professional advisers and contractors who need to know the Confidential Information for the Purpose."
+    },
+    { "pid": "nda-07", "text": "Obligations of the Receiving Party", "listLevel": 0, "listString": "2." },
+    {
+      "pid": "nda-08",
+      "text": "The Receiving Party shall use the Confidential Information solely for the Purpose and shall protect it with at least the same degree of care that it uses for its own information of a similar nature, and in no event less than reasonable care."
+    },
+    {
+      "pid": "nda-09",
+      "text": "The Receiving Party may disclose Confidential Information only to those of its Representatives who are bound by written confidentiality obligations no less protective than this Agreement, and it remains responsible for any breach by them."
+    },
+    { "pid": "nda-10", "text": "Exclusions", "listLevel": 0, "listString": "3." },
+    {
+      "pid": "nda-11",
+      "text": "Section 2 does not apply to information that the Receiving Party can show by written records (a) is or becomes publicly available through no fault of its own; (b) was lawfully known to it before disclosure; (c) is received from a third party free of any duty of confidentiality; or (d) is independently developed without use of the Confidential Information."
+    },
+    { "pid": "nda-12", "text": "Compelled Disclosure", "listLevel": 0, "listString": "4." },
+    {
+      "pid": "nda-13",
+      "text": "If the Receiving Party is required by law, regulation or court order to disclose Confidential Information, it shall, where legally permitted, give the Disclosing Party prompt written notice so that the Disclosing Party may seek a protective order, and it shall disclose only the portion that is legally required."
+    },
+    { "pid": "nda-14", "text": "Term", "listLevel": 0, "listString": "5." },
+    {
+      "pid": "nda-15",
+      "text": "This Agreement begins on the Effective Date and continues for two (2) years, unless either Party ends it earlier on sixty (60) days’ written notice to the other Party."
+    },
+    {
+      "pid": "nda-16",
+      "text": "The obligations in Sections 2 and 3 survive for three (3) years after this Agreement ends, except that obligations concerning trade secrets continue for as long as the information remains a trade secret under applicable law."
+    },
+    { "pid": "nda-17", "text": "Return of Materials", "listLevel": 0, "listString": "6." },
+    {
+      "pid": "nda-18",
+      "text": "Within thirty (30) days after the Disclosing Party’s written request, the Receiving Party shall return or destroy all documents and other materials containing Confidential Information and, on request, certify in writing that it has done so."
+    },
+    {
+      "pid": "nda-19",
+      "text": "The Receiving Party may keep copies held in routine electronic backups or that it must keep by law, provided that those copies remain subject to this Agreement."
+    },
+    { "pid": "nda-20", "text": "No License; No Warranty", "listLevel": 0, "listString": "7." },
+    {
+      "pid": "nda-21",
+      "text": "All Confidential Information remains the property of the Disclosing Party. Nothing in this Agreement grants the Receiving Party any license under any patent, copyright, trade secret or other intellectual property right."
+    },
+    {
+      "pid": "nda-22",
+      "text": "Confidential Information is provided “as is”, and neither Party makes any representation or warranty as to its accuracy or completeness."
+    },
+    { "pid": "nda-23", "text": "Remedies", "listLevel": 0, "listString": "8." },
+    {
+      "pid": "nda-24",
+      "text": "Each Party acknowledges that unauthorized use or disclosure of Confidential Information may cause harm for which damages would be an inadequate remedy, and that the Disclosing Party may seek injunctive relief in addition to any other remedy available to it."
+    },
+    { "pid": "nda-25", "text": "Governing Law", "listLevel": 0, "listString": "9." },
+    {
+      "pid": "nda-26",
+      "text": "This Agreement is governed by the laws of the State of New York, without regard to its conflict of laws rules, and the state and federal courts in New York County have exclusive jurisdiction over any dispute arising out of it."
+    },
+    {
+      "pid": "nda-27",
+      "text": "Notices to Northwind must be in writing and sent to:\tGeneral Counsel, 500\u00a0Harbor Way, Suite\u00a0210, Seattle, WA 98101."
+    },
+    {
+      "pid": "nda-28",
+      "text": "IN WITNESS WHEREOF, the Parties have signed this Agreement as of the Effective Date."
+    },
+    { "pid": "nda-29", "text": "Northwind Analytics, Inc.", "tableNesting": 1 },
+    { "pid": "nda-30", "text": "Harbor Lane Robotics Ltd.", "tableNesting": 1 },
+    { "pid": "nda-31", "text": "Name: Dana Whitfield, Chief Executive Officer", "tableNesting": 1 },
+    { "pid": "nda-32", "text": "Name: Priya Raman, Managing Director", "tableNesting": 1 }
+  ]
+}

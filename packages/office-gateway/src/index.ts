@@ -8,3 +8,10 @@ export { buildOutline, type OutlineSource } from "./word/outline";
 export { escapeWordSearch } from "./word/searchEscape";
 export { locateParagraphs, type LocatedParagraph } from "./word/locate";
 export { findMatches, searchSnippet } from "./word/snippet";
+export {
+  createFakeWordDocument,
+  type FakeDocument,
+  type FakeParagraph,
+  type FakeWordDocument,
+} from "./fake/fakeWordDocument";
+export { mutualNda } from "./fake/fixtures";
