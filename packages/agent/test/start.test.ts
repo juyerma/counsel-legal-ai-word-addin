@@ -113,7 +113,7 @@ function fakeProcess() {
 }
 
 describe("handleShutdownSignals", () => {
-  it("survives repeated signals (Ctrl-C, then concurrently -k) until the token file is gone, then exits once", async () => {
+  it("survives repeated signals (Ctrl-C, then concurrently -k) until its token file is gone; exits once", async () => {
     agent = await start(0);
     const proc = fakeProcess();
     handleShutdownSignals(proc, agent);

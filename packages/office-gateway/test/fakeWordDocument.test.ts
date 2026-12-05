@@ -159,7 +159,7 @@ test("getSelection returns the setSelection paragraphs in document order, text c
   expect((await doc.getSelection()).pids).toEqual(["a", "c"]);
 });
 
-test("without a selection, getSelection reports a collapsed caret, like Word: first paragraph, then the last selected", async () => {
+test("without a selection, getSelection reports Word's collapsed caret, in the last paragraph selected", async () => {
   const doc = createFakeWordDocument({
     paragraphs: [
       { pid: "a", text: "first" },

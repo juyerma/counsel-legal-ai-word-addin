@@ -63,7 +63,7 @@ describe("bootHost", () => {
     expect((await host.document.getOutline({ maxItems: 200 })).paragraphCount).toBeGreaterThan(0);
   });
 
-  it("without ?fake=1, fails with boot.officeNotLoaded when Office.js didn't load, and never boots the fake", async () => {
+  it("without ?fake=1 and Office.js, fails with boot.officeNotLoaded and never boots the fake", async () => {
     await expect(bootHost(window)).rejects.toMatchObject({
       name: "CounselError",
       userMessageKey: "boot.officeNotLoaded",
