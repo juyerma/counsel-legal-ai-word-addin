@@ -11,6 +11,6 @@
     "resolveJsonModule": true
   },
   "include": ["src", "src/**/*.json", "test"],
-  "exclude": ["src/boot/configPlugin.ts", "test/configPlugin.test.ts"],
+  "exclude": ["src/boot/configPlugin.ts", "test/configPlugin.test.ts", "test/devServer.test.ts"],
   "references": [{ "path": "../shared" }, { "path": "../office-gateway" }, { "path": "./tsconfig.node.json" }]
 }
