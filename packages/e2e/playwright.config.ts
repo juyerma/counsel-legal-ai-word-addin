@@ -19,10 +19,9 @@ export default defineConfig({
   webServer: {
     command: "npm run dev:fake",
     cwd: repoRoot,
-    // Through the pane's proxy: 502 until the agent listens, then the agent's 401 (no token), which Playwright counts
-    // as ready. The agent writes its dev token right after it starts listening. Not /config.json: that is 200 as soon
-    // as a token file exists, and a killed agent can leave a stale one behind.
-    url: `${paneUrl}/api/v1/health`,
+    // 404 until the agent has written its dev token and accepts it on /v1/health (a stale token left by a killed
+    // agent stays 404), then 200: exactly when the pane can boot.
+    url: `${paneUrl}/config.json`,
     ignoreHTTPSErrors: true,
     reuseExistingServer: !process.env.CI,
     timeout: 60_000,

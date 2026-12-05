@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import basicSsl from "@vitejs/plugin-basic-ssl";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type PluginOption, type ServerOptions, type UserConfig } from "vite";
-import { configPlugin } from "./src/boot/configPlugin.ts";
+import { AGENT_ORIGIN, configPlugin } from "./src/boot/configPlugin.ts";
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 
@@ -29,7 +29,7 @@ export default defineConfig(async ({ command }): Promise<UserConfig> => {
       https,
       proxy: {
         // The agent, on plain HTTP behind this HTTPS origin. http-proxy streams responses, so SSE isn't buffered.
-        "/api": { target: "http://127.0.0.1:4000", rewrite: (p) => p.replace(/^\/api/, "") },
+        "/api": { target: AGENT_ORIGIN, rewrite: (p) => p.replace(/^\/api/, "") },
       },
     },
     build: {
