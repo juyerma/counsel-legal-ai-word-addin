@@ -3,12 +3,21 @@ import { esc, textRecord } from "../../core/text";
 import { createCopy, deleteByIds, resolveFixtures, TEXT } from "../fixtures";
 import { setTracking, withPartialData, wordProbe } from "../util";
 
-const STORAGE_KEY = "counselProbe.ids.stability";
+/** Stored in the document's add-in settings, so word.ids.reload never compares against another document's id. */
+const SETTINGS_KEY = "counselProbe.ids.stability";
 
 interface StoredId {
   pid?: string;
   text?: string;
   savedAt?: string;
+}
+
+function saveSettings(): Promise<void> {
+  return new Promise((resolve, reject) => {
+    Office.context.document.settings.saveAsync((r) =>
+      r.status === Office.AsyncResultStatus.Succeeded ? resolve() : reject(r.error),
+    );
+  });
 }
 
 interface Para {
@@ -131,7 +140,9 @@ export const idsStabilityProbe = wordProbe({
         return p.uniqueLocalId;
       });
       try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify({ pid, text: TEXT.F_PLAIN, savedAt: new Date().toISOString() }));
+        const record: StoredId = { pid, text: TEXT.F_PLAIN, savedAt: new Date().toISOString() };
+        Office.context.document.settings.set(SETTINGS_KEY, record);
+        await saveSettings();
         data.persisted = true;
       } catch (e) {
         data.persisted = serializeError(e);
@@ -155,21 +166,20 @@ export const idsReloadProbe = wordProbe({
   requires: [["WordApi", "1.6"]],
   interactive: {
     instructions:
-      "Run word.ids.stability first. Then close and reopen the task pane (or save, close and reopen the document), open the probe again and run this probe.",
+      "Run word.ids.stability in THIS document first, then Save to server (closing the pane discards unsaved results). Close and reopen the task pane (or save, close and reopen the document), open the probe again and run this probe.",
   },
   async run() {
     let stored: StoredId | null = null;
     try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      stored = raw ? (JSON.parse(raw) as StoredId) : null;
+      stored = (Office.context.document.settings.get(SETTINGS_KEY) as StoredId | null) ?? null;
     } catch {
       stored = null;
     }
     if (!stored?.pid || !stored.text) {
       return {
         status: "skip",
-        summary: "Nothing in localStorage — run word.ids.stability first (or localStorage did not survive)",
-        data: { storageAvailable: typeof localStorage !== "undefined" },
+        summary: "No id stored in this document — run word.ids.stability here first (and save the document before reopening it)",
+        data: { storage: "documentSettings" },
       };
     }
     const text = stored.text;
@@ -179,7 +189,7 @@ export const idsReloadProbe = wordProbe({
     return {
       status: candidates.length ? (same ? "pass" : "fail") : "skip",
       summary: candidates.length ? `id ${same ? "SURVIVED" : "CHANGED"} (stored ${ageSec ?? "?"} s ago)` : "paragraph with stored text not found",
-      data: { sameId: same, candidates: candidates.length, savedAt: stored.savedAt, ageSec },
+      data: { sameId: same, candidates: candidates.length, savedAt: stored.savedAt, ageSec, storage: "documentSettings" },
     };
   },
 });
