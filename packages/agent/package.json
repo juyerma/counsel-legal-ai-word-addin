@@ -9,7 +9,7 @@
     "spike:sdk": "tsx spikes/copilot-sdk.spike.ts"
   },
   "dependencies": {
-    "@counsel/shared": "*",
+    "@counsel/shared": "0.0.0",
     "@microsoft/copilot-sdk": "2.0.4",
     "dotenv": "18.0.10",
     "fastify": "5.12.8",
