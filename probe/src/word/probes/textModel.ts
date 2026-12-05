@@ -1,5 +1,5 @@
 import { attempt, serializeError } from "../../core/errors";
-import { diffTokens, textRecord, tokenize } from "../../core/text";
+import { diffTokens, stripParagraphMark, textRecord, tokenize } from "../../core/text";
 import { ALL_FIXTURE_PARAGRAPHS, resolveFixtures, type FixtureKey } from "../fixtures";
 import { has, wordProbe } from "../util";
 
@@ -45,7 +45,9 @@ function analyse(q: Queued) {
   for (const [name, cr] of Object.entries(q.results) as Array<[VariantName, OfficeExtension.ClientResult<string>]>) {
     variants[name] = cr.value;
   }
-  const wordTokens = q.tokens ? q.tokens.items.map((t) => t.text) : null;
+  const rawTokens = q.tokens ? q.tokens.items.map((t) => t.text) : null;
+  const mark = rawTokens ? stripParagraphMark(rawTokens) : null;
+  const wordTokens = mark?.tokens ?? null;
   const perVariant: Record<string, unknown> = {};
   const matchingVariants: VariantName[] = [];
   for (const [name, text] of Object.entries(variants) as Array<[VariantName, string]>) {
@@ -65,11 +67,12 @@ function analyse(q: Queued) {
     key: q.key,
     tokensMatch: primary?.allEqual ?? null,
     wordJoinEqualsText: wordTokens ? wordTokens.join("") === q.p.text : null,
+    paragraphMarkOnLastToken: mark?.stripped ?? null,
     matchingVariants,
     differsFromParagraphText: (Object.entries(variants) as Array<[VariantName, string]>)
       .filter(([, t]) => t !== q.p.text)
       .map(([n]) => n),
-    wordTokens: wordTokens ? wordTokens.map((t) => textRecord(t)?.esc ?? "") : null,
+    wordTokens: rawTokens ? rawTokens.map((t) => textRecord(t)?.esc ?? "") : null,
     variants: perVariant,
   };
 }
@@ -107,7 +110,7 @@ export const textModelProbe = wordProbe({
     const matched = rows.filter((r) => r.tokensMatch === true).length;
     return {
       status: "info",
-      summary: `Word tokens == our tokens(Paragraph.text) in ${matched}/${rows.length}; mismatch: ${mismatched.join(", ") || "none"}`,
+      summary: `Word tokens (paragraph mark dropped) == our tokens(Paragraph.text) in ${matched}/${rows.length}; mismatch: ${mismatched.join(", ") || "none"}`,
       data,
     };
   },

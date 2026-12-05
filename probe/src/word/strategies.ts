@@ -1,4 +1,4 @@
-import { esc, occurrences, type Op } from "../core/text";
+import { esc, occurrences, stripParagraphMark, type Op } from "../core/text";
 import { has, type SyncMeter } from "./util";
 
 /** Outcome of mapping one {start,end,insert} op onto Word ranges. */
@@ -21,10 +21,21 @@ const SEARCH_LIMIT = 255;
 export const tokenStrategy: Strategy = async (p, baseText, op, meter) => {
   const ranges = p.getTextRanges([" "], false).load("items/text");
   await meter.sync();
-  const tokens = ranges.items.map((r) => r.text);
+  const raw = ranges.items.map((r) => r.text);
+  const { tokens, stripped } = stripParagraphMark(raw);
   if (tokens.join("") !== baseText) {
-    return { applied: false, skipped: "tokenMismatch", notes: { wordTokens: tokens.map(esc), baseText: esc(baseText) } };
+    return { applied: false, skipped: "tokenMismatch", notes: { wordTokens: raw.map(esc), baseText: esc(baseText) } };
   }
+  const lastIndex = tokens.length - 1;
+  // When the mark shared the last token, that token's range still covers it: narrow the range to the token
+  // text so an edit never replaces the mark and an "After" insert lands before it.
+  const narrowLast = stripped && raw.length === tokens.length;
+  const rangeAt = (i: number): Word.Range | undefined => {
+    const r = ranges.items[i];
+    if (!r || !narrowLast || i !== lastIndex) return r;
+    const text = tokens[i] ?? "";
+    return text.length > SEARCH_LIMIT ? undefined : r.search(escapeSearch(text), { matchCase: true }).getFirst();
+  };
   const starts: number[] = [];
   let pos = 0;
   for (const t of tokens) {
@@ -36,20 +47,20 @@ export const tokenStrategy: Strategy = async (p, baseText, op, meter) => {
   if (op.start === op.end) {
     const k = starts.indexOf(op.start);
     if (op.start === baseText.length || k >= 0) {
-      const last = ranges.items[ranges.items.length - 1];
       if (op.start === baseText.length) {
+        const last = rangeAt(lastIndex);
         if (last) last.insertText(op.insert, "After");
         else p.insertText(op.insert, "End");
-      } else if (k === 0) ranges.items[0]?.insertText(op.insert, "Before");
-      else ranges.items[k - 1]?.insertText(op.insert, "After");
+      } else if (k === 0) rangeAt(0)?.insertText(op.insert, "Before");
+      else rangeAt(k - 1)?.insertText(op.insert, "After");
       await meter.sync();
-      return { applied: true, notes: { mode: "insertAtTokenBoundary", tokenIndex: k } };
+      return { applied: true, notes: { mode: "insertAtTokenBoundary", tokenIndex: k, paragraphMarkStripped: stripped } };
     }
   }
   const i = starts.findIndex((s, idx) => s <= op.start && op.start < endOf(idx));
   const j = op.end > op.start ? starts.findIndex((s, idx) => s < op.end && op.end <= endOf(idx)) : i;
-  const first = ranges.items[i];
-  const lastR = ranges.items[j];
+  const first = rangeAt(i);
+  const lastR = rangeAt(j);
   if (i < 0 || j < 0 || !first || !lastR) return { applied: false, skipped: "spanNotFound", notes: { i, j } };
   const prefix = baseText.slice(starts[i], op.start);
   const suffix = baseText.slice(op.end, endOf(j));
@@ -60,7 +71,13 @@ export const tokenStrategy: Strategy = async (p, baseText, op, meter) => {
   await meter.sync();
   return {
     applied: true,
-    notes: { mode: "replaceTokenSpan", tokenSpan: [i, j], replaced: esc(baseText.slice(starts[i], endOf(j))), newText: esc(newText) },
+    notes: {
+      mode: "replaceTokenSpan",
+      tokenSpan: [i, j],
+      replaced: esc(baseText.slice(starts[i], endOf(j))),
+      newText: esc(newText),
+      paragraphMarkStripped: stripped,
+    },
   };
 };
 

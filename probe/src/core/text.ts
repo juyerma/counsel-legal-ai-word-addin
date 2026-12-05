@@ -22,6 +22,15 @@ export function tokenize(text: string): string[] {
   return text.match(/ +|[^ ]+ */g) ?? [];
 }
 
+/** getTextRanges puts the paragraph mark (\r) on the last token; drop it so the tokens join to Paragraph.text. */
+export function stripParagraphMark(tokens: string[]): { tokens: string[]; stripped: boolean } {
+  const last = tokens.at(-1);
+  if (last === undefined || !last.endsWith("\r")) return { tokens, stripped: false };
+  const rest = tokens.slice(0, -1);
+  const trimmed = last.slice(0, -1);
+  return { tokens: trimmed ? [...rest, trimmed] : rest, stripped: true };
+}
+
 export interface TokenDiff {
   countEqual: boolean;
   allEqual: boolean;
