@@ -1,10 +1,12 @@
+import { EventEmitter } from "node:events";
 import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/config";
 import { createRunnerRegistry } from "../src/runner/registry";
+import { handleShutdownSignals } from "../src/shutdown";
 import { startAgent, type RunningAgent } from "../src/startAgent";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -87,5 +89,42 @@ describe("startAgent", () => {
     agent = undefined;
 
     expect(await fs.readFile(tokenFile, "utf8")).toBe("newer-token");
+  });
+});
+
+/** A stand-in for `process`: like Node, a signal that finds no listener kills it. */
+function fakeProcess() {
+  const emitter = new EventEmitter();
+  const exits: number[] = [];
+  let killedBy: NodeJS.Signals | undefined;
+  return {
+    on: (signal: NodeJS.Signals, listener: () => void) => emitter.on(signal, listener),
+    exit: (code: number) => {
+      exits.push(code);
+    },
+    deliver(signal: NodeJS.Signals) {
+      if (!emitter.emit(signal)) killedBy ??= signal;
+    },
+    exits,
+    get killedBy() {
+      return killedBy;
+    },
+  };
+}
+
+describe("handleShutdownSignals", () => {
+  it("survives repeated signals (Ctrl-C, then concurrently -k) until the token file is gone, then exits once", async () => {
+    agent = await start(0);
+    const proc = fakeProcess();
+    handleShutdownSignals(proc, agent);
+
+    proc.deliver("SIGINT");
+    proc.deliver("SIGINT");
+    proc.deliver("SIGTERM");
+    await vi.waitFor(() => expect(proc.exits).toEqual([0]));
+    agent = undefined;
+
+    expect(proc.killedBy).toBeUndefined();
+    await expect(fs.access(tokenFile)).rejects.toThrow();
   });
 });
