@@ -28,8 +28,10 @@ npm run dev:fake
 ```
 
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
-with an in-memory mutual NDA, and the agent answers with its mock runner. To try the mock runner's failure
-paths, add `&scenario=tool-error`, `tool-timeout`, `pane-disconnect` or `slow` to the URL (fake mode only).
+with an in-memory mutual NDA, and the agent answers with its mock runner. To try its other paths, add
+`&scenario=tool-error` (a failed tool call) or `&scenario=slow` (a slow answer, to try Stop) to the URL; the
+default is `happy` (fake mode only). The mock runner's `tool-timeout` and `pane-disconnect` scenarios are for the
+agent's unit tests: in the browser they behave like `happy`.
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 
