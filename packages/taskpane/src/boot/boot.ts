@@ -42,11 +42,20 @@ const FAKE_ENV: CapabilityEnv = {
   },
 };
 
-/** Fake mode applies with `?fake=1`, or when Office.js isn't loaded (a plain browser, or the CDN is unreachable). */
+const OFFICE_NOT_LOADED_KEY = "boot.officeNotLoaded";
+
+/** `bootHost` failed because Office.js isn't loaded; only reloading the pane loads it again. */
+export function isOfficeNotLoaded(error: unknown): boolean {
+  return error instanceof CounselError && error.userMessageKey === OFFICE_NOT_LOADED_KEY;
+}
+
+/**
+ * Fake mode applies only with `?fake=1`. Without Office.js (its CDN is unreachable, or a plain browser) boot fails:
+ * the fake would let Counsel answer about a contract that isn't the open document.
+ */
 export async function bootHost(win: Window): Promise<HostContext> {
   const office = (win as Window & { Office?: typeof Office }).Office;
-  const fake = new URLSearchParams(win.location.search).get("fake") === "1";
-  if (fake || office === undefined) {
+  if (new URLSearchParams(win.location.search).get("fake") === "1") {
     const fakeDocument = createFakeWordDocument(mutualNda);
     win.__counselFake = fakeDocument;
     return {
@@ -58,6 +67,14 @@ export async function bootHost(win: Window): Promise<HostContext> {
     };
   }
 
+  if (office === undefined) {
+    throw new CounselError({
+      kind: "office",
+      userMessageKey: OFFICE_NOT_LOADED_KEY,
+      retryable: true,
+      message: "Office.js isn't loaded",
+    });
+  }
   const { env, theme } = await readOfficeHost(office);
   const caps = detectCapabilities(env);
   const queue = new WriteQueue();

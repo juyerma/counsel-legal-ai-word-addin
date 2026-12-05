@@ -62,6 +62,14 @@ describe("bootHost", () => {
     expect((await host.document.getOutline({ maxItems: 200 })).paragraphCount).toBeGreaterThan(0);
   });
 
+  it("without ?fake=1, fails with boot.officeNotLoaded when Office.js didn't load, and never boots the fake", async () => {
+    await expect(bootHost(window)).rejects.toMatchObject({
+      name: "CounselError",
+      userMessageKey: "boot.officeNotLoaded",
+    });
+    expect(window.__counselFake).toBeUndefined();
+  });
+
   it("uses Office when Office is loaded", async () => {
     installOffice("Word", (name, version) => name === "WordApi" && ["1.6", "1.7"].includes(version));
 
@@ -94,6 +102,7 @@ describe("loadServiceConfig", () => {
 
 describe("BootGate", () => {
   it("boot reports service unavailable and recovers on retry", async () => {
+    setSearch("?fake=1");
     const config = configFetch(404);
     render(<BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
 
@@ -109,6 +118,7 @@ describe("BootGate", () => {
   });
 
   it("a failed host boot shows office.generic and Retry boots again", async () => {
+    setSearch("?fake=1");
     const config = configFetch(200);
     const boot = vi
       .fn<() => Promise<HostContext>>()
@@ -121,6 +131,21 @@ describe("BootGate", () => {
 
     expect(await screen.findByRole("heading", { name: t("app.title") })).toBeTruthy();
     expect(boot).toHaveBeenCalledTimes(2);
+  });
+
+  it("Office.js not loaded blocks the pane with boot.officeNotLoaded; Retry reloads the pane", async () => {
+    const config = configFetch(200);
+    const reload = vi.fn();
+    render(
+      <BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} reload={reload} />,
+    );
+
+    expect(await screen.findByText(t("boot.officeNotLoaded"))).toBeTruthy();
+    expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
+    expect(config.calls).toHaveLength(0);
+
+    fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
+    expect(reload).toHaveBeenCalledTimes(1);
   });
 
   it("unsupported host message when host is Excel", async () => {

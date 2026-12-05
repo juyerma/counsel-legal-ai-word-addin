@@ -5,6 +5,7 @@
   "boot.retry": "Retry",
   "boot.unsupportedHost": "Counsel works in Word and Outlook.",
   "boot.updateOffice": "Counsel needs a newer version of Office. Update Office, then reopen this pane.",
+  "boot.officeNotLoaded": "Office.js didn't load, so Counsel can't read this document. Check your network connection, then reopen the pane.",
   "office.generic": "Word couldn't complete the request. Try again; if it keeps happening, reopen the document.",
   "header.provider": "Model provider",
   "host.word": "Word",
