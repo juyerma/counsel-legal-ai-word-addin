@@ -46,6 +46,17 @@ export function correlationIdOf(error: unknown): string | undefined {
   return typeof correlationId === "string" ? correlationId : undefined;
 }
 
+/**
+ * The Counsel service is gone: unreachable, or it no longer accepts this pane's token (the agent restarted with a
+ * new one). Only a fresh service config can help.
+ */
+export function isServiceLost(error: unknown): boolean {
+  if (!(error instanceof CounselError)) return false;
+  if (error.kind === "network") return true;
+  if (error.kind !== "api" || typeof error.debug !== "object" || error.debug === null) return false;
+  return (error.debug as ApiErrorDebug).code === "unauthenticated";
+}
+
 const TERMINAL_EVENTS: ReadonlySet<RunEvent["type"]> = new Set(["run.completed", "run.failed", "run.cancelled"]);
 
 function networkError(debug: ApiErrorDebug): CounselError {

@@ -53,7 +53,8 @@ npx office-addin-debugging start packages/taskpane/manifests/word.xml desktop --
 In Word, open a document and choose **Home → Counsel**.
 
 The pane proxies `/api` to the agent, so both share one origin. The agent writes a fresh dev token to
-`.counsel/dev-token` at every start, and the pane picks it up from `/config.json`.
+`.counsel/dev-token` at every start, and the pane picks it up from `/config.json`, which serves it only while the
+agent accepts it. If the agent stops or restarts, the pane says so; select **Retry** once it's running again.
 
 ## Keys
 

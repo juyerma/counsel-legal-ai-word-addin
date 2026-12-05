@@ -1,7 +1,7 @@
 import { CounselError, type Capabilities } from "@counsel/office-gateway";
 import type { AgentStepEvent, CitationEvent, HostInfo, RunEvent, RunScope, ToolCallEvent } from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { correlationIdOf, type ApiClient } from "../api/apiClient";
+import { correlationIdOf, isServiceLost, type ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { hasString } from "../strings/t";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "./frameBatcher";
@@ -21,6 +21,11 @@ export type RunState = {
   answer: string;
   citations: RunCitation[];
   error?: RunError;
+  /**
+   * The run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
+   * restarted): asking again needs a fresh service config.
+   */
+  serviceLost: boolean;
   lastEventId: number;
   /**
    * Starts an Ask run. Throws while a run is `starting` or `streaming`. The promise settles once the run stops
@@ -48,6 +53,7 @@ export type RunStoreDeps = {
 export type RunStore = StoreApi<RunState>;
 
 const GENERIC_ERROR_KEY = "run.failed.generic";
+const SERVICE_LOST_KEY = "boot.serviceUnavailable";
 
 const failedEventKey = (code: string): string => {
   const key = `run.failed.${code}`;
@@ -58,6 +64,12 @@ const thrownError = (error: unknown): RunError => ({
   key: error instanceof CounselError && hasString(error.userMessageKey) ? error.userMessageKey : GENERIC_ERROR_KEY,
   correlationId: correlationIdOf(error),
 });
+
+/** How a run that threw `error` ends. */
+const thrownFailure = (error: unknown): Partial<RunState> =>
+  isServiceLost(error)
+    ? { status: "failed", serviceLost: true, error: { key: SERVICE_LOST_KEY } }
+    : { status: "failed", error: thrownError(error) };
 
 function hostInfo(caps: Capabilities): HostInfo {
   return {
@@ -125,8 +137,10 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       if (!(await mayRunTools(s))) return;
       try {
         await api.postToolResult(runId, result);
-      } catch {
-        // The agent settles an unanswered call itself (tool_timeout), and the stream reports how the run ends.
+      } catch (error) {
+        // The agent settles an unanswered call itself (tool_timeout), and the stream reports how the run ends,
+        // unless the agent is gone: then nothing will.
+        if (isServiceLost(error)) end(s, thrownFailure(error));
       }
     };
 
@@ -232,7 +246,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         // The client only stops early by throwing, so this is a protocol fault.
         end(s, { status: "failed", error: { key: failedEventKey("protocol_error") } });
       } catch (error) {
-        end(s, { status: "failed", error: thrownError(error) });
+        end(s, thrownFailure(error));
       }
     };
 
@@ -241,6 +255,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       steps: [],
       answer: "",
       citations: [],
+      serviceLost: false,
       lastEventId: 0,
 
       startAsk(instruction, scope) {
@@ -264,6 +279,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           answer: "",
           citations: [],
           error: undefined,
+          serviceLost: false,
           lastEventId: 0,
         });
         return run(s, instruction, scope);

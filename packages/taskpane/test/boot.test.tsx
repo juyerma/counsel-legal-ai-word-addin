@@ -1,3 +1,4 @@
+import { encodeSseEvent, type RunEvent } from "@counsel/shared";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BootGate } from "../src/app/BootGate";
@@ -164,6 +165,55 @@ describe("BootGate", () => {
 
     expect(await screen.findByText(t("boot.updateOffice"))).toBeTruthy();
     expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
+  });
+});
+
+describe("BootGate service lost", () => {
+  const completed: RunEvent = { type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } };
+  const apiError = (status: number, code: string) =>
+    Response.json({ code, message: "Server-side detail", correlationId: "corr-1" }, { status });
+
+  /** The agent after a restart: it only accepts `fresh-token`, and its runs complete at once. */
+  function restartedAgent() {
+    return vi.fn<typeof fetch>((input, init) => {
+      if (new Headers(init?.headers).get("authorization") !== "Bearer fresh-token") {
+        return Promise.resolve(apiError(401, "unauthenticated"));
+      }
+      if (input === "/api/v1/runs") return Promise.resolve(Response.json({ runId: "run-1" }));
+      if (input === "/api/v1/runs/run-1/events") {
+        return Promise.resolve(
+          new Response(encodeSseEvent(1, completed), { headers: { "content-type": "text/event-stream" } }),
+        );
+      }
+      return Promise.resolve(apiError(404, "protocol_error"));
+    });
+  }
+
+  async function askQuestion(): Promise<void> {
+    fireEvent.change(await screen.findByRole("textbox", { name: t("ask.placeholder") }), {
+      target: { value: "What is the term?" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: t("ask.submit") }));
+  }
+
+  it("a run the agent rejects (401, stale token) shows serviceUnavailable; Retry loads a fresh token", async () => {
+    setSearch("?fake=1");
+    vi.stubGlobal("fetch", restartedAgent());
+    const tokens = ["stale-token", "fresh-token"];
+    const loadConfig = vi.fn(() => Promise.resolve({ apiBase: "/api/v1", devToken: tokens.shift() ?? "" }));
+    render(<BootGate boot={() => bootHost(window)} loadConfig={loadConfig} />);
+
+    await askQuestion();
+
+    expect(await screen.findByText(t("boot.serviceUnavailable"))).toBeTruthy();
+    expect(screen.queryByRole("textbox", { name: t("ask.placeholder") })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
+    await askQuestion();
+
+    expect(await screen.findByText(t("ask.ready"))).toBeTruthy();
+    expect(screen.queryByText(t("boot.serviceUnavailable"))).toBeNull();
+    expect(loadConfig).toHaveBeenCalledTimes(2);
   });
 });
 

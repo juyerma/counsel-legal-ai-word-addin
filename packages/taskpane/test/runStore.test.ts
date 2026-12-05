@@ -334,7 +334,7 @@ describe("run store", () => {
     const ctx = setup();
     const { api, feed } = ctx;
     api.postToolResult.mockRejectedValueOnce(
-      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+      new CounselError({ kind: "api", userMessageKey: "run.failed.server_error", debug: { code: "server_error" } }),
     );
     await startStreaming(ctx);
 
@@ -343,6 +343,25 @@ describe("run store", () => {
 
     expect(api.postToolResult.mock.calls.map(([, payload]) => payload.callId)).toEqual(["t1", "t2"]);
     expect(ctx.store.getState().status).toBe("streaming");
+  });
+
+  it("a result post that can't reach the agent fails the run as service lost", async () => {
+    const ctx = setup();
+    const { api, feed, store } = ctx;
+    api.postToolResult.mockRejectedValueOnce(
+      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+    );
+    const { done } = await startStreaming(ctx);
+
+    feed().push([1, toolCall("t1", "get_outline", {})]);
+    await done;
+
+    expect(store.getState()).toMatchObject({
+      status: "failed",
+      serviceLost: true,
+      error: { key: "boot.serviceUnavailable" },
+    });
+    expect(ctx.streamSignal().aborted).toBe(true);
   });
 
   it("cancel calls cancelRun; the status becomes cancelled when run.cancelled arrives", async () => {
@@ -521,12 +540,36 @@ describe("run store", () => {
 
     expect(ctx.store.getState()).toMatchObject({
       status: "failed",
+      serviceLost: false,
       error: { key: "run.failed.generic", correlationId: "corr-3" },
     });
     expect(ctx.api.streamEvents).not.toHaveBeenCalled();
   });
 
-  it("a stream failure fails the run", async () => {
+  it.each([
+    [
+      "rejects the token (the agent restarted)",
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.unauthenticated",
+        debug: { status: 401, code: "unauthenticated", correlationId: "corr-401" },
+      }),
+    ],
+    ["can't reach the agent", new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" })],
+  ])("a createRun that %s fails the run as service lost", async (_, error) => {
+    const ctx = setup();
+    ctx.api.createRun.mockRejectedValueOnce(error);
+
+    await ctx.store.getState().startAsk("What is the term?", "document");
+
+    expect(ctx.store.getState()).toMatchObject({
+      status: "failed",
+      serviceLost: true,
+      error: { key: "boot.serviceUnavailable" },
+    });
+  });
+
+  it("a stream that fails for good (network, after its reconnects) fails the run as service lost", async () => {
     const ctx = setup();
     const { done } = await startStreaming(ctx);
 
@@ -537,8 +580,22 @@ describe("run store", () => {
     expect(ctx.store.getState()).toMatchObject({
       status: "failed",
       answer: "Part",
-      error: { key: "run.failed.generic" },
+      serviceLost: true,
+      error: { key: "boot.serviceUnavailable" },
     });
+  });
+
+  it("a new run clears service lost", async () => {
+    const ctx = setup();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+    );
+    await ctx.store.getState().startAsk("What is the term?", "document");
+    expect(ctx.store.getState().serviceLost).toBe(true);
+
+    void ctx.store.getState().startAsk("Again?", "document");
+
+    expect(ctx.store.getState()).toMatchObject({ status: "starting", serviceLost: false, error: undefined });
   });
 
   it("a stream that ends without a terminal event fails the run", async () => {

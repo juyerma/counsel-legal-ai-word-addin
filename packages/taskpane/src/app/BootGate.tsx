@@ -9,7 +9,7 @@ import {
   webLightTheme,
 } from "@fluentui/react-components";
 import { CounselError } from "@counsel/office-gateway";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createApiClient, type ApiClient } from "../api/apiClient";
 import { isOfficeNotLoaded, type HostContext, type ServiceConfig } from "../boot/boot";
 import { t } from "../strings/t";
@@ -74,6 +74,15 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
     };
   }, [boot, loadConfig, attempt]);
 
+  // The agent stopped or restarted mid-session: back to the service message, whose Retry loads a new config.
+  const serviceLost = useCallback(() => {
+    setState((s) =>
+      s.status === "ready"
+        ? { status: "blocked", host: s.host, messageKey: "boot.serviceUnavailable", retry: true }
+        : s,
+    );
+  }, []);
+
   const retry = () => {
     if (state.status === "blocked" && state.reload === true) {
       reload();
@@ -86,7 +95,12 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
   return (
     <FluentProvider theme={state.host?.theme === "dark" ? webDarkTheme : webLightTheme}>
       {state.status === "ready" ? (
-        <App host={state.host} api={state.api} scenario={state.host.mode === "fake" ? scenario : undefined} />
+        <App
+          host={state.host}
+          api={state.api}
+          scenario={state.host.mode === "fake" ? scenario : undefined}
+          onServiceLost={serviceLost}
+        />
       ) : state.status === "blocked" ? (
         <MessageBar intent={state.retry ? "error" : "warning"} layout="multiline">
           <MessageBarBody>{t(state.messageKey)}</MessageBarBody>

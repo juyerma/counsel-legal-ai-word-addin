@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { AskPanel } from "../features/ask/AskPanel";
-import { createRunStore, type RunStore } from "../run/runStore";
+import { createRunStore, type RunState, type RunStore } from "../run/runStore";
 import { createServedTextRegister, type ServedTextRegister } from "../run/servedTexts";
 import { Header } from "./Header";
 
@@ -21,6 +21,8 @@ export type AppProps = {
   api: ApiClient;
   /** Mock runner scenario for every run (dev and e2e only). */
   scenario?: string;
+  /** A run found the Counsel service gone (unreachable, or it rejects the token): the pane needs a new config. */
+  onServiceLost?: () => void;
 };
 
 type Run = { store: RunStore; served: ServedTextRegister };
@@ -44,9 +46,21 @@ function useRunStore(host: HostContext, api: ApiClient, scenario: string | undef
   return run;
 }
 
-export function App({ host, api, scenario }: AppProps) {
+function useServiceLost(run: Run | undefined, onServiceLost: (() => void) | undefined) {
+  useEffect(() => {
+    if (run === undefined || onServiceLost === undefined) return;
+    const check = (state: RunState) => {
+      if (state.serviceLost) onServiceLost();
+    };
+    check(run.store.getState());
+    return run.store.subscribe(check);
+  }, [run, onServiceLost]);
+}
+
+export function App({ host, api, scenario, onServiceLost }: AppProps) {
   const styles = useStyles();
   const run = useRunStore(host, api, scenario);
+  useServiceLost(run, onServiceLost);
   return (
     <main className={styles.root} data-host-mode={host.mode}>
       <Header caps={host.caps} api={api} />
