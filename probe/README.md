@@ -22,7 +22,8 @@ npm run dev          # https://localhost:3100. Serves the add-in and saves resul
 ```
 
 Then sideload it into each client below. In the task pane: **Run all automatic** → do the
-**interactive** checks → **Save to server**. Closing the task pane discards results that aren't saved yet.
+**interactive** checks. The pane saves to the server after every run (the status line shows
+`Saved results/…`), so closing it loses at most a run in progress; **Save to server** saves again by hand.
 An interactive check is skipped if you don't click its **Start** within 90 s, so run each one with its own
 **Run** button while you watch. When you have runs from several clients:
 
@@ -57,8 +58,8 @@ paragraph is a list item, setup fails at `startNewList` with `GeneralException`.
    - `dialog.roundtrip`: Word on the web may ask you to **Allow** the dialog.
 3. Optional, heavy: tick `word.perf.capture` and run it. It generates 3,000 paragraphs, measures capture
    cost, then cleans up. It takes a while on the web.
-4. **Save to server.** Do this before the next step: closing the pane discards unsaved results.
-5. `word.ids.reload`: close and reopen the task pane, run it, and **Save to server** again. For the
+4. Check that the status line says `Saved results/…` before the next step, which closes the pane.
+5. `word.ids.reload`: close and reopen the task pane, then run it. For the
    document-reopen variant, save the document, close and reopen it, then run it again. It compares against
    the id `word.ids.stability` stored in this document, so that check must have run here first.
 6. Optional: `word.fixtures.cleanup` removes the test paragraphs.
@@ -74,7 +75,7 @@ and run `word.document.mode` there.
   **Allow** on the web.
 - **Compose mode** (new message or reply): Run all automatic, then `outlook.compose.selection` (select
   text in the body) and `outlook.compose.insert`.
-- **Save to server** after each mode.
+- Results save to the server after every run; check the status line says `Saved results/…`.
 
 ## What the key checks answer
 

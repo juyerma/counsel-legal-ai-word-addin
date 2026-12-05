@@ -135,6 +135,17 @@ export function mountApp(opts: AppOptions): void {
     prompt,
   };
 
+  /** Saves after every run so closing the pane (e.g. for word.ids.reload) can't lose results. */
+  async function autoSave(prefix: string) {
+    setStatus(`${prefix} Saving…`);
+    try {
+      const file = await saveToServer(store.toDoc());
+      setStatus(`${prefix} Saved results/${file}`);
+    } catch (e) {
+      setStatus(`${prefix} Auto-save failed (${e instanceof Error ? e.message : String(e)}): use Copy JSON.`);
+    }
+  }
+
   async function runList(list: Probe[]) {
     if (running) return;
     running = true;
@@ -144,13 +155,14 @@ export function mountApp(opts: AppOptions): void {
     try {
       for (const probe of list) {
         if (cancelRequested) {
-          setStatus(`Stopped after ${done} probe(s).`);
+          if (done > 0) await autoSave(`Stopped after ${done} probe(s).`);
+          else setStatus("Stopped after 0 probe(s).");
           return;
         }
         await runProbe(probe, opts.host, hooks);
         done++;
       }
-      setStatus(`Finished ${done} probe(s). ${store.size} result(s) recorded — remember to Save to server.`);
+      await autoSave(`Finished ${done} probe(s). ${store.size} result(s) recorded.`);
     } finally {
       running = false;
       setBusy(false);

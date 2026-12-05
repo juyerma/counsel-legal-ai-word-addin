@@ -62,7 +62,14 @@ async function loadRuns() {
       console.warn(`Skipping ${name}: ${e.message}`);
     }
   }
-  return runs;
+  // The pane saves after every run, and each save holds everything recorded so far, so keep a run's fullest file.
+  const latest = new Map();
+  for (const run of runs) {
+    const key = run.doc.runId ?? run.file;
+    const prev = latest.get(key);
+    if (!prev || run.doc.results.length >= prev.doc.results.length) latest.set(key, run);
+  }
+  return [...latest.values()];
 }
 
 function columnLabel(run, i) {

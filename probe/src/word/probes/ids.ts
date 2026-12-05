@@ -166,7 +166,7 @@ export const idsReloadProbe = wordProbe({
   requires: [["WordApi", "1.6"]],
   interactive: {
     instructions:
-      "Run word.ids.stability in THIS document first, then Save to server (closing the pane discards unsaved results). Close and reopen the task pane (or save, close and reopen the document), open the probe again and run this probe.",
+      "Run word.ids.stability in THIS document first. Close and reopen the task pane (or save, close and reopen the document), open the probe again and run this probe.",
   },
   async run() {
     let stored: StoredId | null = null;
