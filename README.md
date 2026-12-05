@@ -52,6 +52,16 @@ npx office-addin-debugging start packages/taskpane/manifests/word.xml desktop --
 
 In Word, open a document and choose **Home → Counsel**.
 
+If Word on the web, Edge or Chrome still rejects `https://localhost` (`ERR_CERT_AUTHORITY_INVALID`), the CA is in
+the login keychain without trust settings. Trust it explicitly:
+
+```sh
+security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db ~/.office-addin-dev-certs/ca.crt
+```
+
+To run in Word on the web instead, start `npm run dev`, open a document, choose **Home → Add-ins → Advanced… →
+Upload My Add-in** and pick `packages/taskpane/manifests/word.xml`. Counsel then sits under **Home → More Options (…)**.
+
 The pane proxies `/api` to the agent, so both share one origin. The agent writes a fresh dev token to
 `.counsel/dev-token` at every start, and the pane picks it up from `/config.json`, which serves it only while the
 agent accepts it. If the agent stops or restarts, the pane says so; select **Retry** once it's running again.

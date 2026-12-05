@@ -36,14 +36,15 @@ If **Save to server** fails (for example on another machine), use **Copy JSON** 
 | Client | How |
 |---|---|
 | **Word on Mac** | `npm run start:word`. This copies `manifest-word.xml` into `~/Library/Containers/com.microsoft.Word/Data/Documents/wef/` and opens Word. Then **Home → Counsel Probe**. |
-| **Word on the web** | Open a new blank document at office.com → **Home → Add-ins → More Add-ins → My Add-ins → Upload My Add-in** → `manifest-word.xml`. Or set `WORD_DOC_URL` and run `npm run start:word:web`. |
+| **Word on the web** | Open a new blank document at office.com → **Home → Add-ins → Advanced… → Upload My Add-in** → `manifest-word.xml` (if Home has no Add-ins button, type "Add-ins" in the search box). The probe then sits under **Home → More Options (…) → Counsel Probe**. Or set `WORD_DOC_URL` and run `npm run start:word:web`. |
 | **Word on Windows** | The add-in is loaded from `https://localhost:3100`, so the server must run **on the Windows machine**: clone the repo there, `npm install && npm run certs && npm run dev`, then `npm run start:word`. |
 | **Outlook (all clients)** | Go to https://aka.ms/olksideload → **My add-ins → Custom Addins → Add a custom add-in → Add from file** → `manifest-outlook.xml`. It then appears in Outlook on the web, new Outlook, classic Outlook on Windows and Outlook on Mac for the same account. The server must be reachable as `https://localhost:3100` from the machine running Outlook. |
 
 ## Word: run order (use a NEW BLANK document)
 
 The Word checks insert and delete synthetic test paragraphs (a field, a footnote, a picture, a locked
-content control, hidden text, a counterparty redline, a list, a table).
+content control, hidden text, a counterparty redline, a list, a table). In a reused document whose last
+paragraph is a list item, setup fails at `startNewList` with `GeneralException`.
 
 1. Click **Run all automatic**. It runs every non-interactive check from top to bottom, starting with
    `word.fixtures.setup`, which types the test paragraphs into the document. The other checks use those
@@ -66,7 +67,8 @@ and run `word.document.mode` there.
 
 - **Read mode** (open a received message that has a `.docx` attachment): Run all automatic, then the
   interactive checks `outlook.itemChanged` (pin the pane first) and `outlook.reply.form` (opens a reply
-  draft; discard it, **nothing is ever sent**).
+  draft, in a pop-out window on the web; discard it, **nothing is ever sent**). `dialog.roundtrip` needs
+  **Allow** on the web.
 - **Compose mode** (new message or reply): Run all automatic, then `outlook.compose.selection` (select
   text in the body) and `outlook.compose.insert`.
 - **Save to server** after each mode.
@@ -93,6 +95,13 @@ or attachment names.
 
 ## Troubleshooting
 
+- **Edge or Chrome reports `ERR_CERT_AUTHORITY_INVALID` for localhost** although `npm run certs` says the
+  certificate is installed: the CA can sit in the login keychain without trust settings. Trust it explicitly
+  (asks for your password):
+  `security add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db ~/.office-addin-dev-certs/ca.crt`
+- **Outlook on the web shows a blank pane:** the browser's local network access permission blocks
+  `outlook.cloud.microsoft` from loading `https://localhost`. Allow local network access for that site when the
+  browser asks, or in its site permissions, then reopen the pane. Word on the web was not blocked in our run.
 - **Stale add-in on Mac:** in the task pane, open the info (ⓘ) menu → **Clear Web Cache**, then reopen.
 - **Inspect the task pane on Mac:**
   `defaults write com.microsoft.Word OfficeWebAddinDeveloperExtras -bool true` (same for
