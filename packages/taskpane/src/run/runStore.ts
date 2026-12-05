@@ -29,7 +29,7 @@ export type RunState = {
   startAsk(instruction: string, scope: "document" | "selection"): Promise<void>;
   /**
    * Asks the agent to cancel the active run; `status` becomes `cancelled` when `run.cancelled` arrives. If the
-   * request fails, `error` is set and the run carries on. Never rejects.
+   * request fails, `error` is set (until the run completes or is cancelled) and the run carries on. Never rejects.
    */
   cancel(): Promise<void>;
   /** Stops consuming the active run's events (on unmount). The run's state is left as it was. */
@@ -180,8 +180,9 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         case "tool.call":
           enqueueTool(s, event);
           return;
+        // A failed cancel's error is stale once the run completes or is cancelled.
         case "run.completed":
-          end(s, { status: "completed" });
+          end(s, { status: "completed", error: undefined });
           return;
         case "run.failed":
           end(s, {
@@ -190,7 +191,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           });
           return;
         case "run.cancelled":
-          end(s, { status: "cancelled" });
+          end(s, { status: "cancelled", error: undefined });
           return;
       }
     };

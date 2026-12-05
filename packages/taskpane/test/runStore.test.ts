@@ -462,6 +462,26 @@ describe("run store", () => {
     expect(store.getState().status).toBe("completed");
   });
 
+  it.each([
+    ["completed", completed],
+    ["cancelled", cancelled],
+  ] as const)("a failed cancel's error clears when the run ends %s", async (status, terminal) => {
+    const ctx = setup();
+    const { store, api, feed } = ctx;
+    api.cancelRun.mockRejectedValueOnce(
+      new CounselError({ kind: "api", userMessageKey: "run.failed.server_error", debug: { correlationId: "corr-x" } }),
+    );
+    const { done } = await startStreaming(ctx);
+    await store.getState().cancel();
+    expect(store.getState().error).toEqual({ key: "run.failed.generic", correlationId: "corr-x" });
+
+    feed().push([1, terminal]);
+    await done;
+
+    expect(store.getState().status).toBe(status);
+    expect(store.getState().error).toBeUndefined();
+  });
+
   it("run.failed tool_timeout sets error key run.failed.tool_timeout with correlationId", async () => {
     const ctx = setup();
     const { done } = await startStreaming(ctx);
