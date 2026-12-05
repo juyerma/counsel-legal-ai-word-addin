@@ -34,15 +34,18 @@ function statusKey(status: RunStatus): string | undefined {
   return undefined;
 }
 
-/** Whole document, or Selection when the document had a selection at mount and the user hasn't chosen yet. */
+/**
+ * Whole document, or Selection when text was selected at mount and the user hasn't chosen yet. Word always reports
+ * the caret's paragraph, so only selected text counts.
+ */
 function useScope(doc: Pick<WordDocumentPort, "getSelection">) {
   const [scope, setScope] = useState<Scope>("document");
   const chosen = useRef(false);
   useEffect(() => {
     let mounted = true;
     doc.getSelection().then(
-      ({ pids }) => {
-        if (mounted && !chosen.current && pids.length > 0) setScope("selection");
+      ({ text }) => {
+        if (mounted && !chosen.current && text.trim() !== "") setScope("selection");
       },
       () => undefined,
     );

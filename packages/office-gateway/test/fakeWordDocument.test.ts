@@ -145,8 +145,6 @@ test("getSelection returns the setSelection paragraphs in document order, text c
       { pid: "c", text: long },
     ],
   });
-  expect(await doc.getSelection()).toEqual({ pids: [], text: "", truncated: false });
-
   doc.setSelection(["b", "a"]);
   expect(await doc.getSelection()).toEqual({ pids: ["a", "b"], text: `${long}\nmiddle`, truncated: false });
 
@@ -159,6 +157,23 @@ test("getSelection returns the setSelection paragraphs in document order, text c
 
   doc.deleteParagraph("b");
   expect((await doc.getSelection()).pids).toEqual(["a", "c"]);
+});
+
+test("without a selection, getSelection reports a collapsed caret, like Word: first paragraph, then the last selected", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: "first" },
+      { pid: "b", text: "middle" },
+      { pid: "c", text: "last" },
+    ],
+  });
+  expect(await doc.getSelection()).toEqual({ pids: ["a"], text: "", truncated: false });
+
+  doc.setSelection(["c", "b"]);
+  expect(await doc.getSelection()).toEqual({ pids: ["b", "c"], text: "middle\nlast", truncated: false });
+
+  doc.setSelection([]);
+  expect(await doc.getSelection()).toEqual({ pids: ["c"], text: "", truncated: false });
 });
 
 test("edits and selection reject unknown pids", () => {

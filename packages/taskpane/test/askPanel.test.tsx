@@ -356,11 +356,14 @@ describe("Ask panel", () => {
     expect(api.createRun.mock.calls[0]?.[0].scope).toEqual({ kind: "selection", pids: ["nda-05"] });
   });
 
-  it("scope defaults to Whole document without a selection", async () => {
-    renderApp();
+  it("scope defaults to Whole document when the selection is only Word's collapsed caret", async () => {
+    const { api, doc } = renderApp();
     await settle();
+    expect(await doc.getSelection()).toEqual({ pids: ["nda-01"], text: "", truncated: false });
 
     expect(screen.getByRole<HTMLInputElement>("radio", { name: t("ask.scope.document") }).checked).toBe(true);
+    await ask();
+    expect(api.createRun.mock.calls[0]?.[0].scope).toEqual({ kind: "document" });
   });
 });
 

@@ -198,9 +198,9 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
 
     const scopeFor = async (scope: "document" | "selection"): Promise<RunScope> => {
       if (scope === "document") return { kind: "document" };
-      const { pids } = await host.document.getSelection();
-      // Word always reports the caret's paragraph, so only an empty fake selection has no pids.
-      return pids.length > 0 ? { kind: "selection", pids } : { kind: "document" };
+      const { pids, text } = await host.document.getSelection();
+      // Word always reports the caret's paragraph: a selection without text is just the caret.
+      return text.trim() !== "" && pids.length > 0 ? { kind: "selection", pids } : { kind: "document" };
     };
 
     const run = async (s: Session, instruction: string, scope: "document" | "selection"): Promise<void> => {

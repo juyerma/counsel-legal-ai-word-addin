@@ -294,8 +294,9 @@ describe("run store", () => {
     expect(ctx.api.createRun.mock.calls[0]?.[0].scope).toEqual({ kind: "selection", pids: ["nda-05", "nda-06"] });
   });
 
-  it("an empty selection asks about the whole document", async () => {
+  it("a collapsed selection (Word's caret, no text) asks about the whole document", async () => {
     const ctx = setup();
+    expect((await ctx.document.getSelection()).pids).toHaveLength(1);
 
     await startStreaming(ctx, "selection");
 

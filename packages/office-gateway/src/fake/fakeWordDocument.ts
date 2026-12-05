@@ -24,7 +24,12 @@ export type FakeDocument = { paragraphs: FakeParagraph[] };
 export interface FakeWordDocument extends WordDocumentPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
   readonly lastSelected: { pid: string; quote: string | null } | null;
-  /** What `getSelection` reports, in document order. Throws on an unknown pid. */
+  /**
+   * Selects these paragraphs: `getSelection` reports them in document order, with their text. Like Word, the fake
+   * always has a selection: `[]` (and the initial state) is a collapsed caret, which `getSelection` reports as the
+   * caret's paragraph with empty text. The caret starts in the first paragraph and moves to the last paragraph
+   * selected. Throws on an unknown pid.
+   */
   setSelection(pids: string[]): void;
   /** Simulates the lawyer editing a paragraph. Throws on an unknown pid. */
   replaceText(pid: string, text: string): void;
@@ -62,6 +67,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
   const latencyMs = opts.latencyMs ?? 0;
   const paragraphs: FakeParagraph[] = doc.paragraphs.map((p) => ({ ...p }));
   let selection = new Set<string>();
+  let caretPid = paragraphs[0]?.pid;
   let lastSelected: FakeWordDocument["lastSelected"] = null;
 
   const find = (pid: string) => paragraphs.find((p) => p.pid === pid);
@@ -84,6 +90,8 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     setSelection(pids) {
       for (const pid of pids) existing(pid);
       selection = new Set(pids);
+      const selected = paragraphs.filter((p) => selection.has(p.pid));
+      caretPid = selected[selected.length - 1]?.pid ?? caretPid;
     },
 
     replaceText(pid, text) {
@@ -130,6 +138,10 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     getSelection: () =>
       call((): SelectionResult => {
         const selected = paragraphs.filter((p) => selection.has(p.pid));
+        if (selected.length === 0) {
+          const caret = (caretPid === undefined ? undefined : find(caretPid)) ?? paragraphs[0];
+          return { pids: caret === undefined ? [] : [caret.pid], text: "", truncated: false };
+        }
         const text = selected.map((p) => p.text).join("\n");
         return {
           pids: selected.map((p) => p.pid),
