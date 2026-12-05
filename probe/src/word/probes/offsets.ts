@@ -114,11 +114,17 @@ async function runCase(strategyKey: "A" | "B" | "C", c: OffsetCase): Promise<Rec
       }
 
       const after = p.getRange().getReviewedText("Current");
+      p.load("text");
       const countsAfter = queueProtectedCounts(p);
       const tcs = has.trackedChanges() ? p.getTrackedChanges().load("items/type,items/text") : null;
       await context.sync();
       rec.actual = textRecord(after.value);
-      rec.ok = rec.applied === true && after.value === expected;
+      rec.actualText = textRecord(p.text);
+      // Word for Mac's getReviewedText("Current") can still contain a deletion we just tracked, so Paragraph.text
+      // (which leaves tracked deletions out) is a second view of the same result.
+      const okBy = { reviewedText: after.value === expected, paragraphText: p.text === applyOp(baseText, op) };
+      rec.okBy = okBy;
+      rec.ok = rec.applied === true && (okBy.reviewedText || okBy.paragraphText);
       const cb = countsBefore.read();
       const ca = countsAfter.read();
       rec.protected = { before: cb, after: ca, survived: JSON.stringify(cb) === JSON.stringify(ca) };

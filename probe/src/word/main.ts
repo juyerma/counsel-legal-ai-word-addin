@@ -7,7 +7,7 @@ import { webPlatformProbe } from "../shared/webplatform";
 import { batchPartialFailureProbe } from "./probes/batch";
 import { eventsApiWritesProbe, eventsTypingProbe } from "./probes/events";
 import { fixturesCleanupProbe, fixturesSetupProbe } from "./probes/fixtures";
-import { idsReloadProbe, idsStabilityProbe } from "./probes/ids";
+import { idsInsertProbe, idsReloadProbe, idsStabilityProbe } from "./probes/ids";
 import { annotationsProbe, commentsBookmarksProbe, documentModeProbe, highlightProbe } from "./probes/misc";
 import { offsetsMappingProbe } from "./probes/offsets";
 import { perfCaptureProbe, perfSyncProbe } from "./probes/perf";
@@ -31,6 +31,7 @@ const probes: Probe[] = [
   batchPartialFailureProbe,
   eventsApiWritesProbe,
   idsStabilityProbe,
+  idsInsertProbe,
   contentControlsLockedProbe,
   searchLimitsProbe,
   perfSyncProbe,

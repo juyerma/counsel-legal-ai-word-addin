@@ -452,20 +452,19 @@ const PLAIN_COPYABLE: Partial<Record<FixtureKey, string>> = {
 };
 
 /**
- * Creates a fresh copy of a fixture (tracking must already be Off): plain-text fixtures via
- * insertParagraph(text, "After") on the fixture; special ones are rebuilt before the F_END sentinel.
- * Returns the copy paragraph with uniqueLocalId/text loaded.
+ * Creates a fresh copy of a fixture (tracking must already be Off) before the F_END sentinel, never next to the
+ * fixture: on Word for Mac, deleting a copy inserted After a fixture left the fixture's uniqueLocalId unresolvable
+ * (see word.ids.insertAfter). Returns the copy paragraph with uniqueLocalId/text loaded.
  */
 export async function createCopy(context: Word.RequestContext, key: FixtureKey): Promise<{ paragraph: Word.Paragraph; notes: Record<string, unknown> }> {
+  const at = await scratchLocation(context);
   const plainText = PLAIN_COPYABLE[key];
   if (plainText !== undefined) {
-    const fixture = (await resolveFixtures(context, [key]))[key];
-    const p = fixture.insertParagraph(plainText, "After");
+    const p = newParagraph(context, at, plainText);
     p.load(ID_PROPS());
     await context.sync();
-    return { paragraph: p, notes: { how: "insertParagraph(After)" } };
+    return { paragraph: p, notes: { how: `insertParagraph (${at.kind})` } };
   }
-  const at = await scratchLocation(context);
   const built = await buildFixture(context, key, at);
   const first = built.paragraphs[0];
   if (!first) throw new Error(`Could not build a copy of ${key}: ${JSON.stringify(built.notes)}`);

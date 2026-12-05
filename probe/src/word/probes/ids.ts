@@ -1,6 +1,6 @@
 import { attempt, serializeError } from "../../core/errors";
 import { esc, textRecord } from "../../core/text";
-import { createCopy, deleteByIds, resolveFixtures, TEXT } from "../fixtures";
+import { createCopy, deleteByIds, resolveFixtures, scratchLocation, TEXT } from "../fixtures";
 import { setTracking, withPartialData, wordProbe } from "../util";
 
 /** Stored in the document's add-in settings, so word.ids.reload never compares against another document's id. */
@@ -93,6 +93,91 @@ async function tryMerge(context: Word.RequestContext, approach: 1 | 2): Promise<
     cleanup,
   };
 }
+
+const BASE_TEXT = "Counsel probe id base paragraph.";
+const NEW_TEXT = "Counsel probe id inserted paragraph.";
+
+type Holder = "base" | "inserted" | "other" | "none";
+
+function holderOf(paras: Para[], id: string): Holder {
+  const p = paras.find((x) => x.id === id);
+  if (!p) return "none";
+  return p.text === BASE_TEXT ? "base" : p.text === NEW_TEXT ? "inserted" : "other";
+}
+
+/** Inserts a paragraph next to a scratch base paragraph, deletes it again, and tracks where the base's id went. */
+async function insertCase(where: "After" | "Before"): Promise<Record<string, unknown>> {
+  const rec: Record<string, unknown> = { where };
+  let baseId = "";
+  try {
+    rec.steps = await Word.run(async (context) => {
+      setTracking(context, "Off");
+      const at = await scratchLocation(context);
+      const base = at.kind === "bodyEnd" ? context.document.body.insertParagraph(BASE_TEXT, "End") : at.paragraph.insertParagraph(BASE_TEXT, "Before");
+      base.load("uniqueLocalId");
+      await context.sync();
+      baseId = base.uniqueLocalId;
+
+      const inserted = base.insertParagraph(NEW_TEXT, where);
+      inserted.load("uniqueLocalId");
+      base.load("uniqueLocalId");
+      await context.sync();
+      const afterInsert = {
+        baseProxyKeepsId: base.uniqueLocalId === baseId,
+        insertedProxyHasBaseId: inserted.uniqueLocalId === baseId,
+        idHeldBy: holderOf(await listParagraphs(context), baseId),
+      };
+
+      inserted.delete();
+      await context.sync();
+      const paras = await listParagraphs(context);
+      const baseNow = paras.find((x) => x.text === BASE_TEXT);
+      const afterDelete = { idHeldBy: holderOf(paras, baseId), baseStillThere: !!baseNow, baseIdUnchanged: baseNow?.id === baseId };
+      return { afterInsert, afterDelete };
+    });
+    const lookup = await attempt(() =>
+      Word.run(async (context) => {
+        const p = context.document.getParagraphByUniqueLocalId(baseId).load("text");
+        await context.sync();
+        return p.text === BASE_TEXT;
+      }),
+    );
+    rec.lookupBaseIdAfterDelete = lookup.ok ? { ok: true, isBase: lookup.value } : { ok: false, error: lookup.error };
+  } catch (e) {
+    rec.error = serializeError(e);
+  } finally {
+    rec.cleanupError = await Word.run(async (context) => {
+      const doomed = (await listParagraphs(context)).filter((p) => p.text === BASE_TEXT || p.text === NEW_TEXT).map((p) => p.id);
+      return (await deleteByIds(context, doomed)).error;
+    }).catch((e: unknown) => serializeError(e));
+  }
+  return rec;
+}
+
+function describe(rec: Record<string, unknown>): string {
+  const steps = rec.steps as { afterInsert: { idHeldBy: Holder }; afterDelete: { idHeldBy: Holder } } | undefined;
+  if (!steps) return `${String(rec.where)}: error`;
+  const lookup = rec.lookupBaseIdAfterDelete as { ok: boolean } | undefined;
+  return `${String(rec.where)}: id held by ${steps.afterInsert.idHeldBy} after insert, by ${steps.afterDelete.idHeldBy} after delete; lookup ${lookup?.ok ? "ok" : "fails"}`;
+}
+
+export const idsInsertProbe = wordProbe({
+  id: "word.ids.insertAfter",
+  title: "Does inserting (then deleting) a neighbour paragraph move a paragraph's uniqueLocalId?",
+  group: "Word · ids",
+  requires: [["WordApi", "1.6"]],
+  async run() {
+    const after = await insertCase("After");
+    const before = await insertCase("Before");
+    const heldBy = (r: Record<string, unknown>) => (r.steps as { afterInsert: { idHeldBy: Holder } } | undefined)?.afterInsert.idHeldBy;
+    const moved = [after, before].some((r) => heldBy(r) !== undefined && heldBy(r) !== "base");
+    return {
+      status: "info",
+      summary: `${moved ? "ID MOVES · " : ""}${describe(after)} · ${describe(before)}`,
+      data: { after, before },
+    };
+  },
+});
 
 export const idsStabilityProbe = wordProbe({
   id: "word.ids.stability",
