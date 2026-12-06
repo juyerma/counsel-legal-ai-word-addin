@@ -1,9 +1,10 @@
 # Counsel
 
 An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service: when you
-send, it captures the whole document and sends it with the run. This milestone (M2) runs the Word thread on a
-scripted mock model: ask a question, or pick an agent with `@` and apply its suggestions as tracked changes. Real
-providers arrive later (GitHub Copilot in M4).
+send, it captures the whole document and sends it with the run. This milestone (M3, part 1) runs on a scripted
+mock model. The pane has three tabs: **Threads**, where you ask a question or pick an agent with `@`, answer its
+clarifying questions and apply its suggestions as tracked changes; **Agents**; and the **Library** of firm
+documents you attach as sources. Real providers arrive later (GitHub Copilot in M4).
 
 | Package | What it is |
 |---|---|
@@ -29,10 +30,11 @@ npm run dev:fake
 ```
 
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
-with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`); add `&doc=nda` for the
-Harbor Lane mutual NDA (`test-docs/harbor-lane-nda.docx`) instead. The agent answers with its mock runner. Its
-scenarios are `happy` (the default), `slow` (a slow answer, to try Stop) and `error` (the run fails after its first
-step); add `&scenario=slow` or `&scenario=error` to the URL to try them (fake mode only).
+with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`); open
+<https://localhost:3000/word.html?fake=1&doc=nda> for the Harbor Lane mutual NDA (`test-docs/harbor-lane-nda.docx`)
+instead. The agent answers with its mock runner. Its scenarios are `happy` (the default), `slow` (a slow answer, to
+try Stop) and `error` (the run fails after its first step); add `&scenario=slow` or `&scenario=error` to the URL to
+try them (fake mode only).
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 
@@ -73,6 +75,33 @@ The pane proxies `/api` to the agent, so both share one origin. The agent writes
 agent accepts it. If the agent stops or restarts, the pane says so above the composer and keeps your thread; select
 **Retry** once it's running again.
 
+## The pane: Threads, Agents and Library
+
+Three tabs sit at the bottom of the pane. Switching keeps what each holds: the thread, the draft in the composer
+and a Library search.
+
+- **Threads** is the conversation. Ask a question, or type `@` (or select **+**) to pick an agent or a Library
+  document. A picked agent fills in its starter prompt; picked documents become chips and go with the message as
+  its sources (up to 10). Backspace in an empty prompt removes the last chip. **Stop**, or Esc, stops a run.
+- **Agents** lists the five Word agents, with search, the filters All, Starred, Word and Outlook, stars and
+  Recently used. Select an agent for its details (what it does, what it needs, your runs, its instructions);
+  **Run agent** puts it in the composer. Stars, run counts and last-used times stay in the pane's local storage.
+- **Library** holds the firm's documents (on the mock, 15 across three matters and the firm). Search it (each
+  result's snippet shows the matching words in bold), narrow it with one of **This matter**, **Precedents**,
+  **Playbooks** or **Clause bank**, select a result to preview it, and **Add** it to the composer as a source.
+
+**The matter.** The header's matter button (**Matter: No matter** in a new document) sets the document's matter:
+Northwind · Supply MSA, Harbor Lane · Mutual NDA or Contoso · Logistics services. Counsel saves the matter's id,
+and nothing else, in the document's settings, so the choice travels with the document. The matter drives the
+Library's **This matter** filter and goes with each run.
+
+**Clarifying questions.** An agent can stop to ask you something. A question card rises above the composer, one
+question at a time ("1 of 2"): pick an option (↑, ↓ and Enter work too), type an answer where the question allows
+one, or **Skip**. Esc in the card skips the question and never stops the run; the close button skips them all. Your
+answers stay listed in the run. An agent that needs a source you haven't attached asks which Library document to
+use, offering the matter's documents and the firm's (every matter's when there's no matter), newest first. Skip that
+question, or have no document of that kind, and the run ends saying what it needs.
+
 ## Try the Term Sheet Conformer
 
 The Term Sheet Conformer conforms a draft to an agreed term sheet. With none attached, it asks which term sheet
@@ -99,6 +128,24 @@ current text**. **Reject this run** takes back Counsel's changes and comments an
 Fake mode has no document to look at; in the browser console, `__counselFake` shows it (for example
 `__counselFake.paragraphText("nw-payment")` or `__counselFake.trackedChanges("nw-payment")`). Its scenarios apply
 to agents too: `happy` (the default), `slow` (`&scenario=slow`, to try Stop) and `error` (`&scenario=error`).
+
+## Try the other agents
+
+Four more agents run on the mock against the samples, in a browser or in Word as above. Pick each with `@` and
+send its starter prompt.
+
+- **NDA Review** reviews an NDA against an NDA playbook. Open the NDA
+  (<https://localhost:3000/word.html?fake=1&doc=nda>, or `test-docs/harbor-lane-nda.docx` in Word). In the Library
+  tab, search "nda playbook" and **Add** Mutual NDA playbook, then type `@nda` and pick NDA Review. Expect three
+  suggestions: survival to five years, termination notice to 30 days, and a flag on New York law, which the
+  playbook accepts only as a fallback. Without a playbook attached, it asks which one to use.
+- **Document Review** reads the document on its own terms and needs no source. On the Northwind MSA it defines
+  "Parties" and flags two gaps: an undefined "confidential information" and no notices or assignment clause.
+- **Clause Benchmarking** compares the key clauses with the firm's clause bank. It asks which clause bank to use
+  (pick **Clause bank (2026)**; the 2022 one is superseded) and which side the firm acts for, and its suggestions
+  follow your answers. Skip the clause bank question and it says it needs one.
+- **Key Terms Summary** lists the document's key terms, each with a citation chip that selects its paragraph. It
+  changes nothing.
 
 ## Keys
 
