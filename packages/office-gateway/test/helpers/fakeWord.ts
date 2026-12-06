@@ -16,6 +16,10 @@ export type FakeParagraph = {
   style?: string;
   list?: { level: number; listString: string };
   tableNestingLevel?: number;
+  /** Tracked changes that start in this paragraph, in order; `body.getTrackedChanges()` lists them all. */
+  trackedChanges?: { type: "Added" | "Deleted"; text: string }[];
+  /** The paragraph is wrapped in a content control: `true` if it `cannotEdit`, `false` if editable. */
+  lockedControl?: boolean;
 };
 
 export type FakeWordInit = {
@@ -54,6 +58,8 @@ type LoadArg = string | string[] | { select?: string | string[]; top?: number; s
 const PARAGRAPH_FIELDS = new Set(["uniqueLocalId", "text", "styleBuiltIn", "style", "isListItem", "tableNestingLevel"]);
 const LIST_ITEM_FIELDS = new Set(["level", "listString"]);
 const RANGE_FIELDS = new Set(["text"]);
+const TRACKED_CHANGE_FIELDS = new Set(["type", "text"]);
+const CONTENT_CONTROL_FIELDS = new Set(["cannotEdit"]);
 const WORD_SEARCH_MAX = 255;
 
 function officeError(code: string, message: string): Error {
@@ -429,11 +435,123 @@ function findHits(paragraphs: FakeParagraph[], searchText: string, options?: { m
   return hits;
 }
 
+type TrackedChangeSpec = { paragraph: FakeParagraph; type: "Added" | "Deleted"; text: string };
+
+function pageOf<T>(all: T[], load: FakeLoad): T[] {
+  const skip = load.skip ?? 0;
+  return all.slice(skip, load.top === undefined ? undefined : skip + load.top);
+}
+
+class FakeTrackedChange {
+  readonly #loaded = new Loaded("TrackedChange");
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly spec: TrackedChangeSpec,
+  ) {}
+
+  setLoaded(fields: string[]): void {
+    for (const field of fields) this.#loaded.set(field, field === "type" ? this.spec.type : this.spec.text);
+  }
+
+  get type(): string {
+    return this.#loaded.get("type");
+  }
+
+  get text(): string {
+    return this.#loaded.get("text");
+  }
+
+  getRange(): FakeRange {
+    return new FakeRange(this.ctx, { paragraphs: [this.spec.paragraph], text: this.spec.text });
+  }
+}
+
+class FakeTrackedChangeCollection {
+  #items: FakeTrackedChange[] | undefined;
+
+  constructor(private readonly ctx: Ctx) {}
+
+  load(arg: LoadArg): this {
+    const load = this.ctx.parseLoad("TrackedChange", arg, TRACKED_CHANGE_FIELDS, true);
+    this.ctx.queue(() => {
+      const all = this.ctx.world.init.paragraphs.flatMap((paragraph) =>
+        (paragraph.trackedChanges ?? []).map((change): TrackedChangeSpec => ({ paragraph, ...change })),
+      );
+      this.#items = pageOf(all, load).map((spec) => {
+        const change = new FakeTrackedChange(this.ctx, spec);
+        change.setLoaded(load.select);
+        return change;
+      });
+    });
+    return this;
+  }
+
+  get items(): FakeTrackedChange[] {
+    if (!this.#items) throw officeError("PropertyNotLoaded", "TrackedChangeCollection.items is not loaded");
+    return this.#items;
+  }
+}
+
+/** A content control wrapping exactly one paragraph (one per paragraph with `lockedControl` set). */
+class FakeContentControl {
+  readonly #loaded = new Loaded("ContentControl");
+  readonly paragraphs: FakeParagraphCollection;
+
+  constructor(
+    ctx: Ctx,
+    private readonly model: FakeParagraph,
+  ) {
+    this.paragraphs = new FakeParagraphCollection(ctx, () => [model], false);
+  }
+
+  setLoaded(fields: string[]): void {
+    for (const field of fields) this.#loaded.set(field, this.model.lockedControl === true);
+  }
+
+  get cannotEdit(): boolean {
+    return this.#loaded.get("cannotEdit");
+  }
+}
+
+class FakeContentControlCollection {
+  #items: FakeContentControl[] | undefined;
+
+  constructor(private readonly ctx: Ctx) {}
+
+  load(arg: LoadArg): this {
+    const load = this.ctx.parseLoad("ContentControl", arg, CONTENT_CONTROL_FIELDS, true);
+    this.ctx.queue(() => {
+      const all = this.ctx.world.init.paragraphs.filter((p) => p.lockedControl !== undefined);
+      this.#items = pageOf(all, load).map((model) => {
+        const control = new FakeContentControl(this.ctx, model);
+        control.setLoaded(load.select);
+        return control;
+      });
+    });
+    return this;
+  }
+
+  get items(): FakeContentControl[] {
+    if (!this.#items) throw officeError("PropertyNotLoaded", "ContentControlCollection.items is not loaded");
+    return this.#items;
+  }
+}
+
 class FakeBody {
   readonly paragraphs: FakeParagraphCollection;
+  #contentControls: FakeContentControlCollection | undefined;
 
   constructor(private readonly ctx: Ctx) {
     this.paragraphs = new FakeParagraphCollection(ctx, () => ctx.world.init.paragraphs, true);
+  }
+
+  get contentControls(): FakeContentControlCollection {
+    return (this.#contentControls ??= new FakeContentControlCollection(this.ctx));
+  }
+
+  getTrackedChanges(): FakeTrackedChangeCollection {
+    return new FakeTrackedChangeCollection(this.ctx);
   }
 
   search(text: string, options?: { matchCase?: boolean }): FakeRangeCollection {

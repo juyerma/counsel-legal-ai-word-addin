@@ -15,4 +15,4 @@ export {
   type FakeParagraph,
   type FakeWordDocument,
 } from "./fake/fakeWordDocument";
-export { mutualNda } from "./fake/fixtures";
+export { mutualNda, northwindMsa } from "./fake/fixtures";

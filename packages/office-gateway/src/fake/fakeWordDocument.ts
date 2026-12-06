@@ -4,6 +4,8 @@ import {
   type ParagraphRead,
   type SearchHit,
   type SelectionResult,
+  type SnapshotParagraph,
+  type WordSnapshot,
 } from "@counsel/shared";
 import type { CitationOutcome, WordDocumentPort } from "../word/documentPort";
 import { buildOutline, headingLevel } from "../word/outline";
@@ -17,6 +19,10 @@ export type FakeParagraph = {
   listLevel?: number;
   listString?: string;
   tableNesting?: number;
+  /** The paragraph holds tracked changes (the snapshot's `flags.trackedChanges`). */
+  trackedChanges?: boolean;
+  /** The paragraph sits in a content control that can't be edited (the snapshot's `flags.lockedControl`). */
+  lockedControl?: boolean;
 };
 export type FakeDocument = { paragraphs: FakeParagraph[] };
 
@@ -60,6 +66,21 @@ function toParagraphRead(p: FakeParagraph, ordinal: number): ParagraphRead {
   };
 }
 
+/** Like the Office implementation, the Normal style is left out. */
+function toSnapshotParagraph(p: FakeParagraph, ordinal: number): SnapshotParagraph {
+  const heading = headingLevel(p.styleBuiltIn, undefined);
+  return {
+    pid: p.pid,
+    ordinal,
+    text: p.text,
+    ...(p.styleBuiltIn !== undefined && p.styleBuiltIn !== "Normal" ? { style: p.styleBuiltIn } : {}),
+    ...(heading === undefined ? {} : { headingLevel: heading + 1 }),
+    ...(p.listLevel !== undefined ? { listString: p.listString ?? "", listLevel: p.listLevel } : {}),
+    inTable: (p.tableNesting ?? 0) > 0,
+    flags: { trackedChanges: p.trackedChanges === true, lockedControl: p.lockedControl === true },
+  };
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** `doc` is copied, so edits never reach the caller's object (or a shared fixture). */
@@ -76,6 +97,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     if (!p) throw new Error(`No paragraph with pid ${pid}`);
     return p;
   };
+  const selectedParagraphs = () => paragraphs.filter((p) => selection.has(p.pid));
   /** Runs `fn` against the document as it is after the simulated latency. */
   const call = async <T>(fn: () => T): Promise<T> => {
     if (latencyMs > 0) await delay(latencyMs);
@@ -101,6 +123,18 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     deleteParagraph(pid) {
       paragraphs.splice(paragraphs.indexOf(existing(pid)), 1);
     },
+
+    captureSnapshot: () =>
+      call((): WordSnapshot => {
+        const selected = selectedParagraphs();
+        // Like Word, a selection with blank text counts as a caret.
+        const blank = selected.every((p) => p.text.trim() === "");
+        return {
+          kind: "word",
+          paragraphs: paragraphs.map(toSnapshotParagraph),
+          selectedPids: blank ? [] : selected.map((p) => p.pid),
+        };
+      }),
 
     getOutline: ({ maxItems }) =>
       call(() => buildOutline(paragraphs.map((p, ordinal) => ({ ...p, ordinal })), maxItems, paragraphs.length)),
@@ -137,7 +171,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     getSelection: () =>
       call((): SelectionResult => {
-        const selected = paragraphs.filter((p) => selection.has(p.pid));
+        const selected = selectedParagraphs();
         if (selected.length === 0) {
           const caret = (caretPid === undefined ? undefined : find(caretPid)) ?? paragraphs[0];
           return { pids: caret === undefined ? [] : [caret.pid], text: "", truncated: false };

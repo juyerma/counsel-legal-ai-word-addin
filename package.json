@@ -15,11 +15,13 @@
     "typecheck": "tsc -b",
     "lint": "eslint .",
     "test": "vitest run",
-    "e2e": "npm test -w @counsel/e2e"
+    "e2e": "npm test -w @counsel/e2e",
+    "fixtures:docx": "node scripts/make-northwind-docx.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",
     "concurrently": "9.2.5",
+    "docx": "9.16.2",
     "eslint": "10.16.0",
     "typescript": "6.0.3",
     "typescript-eslint": "8.74.0",

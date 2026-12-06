@@ -16,6 +16,7 @@ import { locateParagraphs, PAGE_SIZE, pageParagraphs, queueIdentityCheck, type L
 import { buildOutline, headingLevel, type OutlineSource } from "./outline";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "./runWord";
 import { escapeWordSearch, escapeWordSearchPrefix } from "./searchEscape";
+import { captureSnapshot, PARAGRAPH_SELECT, queueDetails, type Details } from "./snapshot";
 import { findMatches, searchSnippet, SNIPPET_MAX } from "./snippet";
 
 export type OfficeWordDocumentDeps = {
@@ -27,22 +28,9 @@ export type OfficeWordDocumentDeps = {
 };
 
 const OUTLINE_SELECT = "uniqueLocalId,styleBuiltIn,style,isListItem";
-const READ_SELECT = "uniqueLocalId,styleBuiltIn,style,isListItem,tableNestingLevel";
 /** Page size for the per-call pid → ordinal index that search builds. */
 const INDEX_PAGE_SIZE = 1000;
 const SELECTION_TEXT_MAX = 20_000;
-
-type Details = { text: string; list?: { level: number; listString: string } };
-
-/** Queues a paragraph's canonical text and, for list items, its list facts; call the reader after the next sync. */
-function queueDetails(paragraph: Word.Paragraph, caps: Capabilities): () => Details {
-  const text = queueCanonicalText(paragraph, caps);
-  const listItem = paragraph.isListItem ? paragraph.listItemOrNullObject.load("level,listString") : undefined;
-  return () => ({
-    text: text(),
-    ...(listItem && !listItem.isNullObject ? { list: { level: listItem.level, listString: listItem.listString } } : {}),
-  });
-}
 
 function paragraphKind(paragraph: Word.Paragraph): ParagraphKind {
   if (headingLevel(paragraph.styleBuiltIn, paragraph.style) !== undefined) return "heading";
@@ -64,7 +52,7 @@ function toParagraphRead({ paragraph, ordinal }: LocatedParagraph, { text, list 
   };
 }
 
-/** One sync for all of `located` (loaded with READ_SELECT), never one per paragraph. */
+/** One sync for all of `located` (loaded with PARAGRAPH_SELECT), never one per paragraph. */
 async function readLocated(
   located: LocatedParagraph[],
   sync: () => Promise<void>,
@@ -96,6 +84,8 @@ export function createOfficeWordDocument(deps: OfficeWordDocumentDeps): WordDocu
     queue.read(label, () => runWord(label, fn, runDeps));
 
   return {
+    captureSnapshot: () => read("capture_snapshot", (ctx, sync) => captureSnapshot(ctx, sync, caps)),
+
     getOutline: ({ maxItems }) =>
       read("get_outline", async (ctx, sync): Promise<OutlineResult> => {
         const sources: OutlineSource[] = [];
@@ -135,12 +125,12 @@ export function createOfficeWordDocument(deps: OfficeWordDocumentDeps): WordDocu
     readParagraphs: (args) =>
       read("read_paragraphs", async (ctx, sync): Promise<ReadParagraphsResult> => {
         if ("pids" in args) {
-          const found = await locateParagraphs(ctx, sync, new Set(args.pids), READ_SELECT);
+          const found = await locateParagraphs(ctx, sync, new Set(args.pids), PARAGRAPH_SELECT);
           const reads = new Map((await readLocated([...found.values()], sync, caps)).map((r) => [r.pid, r]));
           return { paragraphs: args.pids.map((pid) => reads.get(pid) ?? { pid, missing: true as const }) };
         }
         const { fromOrdinal, count } = args;
-        const page = ctx.document.body.paragraphs.load({ select: READ_SELECT, top: count, skip: fromOrdinal });
+        const page = ctx.document.body.paragraphs.load({ select: PARAGRAPH_SELECT, top: count, skip: fromOrdinal });
         await sync();
         const located = page.items.map((paragraph, i) => ({ paragraph, ordinal: fromOrdinal + i }));
         return { paragraphs: await readLocated(located, sync, caps) };

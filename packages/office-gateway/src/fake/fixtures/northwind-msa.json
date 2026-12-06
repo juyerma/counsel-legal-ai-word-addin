@@ -1,0 +1,137 @@
+{
+  "paragraphs": [
+    { "pid": "nw-01", "text": "Master Supply Agreement", "styleBuiltIn": "Title" },
+    {
+      "pid": "nw-02",
+      "text": "This Master Supply Agreement (the “Agreement”) is entered into as of January 4, 2027 (the “Effective Date”) by and between Northwind Traders, Inc., a Washington corporation (“Supplier”), and Fairway Foods LLC, a Delaware limited liability company (“Customer”). Supplier and Customer are each a “Party”."
+    },
+    { "pid": "nw-03", "text": "Definitions", "listLevel": 0, "listString": "1." },
+    {
+      "pid": "nw-04",
+      "text": "“Products” means the packaged food products listed in Schedule A, as the Parties may update it in writing from time to time.",
+      "listLevel": 1,
+      "listString": "1.1"
+    },
+    {
+      "pid": "nw-05",
+      "text": "“Order” means a purchase order for Products that Customer issues under this Agreement and Supplier accepts.",
+      "listLevel": 1,
+      "listString": "1.2"
+    },
+    { "pid": "nw-06", "text": "Supply of Products", "listLevel": 0, "listString": "2." },
+    {
+      "pid": "nw-07",
+      "text": "Supplier shall supply the Products in the quantities stated in each Order, and Customer shall buy them on the terms of this Agreement.",
+      "listLevel": 1,
+      "listString": "2.1"
+    },
+    {
+      "pid": "nw-08",
+      "text": "Supplier shall accept or reject each Order within five (5) business days after receiving it; an Order that Supplier does not reject in that time is accepted.",
+      "listLevel": 1,
+      "listString": "2.2"
+    },
+    { "pid": "nw-09", "text": "Delivery", "listLevel": 0, "listString": "3." },
+    {
+      "pid": "nw-10",
+      "text": "Supplier shall deliver the Products DAP Customer’s distribution center in Columbus, Ohio (Incoterms 2020) on the delivery date stated in the Order.",
+      "listLevel": 1,
+      "listString": "3.1"
+    },
+    {
+      "pid": "nw-11",
+      "text": "Title to and risk of loss of the Products pass to Customer on delivery.",
+      "listLevel": 1,
+      "listString": "3.2"
+    },
+    { "pid": "nw-12", "text": "Term and Renewal", "listLevel": 0, "listString": "4." },
+    {
+      "pid": "nw-13",
+      "text": "This Agreement begins on the Effective Date and continues for an initial term of three (3) years.",
+      "listLevel": 1,
+      "listString": "4.1"
+    },
+    {
+      "pid": "nw-renewal",
+      "text": "This Agreement renews automatically for successive one-year periods unless either Party gives written notice of non-renewal at least sixty (60) days before the end of the then-current term.",
+      "listLevel": 1,
+      "listString": "4.2"
+    },
+    { "pid": "nw-15", "text": "Fees and Payment", "listLevel": 0, "listString": "5." },
+    {
+      "pid": "nw-16",
+      "text": "Customer shall pay Supplier a monthly fee of $40,000 plus the prices for the Products set out in Schedule A. Supplier shall invoice Customer monthly in arrears.",
+      "listLevel": 1,
+      "listString": "5.1"
+    },
+    {
+      "pid": "nw-payment",
+      "text": "Customer shall pay each invoice within thirty (30) days of receipt.",
+      "listLevel": 1,
+      "listString": "5.2"
+    },
+    {
+      "pid": "nw-18",
+      "text": "Late payments bear interest at one percent (1%) per month or, if less, the highest rate permitted by law.",
+      "listLevel": 1,
+      "listString": "5.3"
+    },
+    { "pid": "nw-19", "text": "Product Warranty", "listLevel": 0, "listString": "6." },
+    {
+      "pid": "nw-20",
+      "text": "Supplier warrants that the Products will conform to their specifications, will be fit for human consumption and will comply with applicable food safety laws when delivered.",
+      "listLevel": 1,
+      "listString": "6.1"
+    },
+    { "pid": "nw-21", "text": "Confidentiality", "listLevel": 0, "listString": "7." },
+    {
+      "pid": "nw-22",
+      "text": "Each Party shall keep the other Party’s non-public business information confidential and use it only to perform this Agreement.",
+      "listLevel": 1,
+      "listString": "7.1"
+    },
+    { "pid": "nw-23", "text": "Indemnification", "listLevel": 0, "listString": "8." },
+    {
+      "pid": "nw-24",
+      "text": "Supplier shall defend and indemnify Customer against third-party claims arising from any defect in the Products or any recall of the Products.",
+      "listLevel": 1,
+      "listString": "8.1"
+    },
+    { "pid": "nw-25", "text": "Limitation of Liability", "listLevel": 0, "listString": "9." },
+    {
+      "pid": "nw-liability",
+      "text": "Except for breaches of confidentiality, each Party’s total liability under this Agreement shall not exceed the fees paid in the six (6) months preceding the claim.",
+      "listLevel": 1,
+      "listString": "9.1"
+    },
+    {
+      "pid": "nw-27",
+      "text": "Neither Party is liable for indirect, incidental or consequential damages or for lost profits, even if advised of their possibility.",
+      "listLevel": 1,
+      "listString": "9.2"
+    },
+    { "pid": "nw-28", "text": "General", "listLevel": 0, "listString": "10." },
+    {
+      "pid": "nw-29",
+      "text": "This Agreement is governed by the laws of the State of New York, without regard to its conflict of laws rules.",
+      "listLevel": 1,
+      "listString": "10.1"
+    },
+    {
+      "pid": "nw-30",
+      "text": "This Agreement is the Parties’ entire agreement about its subject matter and may be amended only in a writing signed by both Parties.",
+      "listLevel": 1,
+      "listString": "10.2"
+    },
+    {
+      "pid": "nw-31",
+      "text": "IN WITNESS WHEREOF, the Parties have signed this Agreement as of the Effective Date."
+    },
+    {
+      "pid": "nw-32",
+      "text": "Northwind Traders, Inc., by Maria Chen, Chief Operating Officer; Fairway Foods LLC, by Daniel Brooks, Managing Member.",
+      "tableNesting": 1
+    },
+    { "pid": "nw-33", "text": "Schedule A (Products and Prices) is attached and forms part of this Agreement." }
+  ]
+}

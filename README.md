@@ -52,6 +52,9 @@ npx office-addin-debugging start packages/taskpane/manifests/word.xml desktop --
 
 In Word, open a document and choose **Home → Counsel**.
 
+For a sample to try, `npm run fixtures:docx` writes `test-docs/northwind-supply-msa.docx`, a supply agreement
+generated from the gateway's `northwindMsa` fixture (the .docx itself isn't committed).
+
 If Word on the web, Edge or Chrome still rejects `https://localhost` (`ERR_CERT_AUTHORITY_INVALID`), the CA is in
 the login keychain without trust settings. Trust it explicitly:
 

@@ -1,7 +1,15 @@
-import { hashText, OutlineResult, ReadParagraphsResult, SearchResult, SelectionResult, type ParagraphRead } from "@counsel/shared";
+import {
+  hashText,
+  OutlineResult,
+  ReadParagraphsResult,
+  SearchResult,
+  SelectionResult,
+  WordSnapshot,
+  type ParagraphRead,
+} from "@counsel/shared";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFakeWordDocument, type FakeDocument } from "../src/fake/fakeWordDocument";
-import { mutualNda } from "../src/fake/fixtures";
+import { mutualNda, northwindMsa } from "../src/fake/fixtures";
 
 const THIRTY_DAYS = "thirty (30) days";
 
@@ -192,6 +200,54 @@ test("the mutual NDA fixture has an NBSP-and-tab paragraph and a Receiving Party
   expect(mutualNda.paragraphs.length).toBeLessThanOrEqual(34);
   expect(mutualNda.paragraphs.some((p) => p.text.includes("\u00a0") && p.text.includes("\t"))).toBe(true);
   expect((await doc.searchDocument({ query: "Receiving Party", matchCase: true, max: 50 })).hits.length).toBeGreaterThan(0);
+});
+
+test("the fake captures the Northwind fixture with list strings and flags", async () => {
+  const snap = await createFakeWordDocument(northwindMsa).captureSnapshot();
+  expect(WordSnapshot.parse(snap)).toEqual(snap);
+  expect(snap.paragraphs).toHaveLength(northwindMsa.paragraphs.length);
+  expect(snap.paragraphs.find((p) => p.pid === "nw-payment")).toMatchObject({
+    listString: "5.2",
+    listLevel: 1,
+    text: "Customer shall pay each invoice within thirty (30) days of receipt.",
+    inTable: false,
+    flags: { trackedChanges: false, lockedControl: false },
+  });
+  expect(snap.paragraphs[0]).toMatchObject({ pid: "nw-01", ordinal: 0, text: "Master Supply Agreement", style: "Title" });
+  expect(snap.paragraphs.filter((p) => p.inTable).map((p) => p.pid)).toEqual(["nw-32"]);
+  expect(snap.selectedPids).toEqual([]);
+});
+
+test("the fake snapshot takes flags from the fixture and treats a blank selection as a caret", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "h", text: "Heading", styleBuiltIn: "Heading2" },
+      { pid: "t", text: "tracked", trackedChanges: true },
+      { pid: "l", text: "locked", lockedControl: true },
+      { pid: "e", text: " " },
+    ],
+  });
+  const first = await doc.captureSnapshot();
+  expect(first.paragraphs.map((p) => [p.pid, p.flags])).toEqual([
+    ["h", { trackedChanges: false, lockedControl: false }],
+    ["t", { trackedChanges: true, lockedControl: false }],
+    ["l", { trackedChanges: false, lockedControl: true }],
+    ["e", { trackedChanges: false, lockedControl: false }],
+  ]);
+  expect(first.paragraphs[0]).toEqual({
+    pid: "h",
+    ordinal: 0,
+    text: "Heading",
+    style: "Heading2",
+    headingLevel: 2,
+    inTable: false,
+    flags: { trackedChanges: false, lockedControl: false },
+  });
+
+  doc.setSelection(["l", "t"]);
+  expect((await doc.captureSnapshot()).selectedPids).toEqual(["t", "l"]);
+  doc.setSelection(["e"]);
+  expect((await doc.captureSnapshot()).selectedPids).toEqual([]);
 });
 
 test("latencyMs delays each call", async () => {
