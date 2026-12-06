@@ -8,6 +8,8 @@ export { createOfficeWordDocument, type OfficeWordDocumentDeps } from "./word/of
 export { escapeWordSearch } from "./word/searchEscape";
 export { locateParagraphs, type LocatedParagraph } from "./word/locate";
 export { findMatches } from "./word/snippet";
+export { planRangeOps, type RangeOp } from "./word/editor/rangePlan";
+export { decideFlag, decideOps, type ApplyMode } from "./word/editor/decide";
 export {
   createFakeWordDocument,
   type FakeDocument,
