@@ -8,8 +8,14 @@ import { counselTokens, type CounselTheme } from "./tokens";
 const useStaticStyles = makeStaticStyles({ body: { margin: 0 } });
 
 const useStyles = makeStyles({
-  root: { minHeight: "100vh", backgroundColor: "var(--c-bg)", color: "var(--c-ink)" },
+  root: { backgroundColor: "var(--c-bg)", color: "var(--c-ink)" },
 });
+
+/**
+ * The pane fills the window. Not in the class: Fluent gives the root's class to every portal (tooltips, menus,
+ * dialogs), whose node sits above the pane, so one as tall as the window would take every click.
+ */
+const FILL_WINDOW = { minHeight: "100vh" };
 
 export type ThemeRootProps = {
   theme: CounselTheme;
@@ -28,7 +34,7 @@ export function ThemeRoot({ theme, children }: ThemeRootProps) {
     <FluentProvider
       theme={fluentThemes[theme]}
       className={styles.root}
-      style={counselTokens[theme]}
+      style={{ ...counselTokens[theme], ...FILL_WINDOW }}
       data-theme={theme}
       data-reduced-motion={reduced ? "true" : undefined}
     >

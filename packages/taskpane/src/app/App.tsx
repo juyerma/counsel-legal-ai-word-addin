@@ -1,11 +1,13 @@
 import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody, tokens } from "@fluentui/react-components";
-import type { QuestionAnswer } from "@counsel/shared";
-import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
+import type { AgentInfo, QuestionAnswer } from "@counsel/shared";
+import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useStore, type StoreApi } from "zustand";
 import { createAgentsStore, type AgentsState } from "../agents/agentsStore";
 import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { createComposerStore, type ComposerState } from "../composer/composerStore";
+import { AgentDetails } from "../features/agents/AgentDetails";
+import { AgentsTab } from "../features/agents/AgentsTab";
 import { Composer, type ComposerHandle, type ComposerInput } from "../features/composer/Composer";
 import { QuestionCard } from "../features/questions/QuestionCard";
 import { ThreadView } from "../features/thread/ThreadView";
@@ -120,6 +122,7 @@ function loadCatalogs(stores: PaneStores): void {
 }
 
 const catalog = (state: AgentsState) => state.agents;
+const agentPrefs = (state: AgentsState) => state.prefs;
 const libraryDocs = (state: LibraryState) => state.docs;
 const documentMatter = (state: MatterState) => state.matterId;
 const isActive = (state: ThreadState) => state.active;
@@ -135,6 +138,8 @@ type ThreadsTabProps = {
   thread: Thread;
   stores: PaneStores;
   host: HostContext;
+  /** The composer's handle, which the pane also focuses when an agent is run. */
+  composer: RefObject<ComposerHandle>;
   /** The Threads tab is the one shown. */
   shown: boolean;
   onReconnect: (() => Promise<void>) | undefined;
@@ -148,7 +153,7 @@ type ThreadsTabProps = {
  * run) keeps working. While the run waits for answers, the question card sits above the composer. Once a run starts,
  * the composer empties and the run counts toward its agent's usage.
  */
-function ThreadsTab({ thread, stores, host, shown, onReconnect, onReconnected }: ThreadsTabProps) {
+function ThreadsTab({ thread, stores, host, composer, shown, onReconnect, onReconnected }: ThreadsTabProps) {
   const styles = useStyles();
   const { store, actions } = thread;
   const active = useStore(store, isActive);
@@ -158,7 +163,6 @@ function ThreadsTab({ thread, stores, host, shown, onReconnect, onReconnected }:
   const docs = useStore(stores.library, libraryDocs);
   const matterId = useStore(stores.matter, documentMatter);
   const [reconnecting, setReconnecting] = useState(false);
-  const composer = useRef<ComposerHandle>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
 
   const send = useCallback(
@@ -179,7 +183,7 @@ function ThreadsTab({ thread, stores, host, shown, onReconnect, onReconnected }:
       stores.composer.getState().setText(prompt);
       composer.current?.focus();
     },
-    [stores],
+    [stores, composer],
   );
 
   // The lawyer's last answer closes the question card: focus moves on to the prompt rather than falling to the page.
@@ -255,6 +259,47 @@ function ThreadsTab({ thread, stores, host, shown, onReconnect, onReconnected }:
   );
 }
 
+type AgentsPanelProps = {
+  stores: PaneStores;
+  /** False while a run is active. */
+  canRun: boolean;
+  onRun: (agent: AgentInfo) => void;
+};
+
+/** The Agents tab: the list, or in its place the details of the agent opened from it, until Back. */
+function AgentsPanel({ stores, canRun, onRun }: AgentsPanelProps) {
+  const agents = useStore(stores.agents, catalog);
+  const prefs = useStore(stores.agents, agentPrefs);
+  const [openId, setOpenId] = useState<string>();
+  const opened = openId === undefined ? undefined : agents?.find((agent) => agent.id === openId);
+  const toggleStar = useCallback((id: string) => stores.agents.getState().toggleStar(id), [stores]);
+  const back = useCallback(() => setOpenId(undefined), []);
+  return (
+    <>
+      <AgentsTab
+        agents={agents}
+        prefs={prefs}
+        canRun={canRun}
+        hidden={opened !== undefined}
+        onOpen={setOpenId}
+        onToggleStar={toggleStar}
+        onRun={onRun}
+      />
+      {opened !== undefined && (
+        <AgentDetails
+          key={opened.id}
+          agent={opened}
+          prefs={prefs}
+          canRun={canRun}
+          onBack={back}
+          onToggleStar={toggleStar}
+          onRun={onRun}
+        />
+      )}
+    </>
+  );
+}
+
 type PaneProps = {
   thread: Thread;
   stores: PaneStores;
@@ -265,13 +310,36 @@ type PaneProps = {
   onReconnected: () => void;
 };
 
-/** The header, the content of the tab chosen, and the tab bar. Every tab keeps its content while another is shown. */
+/**
+ * The header, the content of the tab chosen, and the tab bar. Every tab keeps its content while another is shown.
+ * Running an agent from the Agents tab opens Threads (a new thread if this one has runs) with the agent chip and its
+ * starter prompt in the composer, which takes focus.
+ */
 function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: PaneProps) {
   const styles = useStyles();
   const [tab, setTab] = useState<PaneTab>("threads");
   const canStartNew = useStore(thread.store, canStartNewThread);
   const hasOpenQuestion = useStore(thread.store, isAsking);
   const startNewThread = useCallback(() => thread.store.getState().newThread(), [thread]);
+  const composer = useRef<ComposerHandle>(null);
+  // Focus moves to the composer once the Threads tab shows (a hidden tab is inert), so after the switch renders.
+  const [composerFocus, setComposerFocus] = useState(0);
+  useEffect(() => {
+    if (composerFocus > 0) composer.current?.focus();
+  }, [composerFocus]);
+  const runAgent = useCallback(
+    (agent: AgentInfo) => {
+      const state = thread.store.getState();
+      if (!canStartNewThread(state)) return;
+      setTab("threads");
+      if (state.runs.length > 0) state.newThread();
+      const draft = stores.composer.getState();
+      draft.setAgent(agent);
+      draft.setText(agent.starterPrompt);
+      setComposerFocus((n) => n + 1);
+    },
+    [thread, stores],
+  );
   return (
     <>
       <PaneHeader
@@ -286,13 +354,14 @@ function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: Pane
             thread={thread}
             stores={stores}
             host={host}
+            composer={composer}
             shown={tab === "threads"}
             onReconnect={onReconnect}
             onReconnected={onReconnected}
           />
         </TabPanel>
         <TabPanel tab="agents" selected={tab}>
-          <h2 className={styles.pageTitle}>{t("tabs.agents")}</h2>
+          <AgentsPanel stores={stores} canRun={canStartNew} onRun={runAgent} />
         </TabPanel>
         <TabPanel tab="library" selected={tab}>
           <h2 className={styles.pageTitle}>{t("tabs.library")}</h2>

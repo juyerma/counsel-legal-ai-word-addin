@@ -1,4 +1,4 @@
-import { webDarkTheme, webLightTheme } from "@fluentui/react-components";
+import { Tooltip, webDarkTheme, webLightTheme } from "@fluentui/react-components";
 import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { PaneHeader } from "../src/app/PaneHeader";
@@ -101,6 +101,21 @@ describe("ThemeRoot", () => {
     render(<ThemeRoot theme="dark" />);
     expect(rootStyle().getPropertyValue("--c-bg")).toBe("#1B1A18");
     expect(rootStyle().getPropertyValue("--c-ins")).toBe("#7AA2F7");
+  });
+
+  test("the pane fills the window, but a portal (tooltip, menu) doesn't cover it", () => {
+    render(
+      <ThemeRoot theme="light">
+        <Tooltip content="Why" relationship="description" visible>
+          <button type="button">Target</button>
+        </Tooltip>
+      </ThemeRoot>,
+    );
+    const portal = document.querySelector<HTMLElement>("[data-portal-node]");
+    expect(portal?.textContent).toBe("Why");
+    expect(getComputedStyle(document.querySelector("[data-theme]")!).minHeight).toBe("100vh");
+    // Portals sit above the pane: one as tall as the window would take every click.
+    expect(getComputedStyle(portal!).minHeight).not.toBe("100vh");
   });
 });
 

@@ -98,9 +98,12 @@ export function createAgentsStore(deps: AgentsStoreDeps): StoreApi<AgentsState> 
 
 /**
  * The catalog's agents the lawyer ran, the last used first, at most `limit`. A new array on every call: select it with
- * `useShallow`.
+ * `useShallow`, or compute it in a memo.
  */
-export function recentAgents(state: AgentsState, limit = 3): AgentInfo[] {
+export function recentAgents(
+  state: { agents?: readonly AgentInfo[]; prefs: AgentPrefs },
+  limit = 3,
+): AgentInfo[] {
   const { usage } = state.prefs;
   return (state.agents ?? [])
     .flatMap((agent) => {
