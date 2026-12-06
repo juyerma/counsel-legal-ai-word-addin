@@ -133,7 +133,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     return;
   }
   const matter = ctx.library.matter(DEFAULT_MATTER)?.name ?? DEFAULT_MATTER;
-  // An edit whose numbers and dates appear here (e.g. taken from the term sheet) isn't tagged as risky.
+  // Backs the numbers and dates of edits that cite no source quote, so they aren't tagged as risky.
   const context = [
     ctx.request.prompt,
     (ctx.agent?.instructions ?? []).join("\n"),

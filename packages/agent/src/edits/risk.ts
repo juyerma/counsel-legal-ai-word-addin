@@ -33,26 +33,30 @@ const NUMBER_WORDS = new Map<string, NumberWord>([
 ]);
 
 const NUMBER_WORD = new RegExp(`\\b(?:${[...NUMBER_WORDS.keys()].join("|")})\\b`, "iu");
-const DIGIT_RUN = /\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?/gu;
+// A digit run (with `,` thousands separators and decimals) and any scale words after it: "$2.5 million".
+const DIGIT_RUN = new RegExp(
+  `(?:\\d{1,3}(?:,\\d{3})+|\\d+)(?:\\.\\d+)?(?:\\s+(?:${SCALES.map(([word]) => word).join("|")})\\b)*`,
+  "giu",
+);
 const CURRENCY = /[$€£]/gu;
 const LETTERS = /\p{L}+/gu;
 const JOINER = /^[\s-]+$/u;
 const SPACE = /^\s+$/u;
 
-// Month names count only capitalised, so the modal "may" isn't a date.
+// In the document, month names count only capitalised, so the modal "may" isn't a date; the context is read
+// case-insensitively.
 const MONTH = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
 const DAY = "\\d{1,2}(?:st|nd|rd|th)?";
 const YEAR = "(?:,?\\s+\\d{4})?";
-const DATE = new RegExp(
-  [
-    `\\b${DAY}\\s+(?:of\\s+)?${MONTH}${YEAR}\\b`,
-    `\\b${MONTH}\\s+${DAY}${YEAR}\\b`,
-    `\\b${MONTH}${YEAR}\\b`,
-    "\\b\\d{1,2}/\\d{1,2}/(?:\\d{4}|\\d{2})\\b",
-    "\\b\\d{4}-\\d{2}-\\d{2}\\b",
-  ].join("|"),
-  "gu",
-);
+const DATE_SOURCE = [
+  `\\b${DAY}\\s+(?:of\\s+)?${MONTH}${YEAR}\\b`,
+  `\\b${MONTH}\\s+${DAY}${YEAR}\\b`,
+  `\\b${MONTH}${YEAR}\\b`,
+  "\\b\\d{1,2}/\\d{1,2}/(?:\\d{4}|\\d{2})\\b",
+  "\\b\\d{4}-\\d{2}-\\d{2}\\b",
+].join("|");
+const DATE = new RegExp(DATE_SOURCE, "gu");
+const CONTEXT_DATE = new RegExp(DATE_SOURCE, "giu");
 
 const DELETION_WORDS = 10;
 
@@ -131,12 +135,23 @@ function numberWordSpans(text: string): NumberSpan[] {
   return spans;
 }
 
-/** Digit runs (with `,` thousands separators and decimals) and number-word phrases, except those inside a date. */
+const SCALE_VALUES = new Map(SCALES);
+
+/** "2.5 million" → 2,500,000; rounded to 15 significant digits, so 1.1 million equals 1,100,000. */
+function digitValue(text: string): number {
+  const [digits = "", ...scales] = text.split(/\s+/u);
+  const multiplier = scales.reduce((total, scale) => total * (SCALE_VALUES.get(scale.toLowerCase()) ?? 1), 1);
+  return Number((Number(digits.replaceAll(",", "")) * multiplier).toPrecision(15));
+}
+
+const within = (inner: Span, outer: Span): boolean => outer.start <= inner.start && inner.end <= outer.end;
+
+/** Digit runs (with any scale words after them) and number-word phrases, except those inside a date. */
 function numberSpans(text: string, dates: Span[]): NumberSpan[] {
-  const digits = spansOf(text, DIGIT_RUN).map((span) => ({ ...span, value: Number(span.text.replaceAll(",", "")) }));
-  return [...digits, ...numberWordSpans(text)].filter(
-    (number) => !dates.some((date) => date.start <= number.start && number.end <= date.end),
-  );
+  const digits = spansOf(text, DIGIT_RUN).map((span) => ({ ...span, value: digitValue(span.text) }));
+  // A scale word after a digit run is part of it, not a number of its own.
+  const words = numberWordSpans(text).filter((word) => !digits.some((digit) => within(word, digit)));
+  return [...digits, ...words].filter((number) => !dates.some((date) => within(number, date)));
 }
 
 /** An empty range (nothing deleted, or nothing inserted) overlaps a span only when it falls strictly inside it. */
@@ -149,11 +164,13 @@ const normalise = (text: string): string => text.toLowerCase().replace(/\s+/gu, 
 const touchesAmount = (text: string): boolean => /\d|[$€£]/u.test(text) || NUMBER_WORD.test(text);
 
 /**
- * Tags what an edit changes. Numbers compare by value and dates by text against `context` (the prompt, the agent's
- * instructions and the sources), so a change the context backs isn't tagged.
+ * Tags what an edit changes. `context` is what backs the edit (its source quote, or the prompt, the agent's
+ * instructions and the sources): numbers compare by value and dates as whole dates against it, so a change it
+ * backs isn't tagged.
  * - `amount`: an op's deleted or inserted text has a digit, a currency symbol or a number word, and a number (or
  *   currency symbol) the edit leaves isn't in the context, or it removes one and leaves none.
- * - `date`: an op touches a date, and a date the edit leaves isn't in the context, or it removes one and leaves none.
+ * - `date`: an op touches a date, and a date the edit leaves isn't one of the context's dates (compared without
+ *   case and spacing), or it removes one and leaves none.
  * - `deletion`: an op inserts nothing and deletes at least 10 words.
  * `risk` is high with `deletion`, medium with `amount` or `date`, low otherwise.
  */
@@ -167,8 +184,9 @@ export function classifyRisk(input: { base: string; ops: TextOp[]; context: stri
   const editedDates = spansOf(edited, DATE);
   const baseNumbers = numberSpans(base, baseDates);
   const editedNumbers = numberSpans(edited, editedDates);
-  const contextValues = new Set(numberSpans(context, spansOf(context, DATE)).map((number) => number.value));
-  const contextText = normalise(context);
+  const contextDates = spansOf(context, CONTEXT_DATE);
+  const contextValues = new Set(numberSpans(context, contextDates).map((number) => number.value));
+  const contextDateTexts = new Set(contextDates.map((date) => normalise(date.text)));
 
   const tags = new Set<RiskTag>();
   let shift = 0;
@@ -197,7 +215,7 @@ export function classifyRisk(input: { base: string; ops: TextOp[]; context: stri
     const leftDates = editedDates.filter((date) => overlaps(date, start, end));
     const removedDates = baseDates.filter((date) => overlaps(date, op.start, op.end));
     if (
-      leftDates.some((date) => !contextText.includes(normalise(date.text))) ||
+      leftDates.some((date) => !contextDateTexts.has(normalise(date.text))) ||
       (removedDates.length > 0 && leftDates.length === 0)
     ) {
       tags.add("date");

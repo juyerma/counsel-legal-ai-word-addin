@@ -33,7 +33,10 @@ function checked(candidate: Suggestion): Suggestion | Rejected {
   return result.success ? result.data : { rejected: "invalid_suggestion" };
 }
 
-/** An edit that replaces `find` (its `occurrence`-th occurrence) with `replace` in the paragraph's text. */
+/**
+ * An edit that replaces `find` (its `occurrence`-th occurrence) with `replace` in the paragraph's text. Its risk is
+ * judged against the source quote it cites, or against `context` when it cites none.
+ */
 export function buildEditSuggestion(
   input: Common & { find: string; replace: string; occurrence?: number; rationale?: string; context: string },
 ): Suggestion | Rejected {
@@ -42,7 +45,9 @@ export function buildEditSuggestion(
   if (!compiled.ok) return { rejected: compiled.reason };
   const sourceQuote = citation(input);
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
-  const { risk, tags } = classifyRisk({ base: paragraph.text, ops: compiled.ops, context: input.context });
+  // A number in a quote-backed edit must come from that quote: small numbers occur all over a term sheet.
+  const backing = sourceQuote === undefined ? input.context : sourceQuote.quote;
+  const { risk, tags } = classifyRisk({ base: paragraph.text, ops: compiled.ops, context: backing });
   return checked({
     id: `${input.runId}-s${input.index}`,
     runId: input.runId,

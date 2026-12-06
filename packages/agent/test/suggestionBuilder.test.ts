@@ -58,6 +58,32 @@ describe("buildEditSuggestion", () => {
     expect(suggestion).not.toHaveProperty("rationale");
   });
 
+  it("with a source quote, only the quote backs the values the edit leaves", () => {
+    const withSection: LibraryDocument = {
+      ...termSheet,
+      text: "Payment terms: Net 45 from receipt of invoice. Section 18 governs disputes.",
+    };
+    const toEighteen = {
+      ...edit,
+      replace: "eighteen (18)",
+      source: withSection,
+      sourceQuote: "Payment terms: Net 45 from receipt of invoice.",
+      context: withSection.text,
+    };
+    // "18" is in the source, but not in the quote the edit cites.
+    expect(buildEditSuggestion(toEighteen)).toMatchObject({ risk: "medium", riskTags: ["amount"] });
+    // Without a source quote, the whole context backs it.
+    expect(buildEditSuggestion({ ...toEighteen, sourceQuote: undefined })).toMatchObject({
+      risk: "low",
+      riskTags: [],
+    });
+    // The quote backs Net 45 even when the rest of the context doesn't mention it.
+    expect(buildEditSuggestion({ ...edit, sourceQuote: "Net 45", context: "" })).toMatchObject({
+      risk: "low",
+      riskTags: [],
+    });
+  });
+
   it("uses the given occurrence", () => {
     const twice = paragraph("p", 0, "thirty (30) days, or thirty (30) days after notice");
     expect(buildEditSuggestion({ ...edit, paragraph: twice, occurrence: 2 })).toMatchObject({
