@@ -44,6 +44,8 @@ export type FakeWordInit = {
   relativeSkipIndexes?: boolean;
   /** The document's `changeTrackingMode` (default `Off`). */
   trackingMode?: TrackingMode;
+  /** Comments already in the document (the lawyer's), each on its whole paragraph. */
+  comments?: { pid: string; text: string }[];
   /**
    * Makes this sync (counted from 1 over the fake's life, like `log.syncs`) throw a `GeneralException`. As in Word,
    * the commands queued before the failure are kept: the sync runs its commands up to its first `keepWrites` writes
@@ -172,6 +174,14 @@ class World {
       ...(p.trackedChanges ? { trackedChanges: p.trackedChanges.map((c) => ({ ...c })) } : {}),
     }));
     this.trackingMode = init.trackingMode ?? "Off";
+    for (const { pid, text } of init.comments ?? []) {
+      const p = this.paragraph(pid);
+      this.comments.push({ id: this.#nextCommentId(), text, anchor: this.anchor(p, 0, canonicalOf(p).length) });
+    }
+  }
+
+  #nextCommentId(): string {
+    return `c${this.comments.length + 1}`;
   }
 
   paragraph(pid: string): FakeParagraph {
@@ -231,7 +241,7 @@ class World {
   }
 
   addComment(anchor: Anchor, text: string): CommentModel {
-    const comment = { id: `c${this.comments.length + 1}`, text, anchor };
+    const comment = { id: this.#nextCommentId(), text, anchor };
     this.comments.push(comment);
     this.log.writes++;
     return comment;
@@ -455,6 +465,11 @@ class FakeParagraphProxy {
     return new FakeTrackedChangeCollection(this.ctx, this.model);
   }
 
+  /** The comments inserted on ranges in this paragraph. */
+  getComments(): FakeCommentCollection {
+    return new FakeCommentCollection(this.ctx, this.model);
+  }
+
   getRange(location: "Start" | "Whole"): FakeRange {
     const range = new FakeRange(this.ctx);
     this.ctx.queue(() => {
@@ -615,17 +630,47 @@ class FakeCommentProxy {
     this.#model = model;
   }
 
+  setLoaded(fields: string[]): void {
+    if (!this.#model) throw new Error("fake Word: comment loaded before it was inserted");
+    for (const field of fields) this.#loaded.set(field, this.#model.id);
+  }
+
   load(arg: LoadArg): this {
     const { select } = this.ctx.parseLoad("Comment", arg, COMMENT_FIELDS, false);
-    this.ctx.queue(() => {
-      if (!this.#model) throw new Error("fake Word: comment loaded before it was inserted");
-      for (const field of select) this.#loaded.set(field, this.#model.id);
-    });
+    this.ctx.queue(() => this.setLoaded(select));
     return this;
   }
 
   get id(): string {
     return this.#loaded.get("id");
+  }
+}
+
+class FakeCommentCollection {
+  #items: FakeCommentProxy[] | undefined;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly scope: FakeParagraph,
+  ) {}
+
+  load(arg: LoadArg): this {
+    const load = this.ctx.parseLoad("Comment", arg, COMMENT_FIELDS, true);
+    this.ctx.queue(() => {
+      const all = this.ctx.world.comments.filter((c) => c.anchor.paragraph === this.scope);
+      this.#items = pageOf(all, load).map((model) => {
+        const comment = new FakeCommentProxy(this.ctx);
+        comment.resolve(model);
+        comment.setLoaded(load.select);
+        return comment;
+      });
+    });
+    return this;
+  }
+
+  get items(): FakeCommentProxy[] {
+    if (!this.#items) throw officeError("PropertyNotLoaded", "CommentCollection.items is not loaded");
+    return this.#items;
   }
 }
 

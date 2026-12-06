@@ -61,6 +61,13 @@ test("applies a replace as tracked changes and restores the user's mode in the s
   expect(fake.log.wordRuns).toBe(1);
 });
 
+test.each(["TrackMineOnly", "TrackAll"] as const)("restores the user's %s mode after writing", async (mode) => {
+  const fake = createFakeWord({ paragraphs: [payment()], trackingMode: mode });
+  const [r] = await editorFor(fake).apply([edit()]);
+  expect(r).toMatchObject({ status: "applied", verified: true, record: { postText: PAYMENT_45 } });
+  expect(fake.log.trackingModes).toEqual(["TrackAll", mode]);
+});
+
 test("a paragraph edited elsewhere since the read is rebased", async () => {
   const fake = createFakeWord({ paragraphs: [{ pid: "p1", text: `Each ${PAYMENT}` }] });
   const [r] = await editorFor(fake).apply([edit()]);
@@ -168,19 +175,91 @@ test("a flag adds a comment on the quote and changes no text", async () => {
 
 test("a failed sync re-reads the group and reports what landed", async () => {
   // Syncs: 1 locate, 2 read, 3 search, 4 write. The write sync keeps p1's two writes, then fails.
-  const fake = createFakeWord({ paragraphs: [payment("p1"), payment("p2")], failOnSync: 4, keepWrites: 2 });
+  const fake = createFakeWord({
+    paragraphs: [payment("p1"), payment("p2")],
+    trackingMode: "TrackMineOnly",
+    failOnSync: 4,
+    keepWrites: 2,
+  });
   const metrics: WordRunMetrics[] = [];
   const results = await editorFor(fake, { metrics }).apply([edit(), edit({ suggestionId: "s2", pid: "p2" })]);
   expect(results.map((r) => r.status)).toEqual(["applied", "failed"]);
-  expect(results[0]).toMatchObject({ verified: true, record: { preText: PAYMENT, postText: PAYMENT_45 } });
+  expect(results[0]).toMatchObject({ verified: false, record: { preText: PAYMENT, postText: PAYMENT_45 } });
   expect(applied(results[0]).record.fingerprints).toEqual(expect.arrayContaining(FINGERPRINTS));
   expect(results[1]).toEqual({ suggestionId: "s2", status: "failed", reason: "office_error" });
   expect(fake.paragraph("p2").text).toBe(PAYMENT);
   // The failed batch never restored the user's mode; the re-read does.
-  expect(fake.log.trackingModes).toEqual(["TrackAll", "Off"]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
   expect(metrics.map((m) => [m.label, m.ok])).toEqual([
     ["apply", false],
     ["apply_recover", true],
+  ]);
+});
+
+test("a failed sync records a partly written edit so Reject this run can find it", async () => {
+  // Ops are written last to first: the write sync keeps "30" → "45", then fails.
+  const fake = createFakeWord({ paragraphs: [payment()], failOnSync: 4, keepWrites: 1 });
+  const [r] = await editorFor(fake).apply([edit()]);
+  expect(r).toEqual({
+    suggestionId: "s1",
+    status: "applied",
+    verified: false,
+    appliedOps: ops,
+    record: {
+      suggestionId: "s1",
+      pid: "p1",
+      fingerprints: [
+        { type: "Deleted", text: "30" },
+        { type: "Added", text: "45" },
+      ],
+      commentIds: [],
+      preText: PAYMENT,
+      postText: "Customer shall pay each invoice within thirty (45) days of receipt.",
+    },
+  });
+});
+
+test("a failed sync after the comments landed records their ids, and not the lawyer's", async () => {
+  // The write sync applies everything, then fails, so no comment id comes back from it.
+  const fake = createFakeWord({
+    paragraphs: [payment("p1"), payment("p2")],
+    comments: [{ pid: "p1", text: "Lawyer: check with finance." }],
+    failOnSync: 4,
+  });
+  const comment = "Counsel: Term Sheet v3 sets payment at Net 45.";
+  const [withComment, flag] = await editorFor(fake).apply([
+    edit({ comment }),
+    { kind: "flag", suggestionId: "f1", pid: "p2", baseText: PAYMENT, quote: "thirty (30) days", comment },
+  ]);
+  expect(withComment).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { commentIds: ["c2"], postText: PAYMENT_45 },
+  });
+  expect(applied(withComment).record.fingerprints).toEqual(expect.arrayContaining(FINGERPRINTS));
+  expect(flag).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { fingerprints: [], commentIds: ["c3"], postText: PAYMENT },
+  });
+});
+
+test("the user's mode is restored even when the re-read after a failed write fails", async () => {
+  // Every write fails at the write sync (4), then the re-read's first sync (5) fails too.
+  const fake = createFakeWord({
+    paragraphs: [payment()],
+    trackingMode: "TrackMineOnly",
+    writeError: "GeneralException",
+    failOnSync: 5,
+  });
+  const metrics: WordRunMetrics[] = [];
+  expect(await editorFor(fake, { metrics }).apply([edit()])).toEqual([
+    { suggestionId: "s1", status: "failed", reason: "office_error" },
+  ]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([
+    ["apply", false],
+    ["apply_recover", false],
   ]);
 });
 
@@ -216,7 +295,9 @@ test("two suggestions for one paragraph apply one after the other", async () => 
 
 test("an AccessDenied write is blocked read_only", async () => {
   const fake = createFakeWord({ paragraphs: [payment()], writeError: "AccessDenied" });
-  expect(await editorFor(fake).apply([edit()])).toEqual([{ suggestionId: "s1", status: "blocked", reason: "read_only" }]);
+  expect(await editorFor(fake).apply([edit()])).toEqual([
+    { suggestionId: "s1", status: "blocked", reason: "read_only" },
+  ]);
   expect(fake.paragraph("p1").text).toBe(PAYMENT);
   expect(fake.log.trackingModes).toEqual(["TrackAll", "Off"]);
 });

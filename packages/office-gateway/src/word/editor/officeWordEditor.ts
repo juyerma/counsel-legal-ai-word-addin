@@ -6,7 +6,13 @@ import { queueCanonicalText } from "../canonicalText";
 import { locateParagraphs, queueIdentityCheck } from "../locate";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
-import { planTarget, type ApplyResult, type ApplyTarget, type ChangeFingerprint, type WordEditorPort } from "./editorPort";
+import {
+  planTarget,
+  type ApplyResult,
+  type ApplyTarget,
+  type ChangeFingerprint,
+  type WordEditorPort,
+} from "./editorPort";
 import type { RangeOp } from "./rangePlan";
 
 /** Targets per `Word.run`; each group is one WriteQueue job. */
@@ -35,6 +41,8 @@ type Write = {
   preText: string;
   /** The paragraph's tracked changes before writing. */
   before: ChangeFingerprint[];
+  /** The ids of the paragraph's comments before writing, read only for a target with a comment. */
+  commentsBefore?: string[];
   ops: TextOp[];
   steps: Step[];
   comment?: Word.Comment;
@@ -104,7 +112,7 @@ async function applyBatch(
   caps: Capabilities,
   state: GroupState,
 ): Promise<void> {
-  // 1. Locate the paragraphs and read their text, lock, tracked changes and the user's tracking mode.
+  // 1. Locate the paragraphs and read their text, lock, tracked changes and comments, and the user's tracking mode.
   const found = await locateParagraphs(ctx, sync, new Set(group.map((t) => t.pid)), "uniqueLocalId");
   const doc = ctx.document;
   doc.load("changeTrackingMode");
@@ -118,6 +126,7 @@ async function applyBatch(
       text: queueCanonicalText(paragraph, caps),
       control: paragraph.parentContentControlOrNullObject.load("cannotEdit"),
       changes: paragraph.getTrackedChanges().load("type,text"),
+      comments: target.comment === undefined ? undefined : paragraph.getComments().load("id"),
     };
   });
   await sync();
@@ -139,9 +148,12 @@ async function applyBatch(
     }
     const preText = read.text();
     const plan = planTarget(target, preText);
-    if (plan.kind !== "write") {
-      state.results[index] =
-        plan.kind === "conflict" ? { suggestionId: target.suggestionId, status: "conflict" } : failed(target, "not_placed");
+    if (plan.kind === "conflict") {
+      state.results[index] = { suggestionId: target.suggestionId, status: "conflict" };
+      return;
+    }
+    if (plan.kind === "not_placed") {
+      state.results[index] = failed(target, "not_placed");
       return;
     }
     const steps = plan.rangeOps.map((op): Step => {
@@ -149,8 +161,16 @@ async function applyBatch(
       const hits = read.paragraph.search(escapeWordSearch(op.search), { matchCase: true });
       return { op, hits: hits.load({ select: "text", top: op.nth + 1 }) };
     });
-    const before = fingerprintsOf(read.changes);
-    writes.push({ index, target, paragraph: read.paragraph, preText, before, ops: plan.ops, steps });
+    writes.push({
+      index,
+      target,
+      paragraph: read.paragraph,
+      preText,
+      before: fingerprintsOf(read.changes),
+      ...(read.comments ? { commentsBefore: read.comments.items.map((c) => c.id) } : {}),
+      ops: plan.ops,
+      steps,
+    });
   });
   if (writes.some((w) => w.steps.some((step) => step.hits !== undefined))) await sync();
   const placed = writes.filter((w) => {
@@ -177,7 +197,13 @@ async function applyBatch(
   await sync();
   placed.forEach((w, k) => {
     const read = after[k];
-    if (read) state.results[w.index] = appliedResult(w, read.text(), fingerprintsOf(read.changes));
+    if (!read) return;
+    const postText = read.text();
+    const commentIds = w.commentId === undefined ? [] : [w.commentId];
+    const commentConfirmed = w.target.comment === undefined || w.commentId !== undefined;
+    const verified = commentConfirmed && postText === applyOps(w.preText, w.ops);
+    const fingerprints = newChanges(w.before, fingerprintsOf(read.changes));
+    state.results[w.index] = appliedResult(w, verified, postText, fingerprints, commentIds);
   });
 }
 
@@ -227,9 +253,10 @@ function writeStep(paragraph: Word.Paragraph, step: Step): Word.Range | undefine
 }
 
 /**
- * After a failed sync, re-reads the group's written paragraphs in a fresh batch (restoring the user's mode, which
- * the failed batch may not have reached). An edit whose text is what it should have written is applied; a flag
- * only if its comment's id came back. The others failed, or are blocked when Word refused the writes.
+ * After a failed sync, re-reads the group's written paragraphs in a fresh batch. Its first command restores the
+ * user's tracking mode, which the failed batch may not have reached, so the mode comes back even if the re-read
+ * fails. A target with new tracked changes or new comments since its read is applied, unverified, and recorded so
+ * Reject this run can find what landed. The others failed, or are blocked when Word refused the writes.
  */
 async function recover(
   writes: Write[],
@@ -238,23 +265,25 @@ async function recover(
   caps: Capabilities,
   runDeps: RunWordDeps,
 ): Promise<ApplyResult[]> {
-  const failure = (w: Write) =>
+  const failure = (w: Write): ApplyResult =>
     code !== undefined && READ_ONLY_CODES.has(code)
-      ? { suggestionId: w.target.suggestionId, status: "blocked" as const, reason: "read_only" as const }
+      ? { suggestionId: w.target.suggestionId, status: "blocked", reason: "read_only" }
       : failed(w.target, "office_error");
   try {
     return await runWord(
       "apply_recover",
       async (ctx, sync) => {
-        const found = await locateParagraphs(ctx, sync, new Set(writes.map((w) => w.target.pid)), "uniqueLocalId");
         if (userMode !== undefined) ctx.document.changeTrackingMode = userMode;
+        const found = await locateParagraphs(ctx, sync, new Set(writes.map((w) => w.target.pid)), "uniqueLocalId");
         const reads = writes.map((w) => {
           const located = found.get(w.target.pid);
           if (!located) return undefined;
+          const { paragraph } = located;
           return {
             check: queueIdentityCheck(located),
-            text: queueCanonicalText(located.paragraph, caps),
-            changes: located.paragraph.getTrackedChanges().load("type,text"),
+            text: queueCanonicalText(paragraph, caps),
+            changes: paragraph.getTrackedChanges().load("type,text"),
+            comments: w.commentsBefore === undefined ? undefined : paragraph.getComments().load("id"),
           };
         });
         await sync();
@@ -262,9 +291,11 @@ async function recover(
           const read = reads[k];
           if (!read) return failure(w);
           read.check();
-          const text = read.text();
-          const landed = w.target.kind === "flag" ? w.commentId !== undefined : text === applyOps(w.preText, w.ops);
-          return landed ? appliedResult(w, text, fingerprintsOf(read.changes)) : failure(w);
+          const fingerprints = w.target.kind === "flag" ? [] : newChanges(w.before, fingerprintsOf(read.changes));
+          const before = new Set(w.commentsBefore);
+          const commentIds = (read.comments?.items ?? []).map((c) => c.id).filter((id) => !before.has(id));
+          if (fingerprints.length === 0 && commentIds.length === 0) return failure(w);
+          return appliedResult(w, false, read.text(), fingerprints, commentIds);
         });
       },
       runDeps,
@@ -274,19 +305,24 @@ async function recover(
   }
 }
 
-function appliedResult(w: Write, postText: string, after: ChangeFingerprint[]): ApplyResult {
-  const { target, preText, ops, commentId } = w;
-  const commentConfirmed = target.comment === undefined || commentId !== undefined;
+function appliedResult(
+  w: Write,
+  verified: boolean,
+  postText: string,
+  fingerprints: ChangeFingerprint[],
+  commentIds: string[],
+): ApplyResult {
+  const { target, preText, ops } = w;
   return {
     suggestionId: target.suggestionId,
     status: "applied",
-    verified: commentConfirmed && postText === applyOps(preText, ops),
+    verified,
     appliedOps: ops,
     record: {
       suggestionId: target.suggestionId,
       pid: target.pid,
-      fingerprints: target.kind === "flag" ? [] : newChanges(w.before, after),
-      commentIds: commentId === undefined ? [] : [commentId],
+      fingerprints: target.kind === "flag" ? [] : fingerprints,
+      commentIds,
       preText,
       postText,
     },

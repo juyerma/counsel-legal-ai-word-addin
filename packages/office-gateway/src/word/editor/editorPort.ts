@@ -27,8 +27,9 @@ export type AppliedRecord = {
 };
 
 /**
- * `appliedOps` are the ops actually written (after rebase or re-anchor). `verified` is false when the text read
- * back isn't `applyOps(preText, appliedOps)` or a comment can't be confirmed.
+ * `appliedOps` are the ops written (after rebase or re-anchor). `verified` is false when the text read back isn't
+ * `applyOps(preText, appliedOps)`, a comment can't be confirmed, or the write failed partway and the record holds
+ * only what landed.
  */
 export type ApplyResult =
   | { suggestionId: string; status: "applied"; verified: boolean; appliedOps: TextOp[]; record: AppliedRecord }
