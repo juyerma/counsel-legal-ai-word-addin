@@ -230,7 +230,10 @@ describe("Composer", () => {
 
     rerender({ canSend: true });
     fireEvent.click(sendButton()!);
-    expect(onSend).toHaveBeenCalledWith({ prompt: "Conform this document to the attached term sheet.", agent: conformer });
+    expect(onSend).toHaveBeenCalledWith({
+      prompt: "Conform this document to the attached term sheet.",
+      agent: conformer,
+    });
   });
 
   test("Send becomes Stop while active, and Esc stops", () => {
