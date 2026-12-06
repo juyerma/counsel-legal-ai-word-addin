@@ -107,6 +107,13 @@ describe("loadLibrary", () => {
     expect(() => loadLibrary(tmp)).toThrow(/plain\.md/);
   });
 
+  it("a document id longer than 100 characters, the most a question option takes, fails with its file name", () => {
+    writeDoc("acme/longest.md", doc("x".repeat(100)));
+    expect(loadLibrary(tmp).get("x".repeat(100))?.fileName).toBe(`${"x".repeat(100)}.pdf`);
+    writeDoc("acme/too-long.md", doc("y".repeat(101)));
+    expect(() => loadLibrary(tmp)).toThrow(/too-long\.md[\s\S]*at id/);
+  });
+
   it("a document with an unknown type fails with its file name", () => {
     writeDoc("acme/odd.md", doc("odd", "memo"));
     expect(() => loadLibrary(tmp)).toThrow(/odd\.md/);

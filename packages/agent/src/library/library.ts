@@ -33,11 +33,7 @@ const FIRM_FOLDER = "firm";
 const Matters = z.array(z.strictObject(Matter.shape));
 
 // Strict, so a misspelt key (say, `Date`) fails startup instead of being dropped.
-const FrontMatter = z.strictObject({
-  ...LibraryDocSummary.shape,
-  id: z.string().min(1),
-  matter: z.string().min(1).optional(),
-});
+const FrontMatter = z.strictObject(LibraryDocSummary.shape);
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
 

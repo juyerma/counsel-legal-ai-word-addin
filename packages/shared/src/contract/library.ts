@@ -12,12 +12,15 @@ export type Matter = z.infer<typeof Matter>;
 export const MattersResponse = z.object({ matters: z.array(Matter) });
 export type MattersResponse = z.infer<typeof MattersResponse>;
 
-/** A firm-wide document (playbook, clause bank, template) has no `matter`. */
+/**
+ * A firm-wide document (playbook, clause bank, template) has no `matter`. Its id is at most 100 characters, so it can
+ * be a question option's id.
+ */
 export const LibraryDocSummary = z.object({
-  id: z.string(),
+  id: z.string().min(1).max(100),
   title: z.string().min(1).max(200),
   fileName: z.string().min(1).max(200),
-  matter: z.string().optional(),
+  matter: z.string().min(1).max(100).optional(),
   type: LibraryDocumentType,
   /** YYYY-MM-DD. */
   date: z.iso.date().optional(),

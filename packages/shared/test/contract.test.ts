@@ -76,6 +76,14 @@ test("snippet marks must be sorted, disjoint, non-empty and inside the text", ()
   expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[4, 9]] }).success).toBe(false);
   expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[2, 2]] }).success).toBe(false);
 });
+test("a Library document's id and matter are 1 to 100 characters, as a question option's id is", () => {
+  const doc = { id: "ts-v3", title: "Term Sheet v3", fileName: "Term Sheet v3.docx", type: "termSheet" };
+  expect(LibraryDocSummary.safeParse({ ...doc, id: "x".repeat(100), matter: "m".repeat(100) }).success).toBe(true);
+  expect(LibraryDocSummary.safeParse({ ...doc, id: "" }).success).toBe(false);
+  expect(LibraryDocSummary.safeParse({ ...doc, id: "x".repeat(101) }).success).toBe(false);
+  expect(LibraryDocSummary.safeParse({ ...doc, matter: "" }).success).toBe(false);
+  expect(LibraryDocSummary.safeParse({ ...doc, matter: "m".repeat(101) }).success).toBe(false);
+});
 test("a Library document's date is YYYY-MM-DD", () => {
   const doc = { id: "ts-v3", title: "Term Sheet v3", fileName: "Term Sheet v3.docx", type: "termSheet" };
   expect(LibraryDocSummary.safeParse({ ...doc, matter: "northwind", date: "2026-03-14" }).success).toBe(true);
