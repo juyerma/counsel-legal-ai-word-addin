@@ -85,10 +85,11 @@ export const MockTerm = z
 export type MockTerm = z.infer<typeof MockTerm>;
 
 /**
- * `steps`, `answer`, `noFindings` and `sourceMismatch` may use `{paragraphs}`, `{source}`, `{matter}`, `{count}`,
- * `{terms}` and `{need}` (the label of the need the first source meets, without its article). `needsSource` replaces
- * the sentence a run streams when a required source is still missing after the questions; `sourceMismatch` the one
- * it streams instead of `noFindings` when a matching rule was dropped because the source lacks its quote.
+ * `steps`, `answer`, `noFindings` and `sourceMismatch` may use `{paragraphs}`, `{source}`, `{matter}`, `{terms}` and
+ * `{need}` (the label of the need the first source meets, without its article). There is no count: the suggestions
+ * card counts the suggestions, with plural forms. `needsSource` replaces the sentence a run streams when a required
+ * source is still missing after the questions; `sourceMismatch` the one it streams instead of `noFindings` when a
+ * matching rule was dropped because the source lacks its quote.
  */
 export const MockScript = z
   .strictObject({

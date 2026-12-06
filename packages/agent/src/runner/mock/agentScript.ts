@@ -36,7 +36,7 @@ import {
 import { mulberry32, seedFromInstruction } from "./prng";
 
 type Step = Pick<AgentStepEvent, "stepId" | "kind" | "label">;
-type Vars = Record<"paragraphs" | "source" | "matter" | "count" | "terms" | "need", string>;
+type Vars = Record<"paragraphs" | "source" | "matter" | "terms" | "need", string>;
 type SourceNeed = AgentInfo["needs"][number];
 type Answers = Map<string, QuestionAnswer>;
 
@@ -63,7 +63,7 @@ interface Match {
 type Gathered = { sources: LibraryDocument[]; answers: Answers } | { missing: SourceNeed };
 
 const render = (template: string, vars: Vars): string =>
-  template.replace(/\{(paragraphs|source|matter|count|terms|need)\}/gu, (_match, key: keyof Vars) => vars[key]);
+  template.replace(/\{(paragraphs|source|matter|terms|need)\}/gu, (_match, key: keyof Vars) => vars[key]);
 
 const clip = (label: string): string =>
   label.length <= MAX_LABEL_LENGTH ? label : `${label.slice(0, MAX_LABEL_LENGTH - 1)}…`;
@@ -314,7 +314,6 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     paragraphs: String(ctx.snapshot.paragraphs.length),
     source: sources[0]?.fileName ?? "",
     matter: matterName(ctx, sources),
-    count: String(suggestions.length),
     terms: terms.lines.join("\n"),
     need: needNoun(ctx, sources[0]),
   };

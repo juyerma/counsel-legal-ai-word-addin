@@ -314,7 +314,7 @@ describe("MockRunner agent scripts", () => {
     {
       questions: [side, tone],
       steps: ["Read the whole document · {paragraphs} paragraphs"],
-      answer: "Found {count}.",
+      answer: "Found some.",
       noFindings: "Nothing found.",
       rules: [capFlag("customer"), capFlag("supplier"), renewalFlag],
     },
@@ -349,7 +349,7 @@ describe("MockRunner agent scripts", () => {
     });
     await runMock(customer);
     expect(suggestionTitles(customer.events)).toEqual(["Cap for the customer"]);
-    expect(answerOf(customer.events)).toBe("Found 1.");
+    expect(answerOf(customer.events)).toBe("Found some.");
   });
 
   it("a skipped question chooses no option, so the rules it gates don't run", async () => {
@@ -429,7 +429,7 @@ describe("MockRunner agent scripts", () => {
     expect(answerOf(none.events)).toBe("I couldn't find the key terms.");
   });
 
-  const matterAgent = scriptedAgent({ steps: ["Read"], answer: "Found {count}.", noFindings: "Nothing in {matter}." });
+  const matterAgent = scriptedAgent({ steps: ["Read"], answer: "Found some.", noFindings: "Nothing in {matter}." });
   const matterOf = async (opts: { matterId?: string; sources?: LibraryDocument[] }): Promise<string> => {
     const h = harness({ agent: matterAgent, ...opts });
     await runMock(h);
@@ -453,7 +453,7 @@ describe("MockRunner agent scripts", () => {
     const needy = scriptedAgent(
       {
         steps: ["Read"],
-        answer: "Found {count}.",
+        answer: "Found some.",
         noFindings: "Nothing.",
         needsSource: "Attach the clause bank first.",
       },
@@ -497,7 +497,7 @@ describe("MockRunner agent scripts", () => {
 
   it("a need without a docType is met by any source; with none attached it asks nothing", async () => {
     const anySource = scriptedAgent(
-      { steps: ["Compared with {source}"], answer: "Found {count}.", noFindings: "Nothing." },
+      { steps: ["Compared with {source}"], answer: "Found some.", noFindings: "Nothing." },
       [{ kind: "source", label: "Something to compare with", required: true }],
     );
     const met = harness({ agent: anySource, sources: [doc("northwind-pricing-email")] });

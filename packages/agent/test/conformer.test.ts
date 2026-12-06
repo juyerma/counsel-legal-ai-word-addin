@@ -54,8 +54,7 @@ const suggestionsOf = (h: Harness) => ofType(h.events, "suggestion").map((event)
 const suggestionTitles = (events: RunEvent[]): string[] =>
   ofType(events, "suggestion").map((event) => event.suggestion.title);
 
-const NEEDS_TERM_SHEET =
-  "I need a term sheet or deal email to run this agent. Attach one from the Library and run again.";
+const NEEDS_TERM_SHEET = "I need a term sheet to run this agent. Attach one from the Library and run again.";
 
 const NOTHING_FOUND = { type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } };
 
@@ -121,8 +120,8 @@ describe("the mock Term Sheet Conformer", () => {
     ]);
     expect(suggestions[2]).toMatchObject({ risk: "low", riskTags: [] });
     expect(answerOf(events)).toBe(
-      "I found 3 points to review against Term Sheet v3.pdf. " +
-        "Each is drafted below; nothing in the document has changed yet.",
+      "I compared this draft with Term Sheet v3.pdf. " +
+        "Each point is drafted below; nothing in the document has changed yet.",
     );
 
     const deltas = ofType(events, "answer.delta");
@@ -245,7 +244,7 @@ describe("the mock Term Sheet Conformer", () => {
       ["run-1-s1", "Payment terms to Net 45", "deal-email"],
       ["run-1-s2", "Renewal isn't in the term sheet", undefined],
     ]);
-    expect(answerOf(h.events)).toMatch(/^I found 2 points to review against Deal email\.eml\. /);
+    expect(answerOf(h.events)).toMatch(/^I compared this draft with Deal email\.eml\. /);
   });
 
   it("stopping while the question is open ends the run with the stop's reason and nothing more", async () => {
@@ -289,7 +288,7 @@ describe("the mock Term Sheet Conformer", () => {
       ["run-1-s1", "Renewal isn't in the term sheet"],
       ["run-1-s2", "Cap liability at 12 months' fees"],
     ]);
-    expect(answerOf(h.events)).toMatch(/^I found 2 points /);
+    expect(answerOf(h.events)).toMatch(/^I compared this draft with Term Sheet v3\.pdf\. /);
     expect(h.events.at(-1)).toMatchObject({ type: "run.completed", stats: { edits: 2 } });
     expect(h.logs).toEqual([
       {

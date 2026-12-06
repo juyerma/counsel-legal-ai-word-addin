@@ -27,7 +27,7 @@ mock:
         - id: supplier
           label: The supplier (seller)
   steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
-  answer: "I benchmarked {count} clauses against {source}. Each is drafted below; nothing in the document has changed yet."
+  answer: "I benchmarked the key clauses against {source}. Each point is drafted below; nothing in the document has changed yet."
   noFindings: "The key clauses already match {source}."
   rules:
     - id: liability-cap-customer

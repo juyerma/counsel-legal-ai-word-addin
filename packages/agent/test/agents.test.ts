@@ -112,8 +112,8 @@ describe("NDA Review", () => {
       "firm-mutual-nda-playbook",
     ]);
     expect(answerOf(h.events)).toBe(
-      "I found 3 points where this NDA departs from Mutual NDA playbook.docx. " +
-        "Each is drafted below; nothing in the document has changed yet.",
+      "I compared this NDA with Mutual NDA playbook.docx. " +
+        "Each point is drafted below; nothing in the document has changed yet.",
     );
     expect(h.logs).toEqual([]);
   });
@@ -170,7 +170,8 @@ describe("Document Review", () => {
     expect(boilerplate?.quote).toBe("General");
     expect(suggestions.some((s) => s.sourceQuote !== undefined)).toBe(false);
     expect(answerOf(h.events)).toBe(
-      "I found 3 points to review. Each is drafted below; nothing in the document has changed yet.",
+      "I checked the defined terms, the cross-references and the usual clauses. " +
+        "Each point is drafted below; nothing in the document has changed yet.",
     );
     expect(h.logs).toEqual([]);
   });
@@ -247,8 +248,8 @@ describe("Clause Benchmarking", () => {
       "firm-clause-bank-2026",
     ]);
     expect(answerOf(h.events)).toBe(
-      "I benchmarked 3 clauses against Clause bank 2026.docx. " +
-        "Each is drafted below; nothing in the document has changed yet.",
+      "I benchmarked the key clauses against Clause bank 2026.docx. " +
+        "Each point is drafted below; nothing in the document has changed yet.",
     );
     expect(h.logs).toEqual([]);
   });
@@ -284,7 +285,11 @@ describe("Clause Benchmarking", () => {
       { runId: "run-1", ruleId: "consequential-carve-out", reason: "source_quote_not_found" },
       { runId: "run-1", ruleId: "termination-missing", reason: "source_quote_not_found" },
     ]);
-    expect(answerOf(h.events)).toMatch(/ against Clause bank 2022\.docx\. /u);
+    // One finding: the answer counts nothing, so it never reads "1 clauses".
+    expect(answerOf(h.events)).toBe(
+      "I benchmarked the key clauses against Clause bank 2022.docx. " +
+        "Each point is drafted below; nothing in the document has changed yet.",
+    );
   });
 
   it("with the 2022 clause bank for the customer, says the bank doesn't cover the clauses", async () => {

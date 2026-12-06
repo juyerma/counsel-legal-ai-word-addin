@@ -19,7 +19,7 @@ instructions:
   - Keep each edit minimal and cite the playbook.
 mock:
   steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
-  answer: "I found {count} points where this NDA departs from {source}. Each is drafted below; nothing in the document has changed yet."
+  answer: "I compared this NDA with {source}. Each point is drafted below; nothing in the document has changed yet."
   noFindings: "This NDA already matches {source}."
   rules:
     - id: survival

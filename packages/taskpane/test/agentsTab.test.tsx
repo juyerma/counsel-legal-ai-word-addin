@@ -111,7 +111,7 @@ const conformer: AgentInfo = {
   needs: [
     {
       kind: "source",
-      label: "A term sheet or deal email",
+      label: "A term sheet",
       required: true,
       docType: "termSheet",
       question: "Which term sheet should I use?",
@@ -468,7 +468,7 @@ describe("Agent details", () => {
     // Never run, needing a source, with a short description.
     rerender({ agent: conformer, prefs: { starred: [], usage: {} } });
     expect(fact("Works in")).toEqual(["Word"]);
-    expect(fact("Needs")).toEqual(["A term sheet or deal email"]);
+    expect(fact("Needs")).toEqual(["A term sheet"]);
     expect(fact("Runs")).toEqual(["0 runs by you"]);
     expect(fact("Last used")).toEqual(["Never"]);
     expect(screen.getByText(conformer.about)).toBeTruthy();

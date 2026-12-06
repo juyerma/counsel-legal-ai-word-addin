@@ -37,7 +37,7 @@ function agentYaml(id: string, extra: string[] = []): string {
 const mockBlock = (rule: string[]): string[] => [
   "mock:",
   "  steps: [Read the document]",
-  "  answer: Found {count}.",
+  "  answer: Found some.",
   "  noFindings: Nothing found.",
   "  rules:",
   ...rule.map((line) => `    ${line}`),
@@ -64,7 +64,7 @@ describe("loadAgentCatalog", () => {
     expect(catalog.get("term-sheet-conformer")?.needs).toEqual([
       {
         kind: "source",
-        label: "A term sheet or deal email",
+        label: "A term sheet",
         required: true,
         docType: "termSheet",
         question: "Which term sheet should I use?",

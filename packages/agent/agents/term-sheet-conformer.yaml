@@ -7,7 +7,7 @@ hosts: [word]
 produces: [suggestions, answer]
 needs:
   - kind: source
-    label: A term sheet or deal email
+    label: A term sheet
     required: true
     docType: termSheet
     question: "Which term sheet should I use?"
@@ -19,7 +19,7 @@ instructions:
   - Keep each edit minimal and cite the term sheet.
 mock:
   steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
-  answer: "I found {count} points to review against {source}. Each is drafted below; nothing in the document has changed yet."
+  answer: "I compared this draft with {source}. Each point is drafted below; nothing in the document has changed yet."
   noFindings: "I didn't find anything to change against {source}."
   rules:
     - id: payment-terms

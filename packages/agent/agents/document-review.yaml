@@ -14,7 +14,7 @@ instructions:
   - Draft an edit only where the fix is clear; flag the rest.
 mock:
   steps: ["Read the whole document · {paragraphs} paragraphs", "Checked defined terms and cross-references", "Checked for missing clauses"]
-  answer: "I found {count} points to review. Each is drafted below; nothing in the document has changed yet."
+  answer: "I checked the defined terms, the cross-references and the usual clauses. Each point is drafted below; nothing in the document has changed yet."
   noFindings: "I didn't find inconsistencies, missing terms or defined-term problems."
   rules:
     - id: parties-definition
