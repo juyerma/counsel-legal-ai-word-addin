@@ -379,7 +379,7 @@ describe("Reject this run", () => {
   test("shows what the reject couldn't do, and announces what was left alone", () => {
     const { update } = renderCard([applied(edit("s1"))]);
     update([item(edit("s1"), "rejected")], { rejectNotice: { leftAlone: 2, unverified: 1, commentsKept: 1 } });
-    const leftAlone = "2 changes were edited after Counsel made them and were left alone.";
+    const leftAlone = "Counsel left the changes of 2 suggestions in place: it couldn't undo them safely. Check them in Word.";
     const card = screen.getByTestId("suggestions");
     expect(within(card).getAllByText(leftAlone).length).toBeGreaterThan(0);
     expect(within(card).getByText("1 change couldn't be fully undone; check it in Word.")).toBeTruthy();
@@ -387,13 +387,13 @@ describe("Reject this run", () => {
     expect(announcer().textContent).toContain(leftAlone);
 
     update([applied(edit("s1"))], { rejectNotice: { leftAlone: 1, unverified: 0, commentsKept: 0 } });
-    const one = "1 change was edited after Counsel made it and was left alone.";
+    const one = "Counsel left the changes of 1 suggestion in place: it couldn't undo them safely. Check them in Word.";
     expect(within(card).getAllByText(one).length).toBeGreaterThan(0);
   });
 
   test("a reject that failed says so", () => {
     renderCard([applied(edit("s1"))], { actionError: { key: "suggestions.rejectFailed" } });
-    const failed = "Counsel couldn't reject this run. Your document wasn't changed.";
+    const failed = "Counsel couldn't finish rejecting this run. Check the tracked changes in Word.";
     // Shown in the card, and announced.
     expect(screen.getAllByText(failed)).toHaveLength(2);
     expect(announcer().textContent).toBe(failed);

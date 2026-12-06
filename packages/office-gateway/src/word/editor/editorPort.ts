@@ -65,7 +65,8 @@ export interface WordEditorPort {
    * In each record's paragraph, rejects the tracked changes matching its fingerprints and deletes its comments that
    * have no replies; a record whose changes can't be told apart from someone else's is left alone (see
    * `RejectReport`). Never touches other tracked changes (the lawyer's or a co-author's) or the tracking mode.
-   * Rejects with a `CounselError` when Word fails before anything was rejected.
+   * Rejects with a `CounselError` when Word fails before anything was rejected, or when the write failed and Word
+   * can't be re-read to tell what landed.
    */
   rejectRun(records: AppliedRecord[]): Promise<RejectReport>;
   /**

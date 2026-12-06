@@ -30,7 +30,8 @@ export type SuggestionActions = {
   applyAll(runLocalId: string): Promise<void>;
   /**
    * Rejects the changes and comments of the run's `applied` suggestions. Never rejects: when Word fails, the
-   * suggestions stay as they were and the run gets an `actionError`. Ignored while a reject of the run is in flight.
+   * suggestions stay as they were and the run gets an `actionError` (some rejects may have landed if Word failed
+   * mid-write and couldn't be re-read). Ignored while a reject of the run is in flight.
    */
   rejectRun(runLocalId: string): Promise<void>;
   /** Selects the suggestion's target in Word: an applied edit's inserted text, else its quote. Rejects when Word fails. */
