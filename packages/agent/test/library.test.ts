@@ -196,6 +196,23 @@ describe("the shipped Library", () => {
   it("no document matches the word the no-match tests use", () => {
     expect(library.search({ q: "zebra" })).toEqual([]);
   });
+
+  it("a straight apostrophe in the query finds the documents' curly ones", () => {
+    const found = (q: string) => ids(library.search({ q })).sort();
+    expect(found("customer's")).toEqual(["contoso-sow-3", "firm-msa-template-buy", "northwind-term-sheet-v2"]);
+    expect(found("firm's playbook")).toEqual([
+      "firm-msa-playbook-sell",
+      "firm-mutual-nda-playbook",
+      "harbor-lane-call-notes",
+      "harbor-lane-issues-list",
+    ]);
+    for (const { snippet } of library.search({ q: "customer's" })) {
+      expect(LibrarySnippet.safeParse(snippet).success).toBe(true);
+      const marked = snippet.marks.map(([s, e]) => snippet.text.slice(s, e));
+      expect(marked.length).toBeGreaterThan(0);
+      expect(new Set(marked)).toEqual(new Set(["Customer’s"]));
+    }
+  });
 });
 
 describe("Library list and search", () => {
@@ -300,6 +317,13 @@ describe("searchDocuments", () => {
     expect(ids("NET-45!")).toEqual(ids("net 45"));
     expect(ids("NET-45!")).toEqual(["term-sheet", "pricing-email"]);
     expect(validSnippets("NET-45!")).toBe(true);
+  });
+
+  it("a curly apostrophe in the query finds a straight one in the text", () => {
+    const quoted = [{ ...docs[2]!, text: "The customer's cap." }];
+    expect(searchDocuments(quoted, { q: "customer’s cap" }).map((result) => result.snippet)).toEqual([
+      { text: "The customer's cap.", marks: [[4, 14], [15, 18]] },
+    ]);
   });
 
   it("a query with no match returns no results", () => {

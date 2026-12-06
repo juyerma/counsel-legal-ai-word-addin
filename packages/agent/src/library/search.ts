@@ -16,7 +16,8 @@ const LEAD_IN = 40;
 const ELLIPSIS = "…";
 
 const wordsOf = (text: string): Token[] => tokenize(text).filter((token) => token.word);
-const lower = (token: Token): string => token.text.toLowerCase();
+/** The token's text to compare: lower case, with a curly apostrophe (U+2019) as a straight one; same length. */
+const lower = (token: Token): string => token.text.toLowerCase().replace(/\u2019/gu, "'");
 
 /**
  * At most SNIPPET_LENGTH characters of `text`, starting a little before `first` (or at the start without it) and
@@ -56,10 +57,10 @@ const summaryOf = (doc: LibraryDocument): LibraryDocSummary => ({
 });
 
 /**
- * Filters `docs` by matter and type and ranks them for `q`, ignoring punctuation and case. A document matches when
- * every query word is a whole word of its title or text, except the last query word, which may start one. Its score
- * is how often the query words occur in its text, plus TITLE_WEIGHT for each query word in its title. `docs` come in
- * list order, which an empty query keeps.
+ * Filters `docs` by matter and type and ranks them for `q`, ignoring punctuation, case and whether an apostrophe is
+ * curly or straight. A document matches when every query word is a whole word of its title or text, except the last
+ * query word, which may start one. Its score is how often the query words occur in its text, plus TITLE_WEIGHT for
+ * each query word in its title. `docs` come in list order, which an empty query keeps.
  */
 export function searchDocuments(docs: LibraryDocument[], query: LibraryQuery): LibrarySearchResult[] {
   const limit = Math.max(0, Math.min(query.limit ?? DEFAULT_LIMIT, MAX_LIMIT));
