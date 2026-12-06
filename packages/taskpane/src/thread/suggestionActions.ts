@@ -139,6 +139,13 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
   let inFlight = 0;
   const rejecting = new Set<string>();
 
+  /** Counts an apply or reject in or out, and tells the store whether any is still in flight. */
+  const track = (delta: 1 | -1) => {
+    inFlight += delta;
+    const busy = inFlight > 0;
+    if (store.getState().actionsBusy !== busy) store.setState({ actionsBusy: busy });
+  };
+
   let focus: HighlightFocus | undefined;
   /** The targets last handed to `highlight`, which the next refresh clears. */
   let highlighted: HighlightTarget[] = [];
@@ -208,7 +215,7 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
     if (items.length === 0) return;
     const chosen = items.map((item) => item.suggestion.id);
     patchRun(runLocalId, new Map(chosen.map((id) => [id, { status: "applying", messageKey: undefined }])));
-    inFlight += 1;
+    track(1);
     try {
       let results: ApplyResult[] | undefined;
       try {
@@ -223,7 +230,7 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
         results === undefined ? {} : { actionError: undefined },
       );
     } finally {
-      inFlight -= 1;
+      track(-1);
       schedule();
     }
   };
@@ -250,7 +257,7 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
       );
       if (records.length === 0) return;
       rejecting.add(runLocalId);
-      inFlight += 1;
+      track(1);
       try {
         let report: RejectReport;
         try {
@@ -277,7 +284,7 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
         patchRun(runLocalId, patches, { actionError: undefined, rejectNotice: clean ? undefined : notice });
       } finally {
         rejecting.delete(runLocalId);
-        inFlight -= 1;
+        track(-1);
         schedule();
       }
     },

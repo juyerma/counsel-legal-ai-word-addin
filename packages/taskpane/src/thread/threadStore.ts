@@ -81,6 +81,11 @@ export type ThreadState = {
   /** The last run is starting or streaming. */
   active: boolean;
   /**
+   * The suggestion actions are writing to the document (an apply or a Reject this run is in flight). Set by
+   * `createSuggestionActions`.
+   */
+  actionsBusy: boolean;
+  /**
    * Captures the whole document and starts a run on it after the thread's earlier runs. Throws while a run is
    * active. The promise settles once the run stops streaming and never rejects: failures land in the run's `status`
    * and `error`.
@@ -92,7 +97,7 @@ export type ThreadState = {
    * fails, the run's `error` is set (until it completes or is cancelled) and it carries on. Never rejects.
    */
   cancel(): Promise<void>;
-  /** Empties the thread. Does nothing while a run is active. */
+  /** Empties the thread. Does nothing unless `canStartNewThread`. */
   newThread(): void;
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
   dispose(): void;
@@ -158,6 +163,18 @@ type Session = {
   /** Terminal, failed or disposed: the session no longer touches the store, the document or the agent. */
   ended: boolean;
 };
+
+/**
+ * Whether the thread can be emptied: no run is active and nothing is being written to the document. Emptying it while
+ * a suggestion is applying or a reject is in flight would lose the records Reject this run needs.
+ */
+export function canStartNewThread(state: Pick<ThreadState, "active" | "actionsBusy" | "runs">): boolean {
+  return (
+    !state.active &&
+    !state.actionsBusy &&
+    !state.runs.some((run) => run.suggestions.some((item) => item.status === "applying"))
+  );
+}
 
 /** `runs` with `fn(run)` merged into the run `localId`. */
 export function mapRun(runs: ThreadRun[], localId: string, fn: (run: ThreadRun) => RunPatch): ThreadRun[] {
@@ -308,6 +325,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       runs: [],
       serviceLost: false,
       active: false,
+      actionsBusy: false,
 
       send(input) {
         if (get().active) throw new Error("run already active");
@@ -350,7 +368,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       },
 
       newThread() {
-        if (get().active) return;
+        if (!canStartNewThread(get())) return;
         set({ runs: [], serviceLost: false });
       },
 

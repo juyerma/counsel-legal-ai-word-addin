@@ -1,7 +1,7 @@
 import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
 import type { RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
-import type { RunStatus } from "../src/thread/threadStore";
+import { canStartNewThread, type RunStatus } from "../src/thread/threadStore";
 import {
   cancelled,
   citation,
@@ -193,6 +193,24 @@ describe("thread store", () => {
     await done;
     ctx.store.getState().newThread();
     expect(ctx.store.getState()).toMatchObject({ runs: [], active: false });
+  });
+
+  it("New thread waits while any suggestion is applying", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+    ctx.feed().push([1, suggestionEvent(paymentSuggestion)], [2, completed]);
+    await done;
+    expect(canStartNewThread(ctx.store.getState())).toBe(true);
+
+    ctx.store.getState().patchSuggestion(ctx.run().localId, "r-s1", { status: "applying" });
+    expect(canStartNewThread(ctx.store.getState())).toBe(false);
+    ctx.store.getState().newThread();
+    expect(ctx.store.getState().runs).toHaveLength(1);
+
+    ctx.store.getState().patchSuggestion(ctx.run().localId, "r-s1", { status: "applied" });
+    expect(canStartNewThread(ctx.store.getState())).toBe(true);
+    ctx.store.getState().newThread();
+    expect(ctx.store.getState().runs).toHaveLength(0);
   });
 
   it("patchSuggestion patches one item of one run", async () => {

@@ -198,10 +198,10 @@ export const liabilitySuggestion = editSuggestion({
 });
 
 /**
- * A thread store over a fake API whose runs the test feeds (`feed(runId)`), and the real fake Word document as both
- * the document and the editor (the Northwind MSA unless `document` is given).
+ * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`. It lists `agents` (the
+ * conformer by default).
  */
-export function setupThread(opts: { scenario?: string; document?: FakeWordDocument } = {}) {
+export function fakeService(agents: AgentInfo[] = [conformer]) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
   const feed = (runId = "run-1") => {
     let f = feeds.get(runId);
@@ -217,17 +217,24 @@ export function setupThread(opts: { scenario?: string; document?: FakeWordDocume
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
     getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
-    getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents: [conformer] })),
+    getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents })),
   } satisfies ApiClient;
+  return { api, feed };
+}
+
+/** A fake-mode Word host whose document and editor are both `document`. */
+export function fakeHost(document: FakeWordDocument): HostContext {
+  return { mode: "fake", caps, document, editor: document, queue: new WriteQueue(), theme: "light" };
+}
+
+/**
+ * A thread store over a fake API whose runs the test feeds (`feed(runId)`), and the real fake Word document as both
+ * the document and the editor (the Northwind MSA unless `document` is given).
+ */
+export function setupThread(opts: { scenario?: string; document?: FakeWordDocument } = {}) {
+  const { api, feed } = fakeService();
   const document = opts.document ?? createFakeWordDocument(northwindMsa);
-  const host: HostContext = {
-    mode: "fake",
-    caps,
-    document,
-    editor: document,
-    queue: new WriteQueue(),
-    theme: "light",
-  };
+  const host = fakeHost(document);
   const frames = manualFrames();
   const store = createThreadStore({ api, host, scenario: opts.scenario, raf: frames.raf });
   /** The AbortSignal the store passed to `streamEvents` for its nth run. */

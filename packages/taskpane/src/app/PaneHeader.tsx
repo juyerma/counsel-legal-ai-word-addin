@@ -34,9 +34,11 @@ const useStyles = makeStyles({
 });
 
 export type PaneHeaderProps = {
-  /** The open thread's title; the app name when there is none. */
+  /**
+   * The open thread's title, cut with an ellipsis to fit and shown in full on hover; the app name when there is none.
+   */
   title?: string;
-  /** False while a run is active. */
+  /** False while a run is active or Counsel is writing to the document. */
   canStartNew: boolean;
   onNewThread: () => void;
 };
@@ -48,7 +50,9 @@ export function PaneHeader({ title = t("app.title"), canStartNew, onNewThread }:
       <span className={styles.mark} aria-hidden="true">
         C
       </span>
-      <h1 className={styles.title}>{title}</h1>
+      <h1 className={styles.title} title={title}>
+        {title}
+      </h1>
       <Tooltip content={t("thread.new")} relationship="label">
         <Button
           className={styles.newThread}

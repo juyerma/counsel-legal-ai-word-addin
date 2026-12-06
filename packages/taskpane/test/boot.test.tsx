@@ -207,10 +207,10 @@ describe("BootGate service lost", () => {
   }
 
   async function askQuestion(): Promise<void> {
-    fireEvent.change(await screen.findByRole("textbox", { name: t("ask.placeholder") }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: t("composer.label") }), {
       target: { value: "What is the term?" },
     });
-    fireEvent.click(screen.getByRole("button", { name: t("ask.submit") }));
+    fireEvent.click(screen.getByRole("button", { name: t("composer.send") }));
   }
 
   it("a run the agent rejects (401, stale token) shows serviceUnavailable; Retry loads a fresh token", async () => {
@@ -223,7 +223,7 @@ describe("BootGate service lost", () => {
     await askQuestion();
 
     expect(await screen.findByText(t("boot.serviceUnavailable"))).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: t("ask.placeholder") })).toBeNull();
+    expect(screen.queryByRole("textbox", { name: t("composer.label") })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
     await askQuestion();
@@ -249,10 +249,10 @@ describe("BootGate mock scenario", () => {
       />,
     );
 
-    fireEvent.change(await screen.findByRole("textbox", { name: t("ask.placeholder") }), {
+    fireEvent.change(await screen.findByRole("textbox", { name: t("composer.label") }), {
       target: { value: "What is the term?" },
     });
-    fireEvent.click(screen.getByRole("button", { name: t("ask.submit") }));
+    fireEvent.click(screen.getByRole("button", { name: t("composer.send") }));
 
     const createRun = await waitFor(() => {
       const call = fetchMock.mock.calls.find(([input]) => input === "/api/v1/runs");

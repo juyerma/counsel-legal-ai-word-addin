@@ -1,12 +1,26 @@
-import { Button, Caption1, makeStyles, tokens } from "@fluentui/react-components";
+import { Button, Caption1, makeStyles } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import { useId, useState } from "react";
 import type { RunCitation } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 
 const useStyles = makeStyles({
-  root: { display: "inline-flex", alignItems: "center", gap: tokens.spacingHorizontalXS },
-  notice: { color: tokens.colorNeutralForeground3 },
+  root: { display: "inline-flex", alignItems: "center", gap: "6px" },
+  // A source chip: ink on the source colour, fully rounded; 32 px tall to be easy to hit.
+  chip: {
+    minWidth: "auto",
+    minHeight: "32px",
+    padding: "0 12px",
+    border: "none",
+    borderRadius: "999px",
+    backgroundColor: "var(--c-src)",
+    color: "var(--c-ink)",
+    fontSize: "12px",
+    fontWeight: 600,
+    ":hover": { backgroundColor: "var(--c-line)", color: "var(--c-ink)" },
+    ":hover:active": { backgroundColor: "var(--c-line)", color: "var(--c-ink)" },
+  },
+  notice: { color: "var(--c-muted)" },
 });
 
 export type CitationChipProps = {
@@ -33,7 +47,7 @@ export function CitationChip({ citation, ordinal, doc }: CitationChipProps) {
   return (
     <span className={styles.root}>
       <Button
-        size="small"
+        className={styles.chip}
         shape="circular"
         data-pid={citation.pid}
         title={citation.quote}

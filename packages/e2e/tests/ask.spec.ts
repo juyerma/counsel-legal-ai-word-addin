@@ -14,7 +14,7 @@ async function openPane(page: Page, query = ""): Promise<void> {
 }
 
 function promptBox(page: Page) {
-  return page.getByRole("textbox", { name: "Ask about this document" });
+  return page.getByRole("textbox", { name: "Ask Counsel anything" });
 }
 
 async function ask(page: Page): Promise<void> {
@@ -104,6 +104,6 @@ test("stop cancels", async ({ page }) => {
 
   await page.getByRole("button", { name: "Stop" }).click();
 
-  await expect(page.getByText("Stopped.")).toBeVisible();
+  await expect(page.getByTestId("run").getByText("Stopped.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Stop" })).toBeHidden();
 });

@@ -22,3 +22,15 @@ export function enterVariants(reduced: boolean): Variants {
     visible: { opacity: 1, y: 0, transition: { duration: ENTER_S, ease: EASE } },
   };
 }
+
+/**
+ * `initial` for an element that enters with `enterVariants` (or a list with `staggerVariants`): `hidden`, or with
+ * reduced motion its final state, so it is never drawn transparent first. Children with only `variants` inherit it;
+ * one mounted later animates itself in.
+ */
+export const enterFrom = (reduced: boolean): "hidden" | false => (reduced ? false : "hidden");
+
+/** A list whose children (with `enterVariants`) enter `STAGGER_S` apart; all at once with reduced motion. */
+export function staggerVariants(reduced: boolean): Variants {
+  return { hidden: {}, visible: { transition: { staggerChildren: reduced ? 0 : STAGGER_S } } };
+}

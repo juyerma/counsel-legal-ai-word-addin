@@ -5,6 +5,7 @@ import { copyText } from "../src/platform/clipboard";
 import { hasString } from "../src/strings/t";
 import { highlightModeFor, type HighlightMode } from "../src/thread/highlightPolicy";
 import { createSuggestionActions, type SuggestionActions } from "../src/thread/suggestionActions";
+import { canStartNewThread } from "../src/thread/threadStore";
 import {
   completed,
   conformer,
@@ -304,6 +305,36 @@ describe("suggestion actions", () => {
     await actions.applyAll(id);
     await Promise.all([actions.rejectRun(id), actions.rejectRun(id)]);
     expect(rejectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("marks the thread busy while an apply or a reject is in flight, so New thread waits", async () => {
+    const { actions, id, store, fake } = await setup();
+    const busy = () => store.getState().actionsBusy;
+    expect(busy()).toBe(false);
+
+    const applying = actions.apply(id, ["r-s1"]);
+    expect(busy()).toBe(true);
+    expect(canStartNewThread(store.getState())).toBe(false);
+    await applying;
+    expect(busy()).toBe(false);
+
+    // A reject has nothing `applying` to show for it: only the busy flag keeps New thread from losing its records.
+    const report = deferred<RejectReport>();
+    vi.spyOn(fake, "rejectRun").mockReturnValueOnce(report.promise);
+    const rejecting = actions.rejectRun(id);
+    expect(busy()).toBe(true);
+    store.getState().newThread();
+    expect(store.getState().runs).toHaveLength(1);
+    report.resolve({ restored: ["r-s1"], leftAlone: [], unverified: [], commentsKept: [] });
+    await rejecting;
+    expect(busy()).toBe(false);
+
+    // A reject that Word fails ends the busy spell too.
+    await actions.apply(id, ["r-s3"]);
+    vi.spyOn(fake, "rejectRun").mockRejectedValueOnce(new Error("GeneralException"));
+    await actions.rejectRun(id);
+    expect(busy()).toBe(false);
+    expect(canStartNewThread(store.getState())).toBe(true);
   });
 
   it("show selects the quote, or the inserted text of an applied edit", async () => {
