@@ -11,6 +11,7 @@
   "thread.label": "Thread",
   "tabs.threads": "Threads",
   "tabs.threadsQuestionWaiting": "Threads, question waiting",
+  "tabs.questionAnnouncement": "Counsel has a question for you in Threads.",
   "tabs.agents": "Agents",
   "tabs.library": "Library",
   "agents.title": "Agents",

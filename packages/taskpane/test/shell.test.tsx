@@ -189,6 +189,53 @@ describe("tabs", () => {
     expect(tab("Threads")).toBeTruthy();
   });
 
+  test("a question that opens while another tab shows is announced outside the tabs, once", async () => {
+    const { feed } = await renderApp();
+    const announcer = screen.getByTestId("question-announcer");
+    expect(announcer.getAttribute("aria-live")).toBe("polite");
+    // The tabs' panels are hidden from assistive technology while another tab shows; this region never is.
+    expect(announcer.closest('[role="tabpanel"]')).toBeNull();
+
+    await ask("Conform this MSA");
+    await settle(() => fireEvent.click(tab("Agents")));
+    await settle(() => feed().push([1, askingStep(2)], [2, questionEvent("q1", { total: 2 })]));
+    expect(announcer.textContent).toBe("Counsel has a question for you in Threads.");
+    // The round's next question isn't a new announcement.
+    await settle(() => feed().push([3, questionEvent("q2", { index: 2, total: 2 })]));
+    expect(announcer.textContent).toBe("Counsel has a question for you in Threads.");
+
+    // Threads shows the question card; leaving it again doesn't repeat the announcement.
+    await settle(() => fireEvent.click(tab("Threads, question waiting")));
+    expect(announcer.textContent).toBe("");
+    await settle(() => fireEvent.click(tab("Library")));
+    expect(announcer.textContent).toBe("");
+  });
+
+  test("a question that opens on Threads isn't announced by the pane: the card says it", async () => {
+    const { feed } = await renderApp();
+    await ask("Conform this MSA");
+    await settle(() => feed().push([1, askingStep(1)], [2, questionEvent("q1")]));
+    expect(screen.getByTestId("question-card")).toBeTruthy();
+    expect(screen.getByTestId("question-announcer").textContent).toBe("");
+  });
+
+  test("the announcement clears when its round ends, and the next round off Threads is announced", async () => {
+    const { feed } = await renderApp();
+    const announcer = screen.getByTestId("question-announcer");
+    await ask("Conform this MSA");
+    await settle(() => fireEvent.click(tab("Agents")));
+    await settle(() => feed().push([1, askingStep(1)], [2, questionEvent("q1")]));
+    expect(announcer.textContent).toBe("Counsel has a question for you in Threads.");
+    await settle(() => feed().push([3, completed]));
+    expect(announcer.textContent).toBe("");
+
+    await settle(() => fireEvent.click(tab("Threads")));
+    await ask("Conform it again");
+    await settle(() => fireEvent.click(tab("Library")));
+    await settle(() => feed("run-2").push([1, askingStep(1)], [2, questionEvent("q1")]));
+    expect(announcer.textContent).toBe("Counsel has a question for you in Threads.");
+  });
+
   test("with reduced motion tab content doesn't slide", async () => {
     await renderApp();
     // A tab's content waits beside the shown one, to slide in from that side.

@@ -49,6 +49,17 @@ const useStyles = makeStyles({
   },
   // The thread scrolls edge to edge, so its scrollbar sits at the pane's edge.
   thread: { display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, margin: "0 -12px" },
+  visuallyHidden: {
+    position: "absolute",
+    width: "1px",
+    height: "1px",
+    margin: "-1px",
+    padding: 0,
+    overflow: "hidden",
+    clip: "rect(0 0 0 0)",
+    whiteSpace: "nowrap",
+    border: 0,
+  },
 });
 
 export type AppProps = {
@@ -294,6 +305,22 @@ function AgentsPanel({ stores, canRun, onRun }: AgentsPanelProps) {
   );
 }
 
+/**
+ * What the pane's own live region says: that a question waits, when a run starts asking while another tab shows (the
+ * hidden Threads panel's live regions, the question card's among them, aren't announced then). Once per round of
+ * questions; it clears once Threads shows or the round ends.
+ */
+function useQuestionAnnouncement(asking: boolean, tab: PaneTab): string {
+  const [seen, setSeen] = useState({ asking, tab });
+  const [announcement, setAnnouncement] = useState("");
+  if (asking !== seen.asking || tab !== seen.tab) {
+    setSeen({ asking, tab });
+    if (asking && !seen.asking && tab !== "threads") setAnnouncement(t("tabs.questionAnnouncement"));
+    else if (!asking || tab === "threads") setAnnouncement("");
+  }
+  return announcement;
+}
+
 type PaneProps = {
   thread: Thread;
   stores: PaneStores;
@@ -317,6 +344,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
   const matterId = useStore(stores.matter, documentMatter);
   const canStartNew = useStore(thread.store, canStartNewThread);
   const hasOpenQuestion = useStore(thread.store, isAsking);
+  const questionAnnouncement = useQuestionAnnouncement(hasOpenQuestion, tab);
   const startNewThread = useCallback(() => thread.store.getState().newThread(), [thread]);
   const composer = useRef<ComposerHandle>(null);
   // Focus moves to the composer once the Threads tab shows (a hidden tab is inert), so after the switch renders.
@@ -365,6 +393,10 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
         </TabPanel>
       </div>
       <PaneTabs selected={tab} onSelect={setTab} hasOpenQuestion={hasOpenQuestion} />
+      {/* Outside the tab panels, which are hidden from assistive technology while another tab shows. */}
+      <div className={styles.visuallyHidden} aria-live="polite" data-testid="question-announcer">
+        {questionAnnouncement}
+      </div>
     </>
   );
 }
