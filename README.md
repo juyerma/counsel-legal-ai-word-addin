@@ -68,7 +68,8 @@ Upload My Add-in** and pick `packages/taskpane/manifests/word.xml`. Counsel then
 
 The pane proxies `/api` to the agent, so both share one origin. The agent writes a fresh dev token to
 `.counsel/dev-token` at every start, and the pane picks it up from `/config.json`, which serves it only while the
-agent accepts it. If the agent stops or restarts, the pane says so; select **Retry** once it's running again.
+agent accepts it. If the agent stops or restarts, the pane says so above the composer and keeps your thread; select
+**Retry** once it's running again.
 
 ## Try the Term Sheet Conformer
 
@@ -83,14 +84,14 @@ In the composer, type `@term`, press Enter to pick **Term Sheet Conformer** (its
 press Enter to send. Expect its steps, a short answer and three suggestions:
 
 - **Payment terms to Net 45**: in 5.2, "thirty (30)" becomes "forty-five (45)".
-- **Renewal isn't in the term sheet**: a flag on 4.2; applying it adds a comment.
+- **Renewal isn't in the term sheet**: a flag on 4.2; its **Add comment** button adds a comment.
 - **Cap liability at 12 months' fees**: in 9.1, "six (6)" becomes "twelve (12)".
 
 Nothing changes until you apply. In Word, the text each pending suggestion targets is highlighted. **Apply all**
-(or **Apply** on one) writes them as tracked changes, and the flag as a comment; **Discard** sets one aside and
-**Undo** brings it back. If you edit the paragraph after Counsel read it, Apply keeps your edit; if you changed the
-very words a suggestion targets, it shows a conflict and offers **Apply to current text**. **Reject this run** takes
-back Counsel's changes and comments and keeps your own edits.
+(or **Apply** on an edit, **Add comment** on the flag) writes the edits as tracked changes and the flag as a
+comment; **Discard** sets one aside and **Undo** brings it back. If you edit the paragraph after Counsel read it,
+Apply keeps your edit; if you changed the very words an edit targets, it shows a conflict and offers **Apply to
+current text**. **Reject this run** takes back Counsel's changes and comments and keeps your own edits.
 
 Fake mode has no document to look at; in the browser console, `__counselFake` shows it (for example
 `__counselFake.paragraphText("nw-payment")` or `__counselFake.trackedChanges("nw-payment")`). Its scenarios apply
