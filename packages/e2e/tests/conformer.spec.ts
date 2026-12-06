@@ -1,4 +1,5 @@
-import { expect, test, type JSHandle, type Page } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
+import { documentState, fake, openPane, row } from "./helpers";
 
 /** The Northwind MSA's payment and liability clauses (`nw-payment`, `nw-liability`) as the fixture has them. */
 const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
@@ -13,46 +14,6 @@ const TITLES = {
   renewal: "Renewal isn't in the term sheet",
   liability: "Cap liability at 12 months' fees",
 } as const;
-
-/** The e2e view of the fake document the pane exposes in fake mode. */
-type CounselFake = {
-  captureSnapshot(): Promise<{ paragraphs: { pid: string; text: string }[] }>;
-  paragraphText(pid: string): string;
-  trackedChanges(pid: string): { type: "Added" | "Deleted"; text: string }[];
-  comments(pid: string): { id: string; text: string; replies?: string[] }[];
-  replaceText(pid: string, text: string): void;
-};
-type FakeWindow = Window & { __counselFake?: CounselFake };
-
-/** Runs `fn` in the page on `window.__counselFake`; `text` carries a value from the test, as closures can't. */
-async function fake<R>(page: Page, fn: (f: CounselFake, text: string) => R, text = ""): Promise<R> {
-  const handle = (await page.waitForFunction(() => (window as FakeWindow).__counselFake)) as JSHandle<CounselFake>;
-  try {
-    return await handle.evaluate(fn, text);
-  } finally {
-    await handle.dispose();
-  }
-}
-
-/** Every paragraph's text, and how many tracked changes and comments the document holds. */
-function documentState(page: Page) {
-  return fake(page, async (f) => {
-    const { paragraphs } = await f.captureSnapshot();
-    return {
-      texts: paragraphs.map((p) => [p.pid, p.text]),
-      trackedChanges: paragraphs.reduce((n, p) => n + f.trackedChanges(p.pid).length, 0),
-      comments: paragraphs.reduce((n, p) => n + f.comments(p.pid).length, 0),
-    };
-  });
-}
-
-function row(page: Page, which: keyof typeof TITLES) {
-  return page.getByTestId("suggestion").filter({ hasText: TITLES[which] });
-}
-
-async function openPane(page: Page): Promise<void> {
-  await page.goto("/word.html?fake=1");
-}
 
 /**
  * Picks the Term Sheet Conformer from the @ menu, sends its starter prompt, answers which term sheet to use with
@@ -153,12 +114,12 @@ test("a lawyer edit elsewhere is rebased; an overlapping one is a conflict", asy
 
   await page.getByRole("button", { name: "Apply all (3)" }).click();
 
-  await expect(row(page, "payment")).toHaveAttribute("data-status", "applied");
+  await expect(row(page, TITLES.payment)).toHaveAttribute("data-status", "applied");
   expect(await fake(page, (f) => f.paragraphText("nw-payment"))).toContain(
     "forty-five (45) days of receipt of a valid invoice",
   );
-  await expect(row(page, "liability")).toHaveAttribute("data-status", "conflict");
-  await expect(row(page, "liability").getByRole("button", { name: "Apply to current text" })).toBeVisible();
+  await expect(row(page, TITLES.liability)).toHaveAttribute("data-status", "conflict");
+  await expect(row(page, TITLES.liability).getByRole("button", { name: "Apply to current text" })).toBeVisible();
   // Counsel wrote nothing on the conflicting paragraph: it is exactly as the lawyer left it.
   expect(await fake(page, (f) => f.paragraphText("nw-liability"))).toBe(lawyersLiability);
   expect(await fake(page, (f) => f.trackedChanges("nw-liability"))).toEqual(lawyersChanges);
