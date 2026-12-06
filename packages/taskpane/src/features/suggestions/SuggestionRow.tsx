@@ -365,13 +365,16 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
                 {t("suggestion.discard")}
               </Button>
               {copyButton}
-              <Button
-                className={styles.button}
-                appearance="secondary"
-                onClick={(event) => apply(event, { reanchor: true })}
-              >
-                {t("suggestion.applyToCurrent")}
-              </Button>
+              {/* A flag conflicts when its quote is gone, so it would only conflict again. */}
+              {suggestion.kind === "edit" && (
+                <Button
+                  className={styles.button}
+                  appearance="secondary"
+                  onClick={(event) => apply(event, { reanchor: true })}
+                >
+                  {t("suggestion.applyToCurrent")}
+                </Button>
+              )}
             </div>
           )}
           {(status === "failed" || status === "blocked") && <div className={styles.actions}>{copyButton}</div>}

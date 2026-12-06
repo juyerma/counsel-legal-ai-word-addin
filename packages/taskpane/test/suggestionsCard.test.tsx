@@ -225,6 +225,17 @@ describe("rows", () => {
     expect(actions.copy).toHaveBeenCalledWith(RUN, "s1");
   });
 
+  test("a flag in conflict offers Discard and Copy: its quote is gone, so applying it again can't succeed", async () => {
+    const { actions } = renderCard([item(renewalFlag, "conflict")]);
+    const r = row(renewalFlag.id);
+    expect(within(r).getByText("This text changed after Counsel read it.")).toBeTruthy();
+    expect(within(r).queryByRole("button", { name: "Apply to current text" })).toBeNull();
+    expect(within(r).getAllByRole("button").map((b) => b.textContent)).toEqual(["Discard", "Copy"]);
+
+    await settle(() => fireEvent.click(within(r).getByRole("button", { name: "Copy" })));
+    expect(actions.copy).toHaveBeenCalledWith(RUN, renewalFlag.id);
+  });
+
   test("failed and blocked show their message and Copy", () => {
     renderCard([
       item(edit("s1"), "failed", { messageKey: "suggestion.failed.not_placed" }),
