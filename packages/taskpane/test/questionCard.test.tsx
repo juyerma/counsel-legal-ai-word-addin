@@ -205,6 +205,26 @@ describe("QuestionCard", () => {
     expect(onAnswer).not.toHaveBeenCalled();
   });
 
+  test("the icon buttons show their names in a tooltip on hover and on focus", async () => {
+    renderCard([question("q1"), renewal]);
+    // Past the tooltip's show and hide delays.
+    const wait = () => act(() => new Promise<void>((resolve) => setTimeout(resolve, 300)));
+    const tooltips = () => screen.queryAllByRole("tooltip", { hidden: true }).map((tooltip) => tooltip.textContent);
+
+    for (const name of ["Previous question", "Next question", "Skip all questions"]) {
+      fireEvent.pointerEnter(button(name));
+      await wait();
+      expect(tooltips()).toEqual([name]);
+      fireEvent.pointerLeave(button(name));
+      await wait();
+      expect(tooltips()).toEqual([]);
+    }
+
+    fireEvent.focus(button("Skip all questions"));
+    await wait();
+    expect(tooltips()).toEqual(["Skip all questions"]);
+  });
+
   test("with reduced motion the card appears without rising", () => {
     renderCard([question("q1")]);
     expect(card()?.style.transform).toBe("translateY(12px)");

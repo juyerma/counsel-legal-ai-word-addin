@@ -1,4 +1,4 @@
-import { Button, makeStyles, mergeClasses, MessageBar, MessageBarBody } from "@fluentui/react-components";
+import { Button, makeStyles, mergeClasses, MessageBar, MessageBarBody, Tooltip } from "@fluentui/react-components";
 import { ChevronLeft16Regular, ChevronRight16Regular, Dismiss16Regular } from "@fluentui/react-icons";
 import type { QuestionAnswer } from "@counsel/shared";
 import { motion } from "motion/react";
@@ -216,28 +216,27 @@ export function QuestionCard({ run, onAnswer, onSkipAll }: QuestionCardProps) {
       onKeyDown={onKeyDown}
     >
       <div className={styles.header}>
-        <Button
-          appearance="subtle"
-          icon={<ChevronLeft16Regular />}
-          aria-label={t("question.previous")}
-          disabledFocusable={previous === undefined}
-          onClick={() => previous !== undefined && setShownId(previous.questionId)}
-        />
+        <Tooltip content={t("question.previous")} relationship="label">
+          <Button
+            appearance="subtle"
+            icon={<ChevronLeft16Regular />}
+            disabledFocusable={previous === undefined}
+            onClick={() => previous !== undefined && setShownId(previous.questionId)}
+          />
+        </Tooltip>
         <span className={styles.position}>{t("question.of", { index: question.index, total: question.total })}</span>
-        <Button
-          appearance="subtle"
-          icon={<ChevronRight16Regular />}
-          aria-label={t("question.next")}
-          disabledFocusable={next === undefined}
-          onClick={() => next !== undefined && setShownId(next.questionId)}
-        />
+        <Tooltip content={t("question.next")} relationship="label">
+          <Button
+            appearance="subtle"
+            icon={<ChevronRight16Regular />}
+            disabledFocusable={next === undefined}
+            onClick={() => next !== undefined && setShownId(next.questionId)}
+          />
+        </Tooltip>
         <span className={styles.spacer} />
-        <Button
-          appearance="subtle"
-          icon={<Dismiss16Regular />}
-          aria-label={t("question.skipAll")}
-          onClick={onSkipAll}
-        />
+        <Tooltip content={t("question.skipAll")} relationship="label">
+          <Button appearance="subtle" icon={<Dismiss16Regular />} onClick={onSkipAll} />
+        </Tooltip>
       </div>
       <p id={promptId} className={styles.prompt} aria-live="polite">
         {question.prompt}
