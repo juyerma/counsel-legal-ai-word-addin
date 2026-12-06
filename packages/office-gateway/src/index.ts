@@ -10,6 +10,18 @@ export { locateParagraphs, type LocatedParagraph } from "./word/locate";
 export { findMatches } from "./word/snippet";
 export { planRangeOps, type RangeOp } from "./word/editor/rangePlan";
 export { decideFlag, decideOps, type ApplyMode } from "./word/editor/decide";
+export type {
+  AppliedRecord,
+  ApplyResult,
+  ApplyTarget,
+  ChangeFingerprint,
+  WordEditorPort,
+} from "./word/editor/editorPort";
+export {
+  APPLY_GROUP_SIZE,
+  createOfficeWordEditor,
+  type OfficeWordEditorDeps,
+} from "./word/editor/officeWordEditor";
 export {
   createFakeWordDocument,
   type FakeDocument,

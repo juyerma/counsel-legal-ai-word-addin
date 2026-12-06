@@ -2,6 +2,7 @@ import { WordSnapshot } from "@counsel/shared";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFakeWordDocument } from "../src/fake/fakeWordDocument";
 import { mutualNda, northwindMsa } from "../src/fake/fixtures";
+import type { ApplyTarget } from "../src/word/editor/editorPort";
 
 const THIRTY_DAYS = "thirty (30) days";
 
@@ -130,4 +131,98 @@ test("latencyMs delays each call", async () => {
   await vi.advanceTimersByTimeAsync(1);
   await pending;
   expect(done).toBe(true);
+});
+
+const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
+const PAYMENT_45 = "Customer shall pay each invoice within forty-five (45) days of receipt.";
+const payTo45 = (over: Partial<Extract<ApplyTarget, { kind: "edit" }>> = {}): ApplyTarget => ({
+  kind: "edit",
+  suggestionId: "s1",
+  pid: "nw-payment",
+  baseText: PAYMENT,
+  ops: [
+    { start: 39, end: 45, insert: "forty-five" },
+    { start: 47, end: 49, insert: "45" },
+  ],
+  mode: "rebase",
+  ...over,
+});
+
+test("the fake applies, records fingerprints and keeps the lawyer's later edits", async () => {
+  const doc = createFakeWordDocument(northwindMsa);
+  const pid = "nw-payment";
+  const comment = "Counsel: Term Sheet v3 sets payment at Net 45.";
+
+  const [r] = await doc.apply([payTo45({ comment })]);
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { pid, preText: PAYMENT, postText: PAYMENT_45, commentIds: ["c1"] },
+  });
+  expect(doc.paragraphText(pid)).toBe(PAYMENT_45);
+  expect(doc.trackedChanges(pid)).toEqual([
+    { type: "Deleted", text: "thirty" },
+    { type: "Added", text: "forty-five" },
+    { type: "Deleted", text: "30" },
+    { type: "Added", text: "45" },
+  ]);
+  expect(doc.comments(pid)).toEqual([{ id: "c1", text: comment }]);
+  const flags = (await doc.captureSnapshot()).paragraphs.find((p) => p.pid === pid)?.flags;
+  expect(flags).toEqual({ trackedChanges: true, lockedControl: false });
+
+  // The lawyer edits the paragraph; a suggestion read before both edits is rebased onto them.
+  doc.replaceText(pid, `Promptly, ${PAYMENT_45}`);
+  const at = PAYMENT.indexOf("receipt");
+  const [second] = await doc.apply([
+    payTo45({ suggestionId: "s2", ops: [{ start: at, end: at + 7, insert: "the invoice date" }] }),
+  ]);
+  const expected = `Promptly, ${PAYMENT_45.replace("receipt", "the invoice date")}`;
+  expect(second).toMatchObject({
+    status: "applied",
+    record: { fingerprints: [{ type: "Deleted", text: "receipt" }, { type: "Added", text: "the invoice date" }] },
+  });
+  expect(doc.paragraphText(pid)).toBe(expected);
+  expect(doc.trackedChanges(pid)).toHaveLength(6);
+});
+
+test("the fake decides conflict, blocked and not_placed as Word does, and a flag only comments", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: PAYMENT },
+      { pid: "l", text: PAYMENT, lockedControl: true },
+      { pid: "t", text: "Pay\tthirty (30) days." },
+    ],
+  });
+  const flag = (quote: string): ApplyTarget => ({
+    kind: "flag",
+    suggestionId: "f1",
+    pid: "a",
+    baseText: PAYMENT,
+    quote,
+    comment: "Counsel: The term sheet sets Net 45.",
+  });
+  const results = await doc.apply([
+    payTo45({ pid: "gone" }),
+    payTo45({ pid: "l" }),
+    payTo45({ pid: "t", baseText: "Pay\tthirty (30) days.", ops: [{ start: 0, end: 10, insert: "Pay forty-five" }] }),
+    flag("sixty (60) days"),
+    flag("thirty (30) days"),
+  ]);
+  expect(results).toEqual([
+    { suggestionId: "s1", status: "conflict" },
+    { suggestionId: "s1", status: "blocked", reason: "locked" },
+    { suggestionId: "s1", status: "failed", reason: "not_placed" },
+    { suggestionId: "f1", status: "conflict" },
+    {
+      suggestionId: "f1",
+      status: "applied",
+      verified: true,
+      appliedOps: [],
+      record: { suggestionId: "f1", pid: "a", fingerprints: [], commentIds: ["c1"], preText: PAYMENT, postText: PAYMENT },
+    },
+  ]);
+  expect(doc.paragraphText("a")).toBe(PAYMENT);
+  expect(doc.trackedChanges("a")).toEqual([]);
+  expect(doc.comments("a")).toEqual([{ id: "c1", text: "Counsel: The term sheet sets Net 45." }]);
+  expect(doc.paragraphText("l")).toBe(PAYMENT);
 });

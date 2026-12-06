@@ -1,9 +1,11 @@
 /**
- * A hand-rolled fake of exactly the Word proxy surface `createOfficeWordDocument` uses. It keeps Office.js's
- * batching rules: loads, `getText` and `select`/`highlight` are queued and only take effect on `sync()`,
- * reading a property that wasn't loaded and synced throws `PropertyNotLoaded`, and a `ClientResult` has no
- * value until the next sync. `office-addin-mock` can't model collection paging (`load({ select, top, skip })`),
- * collection items, `ClientResult`s or search results, so it isn't used here.
+ * A hand-rolled fake of exactly the Word proxy surface `createOfficeWordDocument` and `createOfficeWordEditor` use.
+ * It keeps Office.js's batching rules: loads, `getText`, `select`/`highlight` and writes are queued and only take
+ * effect on `sync()`, in order; reading a property that wasn't loaded and synced throws `PropertyNotLoaded`, and a
+ * `ClientResult` has no value until the next sync. Ranges are live: a write moves the ranges after it. Under a
+ * tracking mode other than `Off` a write records `Deleted` and `Added` tracked changes and `Paragraph.text` keeps
+ * the deleted text. `office-addin-mock` can't model collection paging (`load({ select, top, skip })`), collection
+ * items, `ClientResult`s or search results, so it isn't used here.
  */
 
 export type FakeParagraph = {
@@ -40,12 +42,31 @@ export type FakeWordInit = {
    * with the page, but later loads and methods on them reach the paragraph at their index within the page.
    */
   relativeSkipIndexes?: boolean;
+  /** The document's `changeTrackingMode` (default `Off`). */
+  trackingMode?: TrackingMode;
+  /**
+   * Makes this sync (counted from 1 over the fake's life, like `log.syncs`) throw a `GeneralException`. As in Word,
+   * the commands queued before the failure are kept: the sync runs its commands up to its first `keepWrites` writes
+   * (default: all of them), drops the rest, then throws.
+   */
+  failOnSync?: number;
+  keepWrites?: number;
+  /**
+   * Every write (`insertText`, `delete`, `insertComment`) fails at sync with this Office error code, as in a
+   * read-only document. The commands queued before it are kept; the rest of the batch is dropped.
+   */
+  writeError?: string;
 };
+
+export type TrackingMode = "Off" | "TrackAll" | "TrackMineOnly";
 
 export type FakeLoad = { select: string[]; top?: number; skip?: number };
 
 export type FakeWordLog = {
+  /** `Word.run` batches. */
   runs: number;
+  /** The same count as `runs`. */
+  readonly wordRuns: number;
   syncs: number;
   /** Every `body.paragraphs.load(…)`, in order. */
   bodyPageLoads: FakeLoad[];
@@ -57,9 +78,22 @@ export type FakeWordLog = {
   searches: { scope: string; text: string; options: unknown }[];
   selected: { pid: string; text: string } | null;
   highlighted: { pid: string; text: string } | null;
+  /** Every `document.changeTrackingMode` set, in order. */
+  trackingModes: string[];
+  /** Writes that reached the document: `insertText`, `delete` and `insertComment`. */
+  writes: number;
 };
 
-export type FakeWord = { run: typeof Word.run; log: FakeWordLog };
+/** A comment in the document; `anchor` is the text of the range it was inserted on (as that range is now). */
+export type FakeComment = { id: string; pid: string; text: string; anchor: string };
+
+export type FakeWord = {
+  run: typeof Word.run;
+  log: FakeWordLog;
+  /** The fake's own copy of a paragraph, with every write applied. Throws on an unknown pid. */
+  paragraph(pid: string): FakeParagraph;
+  comments(): FakeComment[];
+};
 
 type LoadArg = string | string[] | { select?: string | string[]; top?: number; skip?: number } | undefined;
 
@@ -68,7 +102,11 @@ const LIST_ITEM_FIELDS = new Set(["level", "listString"]);
 const RANGE_FIELDS = new Set(["text"]);
 const TRACKED_CHANGE_FIELDS = new Set(["type", "text"]);
 const CONTENT_CONTROL_FIELDS = new Set(["cannotEdit"]);
+const DOCUMENT_FIELDS = new Set(["changeTrackingMode"]);
+const COMMENT_FIELDS = new Set(["id"]);
+const TRACKING_MODES = new Set<string>(["Off", "TrackAll", "TrackMineOnly"]);
 const WORD_SEARCH_MAX = 255;
+const NBSP = "\u00a0";
 
 function officeError(code: string, message: string): Error {
   return Object.assign(new Error(message), { name: "RichApi.Error", code });
@@ -82,9 +120,34 @@ function splitFields(fields: string | string[]): string[] {
   return (Array.isArray(fields) ? fields : fields.split(",")).map((f) => f.trim()).filter((f) => f.length > 0);
 }
 
+/** A live range inside one paragraph, as offsets into its canonical text. */
+type Anchor = { paragraph: FakeParagraph; start: number; end: number };
+
+/** Deleted text a tracked write left in `Paragraph.text`, before canonical offset `at`. */
+type Deletion = { at: number; text: string };
+
+type CommentModel = { id: string; text: string; anchor: Anchor };
+
+function anchorText({ paragraph, start, end }: Anchor): string {
+  return canonicalOf(paragraph).slice(start, end);
+}
+
+function withDeletions(canonical: string, deletions: Deletion[]): string {
+  let out = "";
+  let cursor = 0;
+  for (const { at, text } of [...deletions].sort((x, y) => x.at - y.at)) {
+    out += canonical.slice(cursor, at) + text;
+    cursor = at;
+  }
+  return out + canonical.slice(cursor);
+}
+
 class World {
   readonly log: FakeWordLog = {
     runs: 0,
+    get wordRuns() {
+      return this.runs;
+    },
     syncs: 0,
     bodyPageLoads: [],
     fieldLoads: {},
@@ -93,33 +156,121 @@ class World {
     searches: [],
     selected: null,
     highlighted: null,
+    trackingModes: [],
+    writes: 0,
   };
+  /** A copy of `init.paragraphs`, so writes never reach the caller's fixtures. */
+  readonly paragraphs: FakeParagraph[];
+  readonly comments: CommentModel[] = [];
+  readonly #anchors = new Set<Anchor>();
+  readonly #deletions = new Map<FakeParagraph, Deletion[]>();
+  trackingMode: TrackingMode;
 
-  constructor(readonly init: FakeWordInit) {}
+  constructor(readonly init: FakeWordInit) {
+    this.paragraphs = init.paragraphs.map((p) => ({
+      ...p,
+      ...(p.trackedChanges ? { trackedChanges: p.trackedChanges.map((c) => ({ ...c })) } : {}),
+    }));
+    this.trackingMode = init.trackingMode ?? "Off";
+  }
 
   paragraph(pid: string): FakeParagraph {
-    const p = this.init.paragraphs.find((x) => x.pid === pid);
+    const p = this.paragraphs.find((x) => x.pid === pid);
     if (!p) throw new Error(`fake Word: no paragraph ${pid}`);
     return p;
   }
+
+  anchor(paragraph: FakeParagraph, start: number, end: number): Anchor {
+    const anchor = { paragraph, start, end };
+    this.#anchors.add(anchor);
+    return anchor;
+  }
+
+  /** Replaces canonical `[start, end)` of `p` with `insert` and returns the inserted range. */
+  write(p: FakeParagraph, start: number, end: number, insert: string): Anchor {
+    let deletions = this.#deletions.get(p);
+    if (deletions === undefined) {
+      if (canonicalOf(p) !== p.text) {
+        throw new Error("fake Word: writing to a paragraph whose Paragraph.text holds deleted text is not modelled");
+      }
+      deletions = [];
+      this.#deletions.set(p, deletions);
+    }
+    const canonical = canonicalOf(p);
+    const removed = canonical.slice(start, end);
+    const delta = insert.length - removed.length;
+    const tracked = this.trackingMode !== "Off";
+
+    for (const d of deletions) {
+      if (d.at >= end) d.at += delta;
+      else if (d.at > start) d.at = start;
+    }
+    if (tracked && removed !== "") deletions.push({ at: start, text: removed });
+    p.canonical = canonical.slice(0, start) + insert + canonical.slice(end);
+    p.text = withDeletions(p.canonical, deletions);
+    if (tracked) {
+      p.trackedChanges = [
+        ...(p.trackedChanges ?? []),
+        ...(removed === "" ? [] : [{ type: "Deleted" as const, text: removed }]),
+        ...(insert === "" ? [] : [{ type: "Added" as const, text: insert }]),
+      ];
+    }
+
+    for (const a of this.#anchors) {
+      if (a.paragraph !== p || a.end <= start) continue;
+      if (a.start >= end) {
+        a.start += delta;
+        a.end += delta;
+      } else {
+        a.start = Math.min(a.start, start);
+        a.end = Math.max(a.end, end) + delta;
+      }
+    }
+    this.log.writes++;
+    return this.anchor(p, start, start + insert.length);
+  }
+
+  addComment(anchor: Anchor, text: string): CommentModel {
+    const comment = { id: `c${this.comments.length + 1}`, text, anchor };
+    this.comments.push(comment);
+    this.log.writes++;
+    return comment;
+  }
 }
 
+type Command = { run: () => void; write: boolean };
+
 class Ctx {
-  readonly pending: (() => void)[] = [];
+  readonly pending: Command[] = [];
   readonly document: FakeDocument;
 
   constructor(readonly world: World) {
     this.document = new FakeDocument(this);
   }
 
-  queue(f: () => void): void {
-    this.pending.push(f);
+  queue(f: () => void, write = false): void {
+    this.pending.push({ run: f, write });
   }
 
   sync(): Promise<void> {
-    this.world.log.syncs++;
-    for (const f of this.pending.splice(0)) f();
-    return Promise.resolve();
+    const { log, init } = this.world;
+    log.syncs++;
+    const failing = log.syncs === init.failOnSync;
+    const injected = () => officeError("GeneralException", "fake Word: injected failure");
+    // The executor turns a throw into a rejected sync; the commands that ran before it are kept.
+    return new Promise<void>((resolve) => {
+      let writes = 0;
+      for (const command of this.pending.splice(0)) {
+        if (command.write) {
+          if (init.writeError !== undefined) throw officeError(init.writeError, "fake Word: the write was refused");
+          if (failing && writes === init.keepWrites) throw injected();
+          writes++;
+        }
+        command.run();
+      }
+      if (failing) throw injected();
+      resolve();
+    });
   }
 
   parseLoad(type: string, arg: LoadArg, allowed: Set<string>, collection: boolean): FakeLoad {
@@ -230,6 +381,7 @@ class FakeListItem {
 class FakeParagraphProxy {
   readonly #loaded = new Loaded("Paragraph");
   #listItem: FakeListItem | undefined;
+  #parentControl: FakeContentControl | undefined;
 
   constructor(
     private readonly ctx: Ctx,
@@ -286,13 +438,30 @@ class FakeParagraphProxy {
 
   search(text: string, options?: { matchCase?: boolean }): FakeRangeCollection {
     this.ctx.world.log.searches.push({ scope: this.model.pid, text, options });
-    return new FakeRangeCollection(this.ctx, () => findHits([this.model], text, options));
+    return new FakeRangeCollection(this.ctx, () => findHits(this.ctx.world, [this.model], text, options));
   }
 
   select(): void {
     this.ctx.queue(() => {
       this.ctx.world.log.selected = { pid: this.model.pid, text: canonicalOf(this.model) };
     });
+  }
+
+  get parentContentControlOrNullObject(): FakeContentControl {
+    return (this.#parentControl ??= new FakeContentControl(this.ctx, this.model));
+  }
+
+  getTrackedChanges(): FakeTrackedChangeCollection {
+    return new FakeTrackedChangeCollection(this.ctx, this.model);
+  }
+
+  getRange(location: "Start" | "Whole"): FakeRange {
+    const range = new FakeRange(this.ctx);
+    this.ctx.queue(() => {
+      const end = location === "Start" ? 0 : canonicalOf(this.model).length;
+      range.resolve({ paragraphs: [this.model], text: "", anchor: this.ctx.world.anchor(this.model, 0, end) });
+    });
+    return range;
   }
 }
 
@@ -334,19 +503,45 @@ class FakeParagraphCollection {
   }
 }
 
-type RangeSpec = { paragraphs: FakeParagraph[]; text: string };
+/** A range's paragraphs and text; a range inside one paragraph also has a live `anchor`, which is its text. */
+type RangeSpec = { paragraphs: FakeParagraph[]; text: string; anchor?: Anchor };
+
+function rangeText(spec: RangeSpec): string {
+  return spec.anchor ? anchorText(spec.anchor) : spec.text;
+}
+
+type InsertLocation = "Replace" | "After" | "Before";
 
 class FakeRange {
   readonly #loaded = new Loaded("Range");
   #paragraphs: FakeParagraphCollection | undefined;
+  #spec: RangeSpec | undefined;
 
+  /** Without `spec`, the range is resolved by the queued command that creates it. */
   constructor(
     private readonly ctx: Ctx,
-    private readonly spec: RangeSpec,
-  ) {}
+    spec?: RangeSpec,
+  ) {
+    this.#spec = spec;
+  }
+
+  resolve(spec: RangeSpec): void {
+    this.#spec = spec;
+  }
+
+  get #resolved(): RangeSpec {
+    if (!this.#spec) throw new Error("fake Word: range used before the command that creates it ran");
+    return this.#spec;
+  }
+
+  get #anchor(): Anchor {
+    const { anchor } = this.#resolved;
+    if (!anchor) throw new Error("fake Word: writing to a range that isn't inside one paragraph is not modelled");
+    return anchor;
+  }
 
   setLoaded(fields: string[]): void {
-    for (const field of fields) this.#loaded.set(field, this.spec.text);
+    for (const field of fields) this.#loaded.set(field, rangeText(this.#resolved));
   }
 
   load(arg: LoadArg): this {
@@ -360,13 +555,13 @@ class FakeRange {
   }
 
   get paragraphs(): FakeParagraphCollection {
-    return (this.#paragraphs ??= new FakeParagraphCollection(this.ctx, () => this.spec.paragraphs, false));
+    return (this.#paragraphs ??= new FakeParagraphCollection(this.ctx, () => this.#resolved.paragraphs, false));
   }
 
   #mark(): { pid: string; text: string } {
-    const first = this.spec.paragraphs[0];
+    const first = this.#resolved.paragraphs[0];
     if (!first) throw new Error("fake Word: range without paragraphs");
-    return { pid: first.pid, text: this.spec.text };
+    return { pid: first.pid, text: rangeText(this.#resolved) };
   }
 
   select(): void {
@@ -379,6 +574,58 @@ class FakeRange {
     this.ctx.queue(() => {
       this.ctx.world.log.highlighted = this.#mark();
     });
+  }
+
+  insertText(text: string, location: InsertLocation): FakeRange {
+    if (location !== "Replace" && location !== "After" && location !== "Before") {
+      throw new Error(`fake Word: insertText "${String(location)}" is not modelled`);
+    }
+    const inserted = new FakeRange(this.ctx);
+    this.ctx.queue(() => {
+      const { paragraph, start, end } = this.#anchor;
+      const [from, to]: [number, number] =
+        location === "Replace" ? [start, end] : location === "After" ? [end, end] : [start, start];
+      const anchor = this.ctx.world.write(paragraph, from, to, text);
+      inserted.resolve({ paragraphs: [paragraph], text: "", anchor });
+    }, true);
+    return inserted;
+  }
+
+  delete(): void {
+    this.ctx.queue(() => {
+      const { paragraph, start, end } = this.#anchor;
+      this.ctx.world.write(paragraph, start, end, "");
+    }, true);
+  }
+
+  insertComment(text: string): FakeCommentProxy {
+    const comment = new FakeCommentProxy(this.ctx);
+    this.ctx.queue(() => comment.resolve(this.ctx.world.addComment(this.#anchor, text)), true);
+    return comment;
+  }
+}
+
+class FakeCommentProxy {
+  readonly #loaded = new Loaded("Comment");
+  #model: CommentModel | undefined;
+
+  constructor(private readonly ctx: Ctx) {}
+
+  resolve(model: CommentModel): void {
+    this.#model = model;
+  }
+
+  load(arg: LoadArg): this {
+    const { select } = this.ctx.parseLoad("Comment", arg, COMMENT_FIELDS, false);
+    this.ctx.queue(() => {
+      if (!this.#model) throw new Error("fake Word: comment loaded before it was inserted");
+      for (const field of select) this.#loaded.set(field, this.#model.id);
+    });
+    return this;
+  }
+
+  get id(): string {
+    return this.#loaded.get("id");
   }
 }
 
@@ -428,16 +675,24 @@ function unescapeWordSearch(text: string): string {
   return out;
 }
 
-function findHits(paragraphs: FakeParagraph[], searchText: string, options?: { matchCase?: boolean }): RangeSpec[] {
-  const needle = unescapeWordSearch(searchText);
-  if (needle.length === 0) throw officeError("InvalidArgument", "empty search text");
-  const fold = (s: string) => (options?.matchCase ? s : s.toLowerCase());
+/** Like Word: left-to-right, non-overlapping matches, where NBSP and a space match each other. */
+function findHits(
+  world: World,
+  paragraphs: FakeParagraph[],
+  searchText: string,
+  options?: { matchCase?: boolean },
+): RangeSpec[] {
+  const unescaped = unescapeWordSearch(searchText);
+  if (unescaped.length === 0) throw officeError("InvalidArgument", "empty search text");
+  const fold = (s: string) => (options?.matchCase ? s : s.toLowerCase()).replaceAll(NBSP, " ");
+  const needle = fold(unescaped);
   const hits: RangeSpec[] = [];
   for (const p of paragraphs) {
     const text = canonicalOf(p);
     const haystack = fold(text);
-    for (let at = haystack.indexOf(fold(needle)); at >= 0; at = haystack.indexOf(fold(needle), at + needle.length)) {
-      hits.push({ paragraphs: [p], text: text.slice(at, at + needle.length) });
+    for (let at = haystack.indexOf(needle); at >= 0; at = haystack.indexOf(needle, at + needle.length)) {
+      const anchor = world.anchor(p, at, at + needle.length);
+      hits.push({ paragraphs: [p], text: anchorText(anchor), anchor });
     }
   }
   return hits;
@@ -478,16 +733,26 @@ class FakeTrackedChange {
 class FakeTrackedChangeCollection {
   #items: FakeTrackedChange[] | undefined;
 
-  constructor(private readonly ctx: Ctx) {}
+  /** The body's tracked changes, or only those spanning `scope`. */
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly scope?: FakeParagraph,
+  ) {}
 
   load(arg: LoadArg): this {
     const load = this.ctx.parseLoad("TrackedChange", arg, TRACKED_CHANGE_FIELDS, true);
     this.ctx.queue(() => {
-      const all = this.ctx.world.init.paragraphs.flatMap((paragraph, i, paragraphs) =>
-        (paragraph.trackedChanges ?? []).map(
-          ({ type, text, spans }): TrackedChangeSpec => ({ paragraphs: paragraphs.slice(i, i + (spans ?? 1)), type, text }),
-        ),
-      );
+      const all = this.ctx.world.paragraphs
+        .flatMap((paragraph, i, paragraphs) =>
+          (paragraph.trackedChanges ?? []).map(
+            ({ type, text, spans }): TrackedChangeSpec => ({
+              paragraphs: paragraphs.slice(i, i + (spans ?? 1)),
+              type,
+              text,
+            }),
+          ),
+        )
+        .filter((spec) => this.scope === undefined || spec.paragraphs.includes(this.scope));
       this.#items = pageOf(all, load).map((spec) => {
         const change = new FakeTrackedChange(this.ctx, spec);
         change.setLoaded(load.select);
@@ -503,20 +768,37 @@ class FakeTrackedChangeCollection {
   }
 }
 
-/** A content control wrapping exactly one paragraph (one per paragraph with `lockedControl` set). */
+/**
+ * A content control wrapping exactly one paragraph (one per paragraph with `lockedControl` set). As a paragraph's
+ * `parentContentControlOrNullObject`, it is a null object when the paragraph has no `lockedControl`.
+ */
 class FakeContentControl {
   readonly #loaded = new Loaded("ContentControl");
   readonly paragraphs: FakeParagraphCollection;
+  #isNull: boolean | undefined;
 
   constructor(
-    ctx: Ctx,
+    private readonly ctx: Ctx,
     private readonly model: FakeParagraph,
   ) {
     this.paragraphs = new FakeParagraphCollection(ctx, () => [model], false);
   }
 
   setLoaded(fields: string[]): void {
+    this.#isNull = this.model.lockedControl === undefined;
+    if (this.#isNull) return;
     for (const field of fields) this.#loaded.set(field, this.model.lockedControl === true);
+  }
+
+  load(arg: LoadArg): this {
+    const { select } = this.ctx.parseLoad("ContentControl", arg, CONTENT_CONTROL_FIELDS, false);
+    this.ctx.queue(() => this.setLoaded(select));
+    return this;
+  }
+
+  get isNullObject(): boolean {
+    if (this.#isNull === undefined) throw officeError("PropertyNotLoaded", "ContentControl.isNullObject is not loaded");
+    return this.#isNull;
   }
 
   get cannotEdit(): boolean {
@@ -535,7 +817,7 @@ class FakeContentControlCollection {
   load(arg: LoadArg): this {
     const load = this.ctx.parseLoad("ContentControl", arg, CONTENT_CONTROL_FIELDS, true);
     this.ctx.queue(() => {
-      const all = this.ctx.world.init.paragraphs.filter(
+      const all = this.ctx.world.paragraphs.filter(
         (p) => p.lockedControl !== undefined && (!this.richTextOnly || (p.controlType ?? "RichText") === "RichText"),
       );
       this.#items = pageOf(all, load).map((model) => {
@@ -558,7 +840,7 @@ class FakeBody {
   #contentControls: FakeContentControlCollection | undefined;
 
   constructor(private readonly ctx: Ctx) {
-    this.paragraphs = new FakeParagraphCollection(ctx, () => ctx.world.init.paragraphs, true);
+    this.paragraphs = new FakeParagraphCollection(ctx, () => ctx.world.paragraphs, true);
   }
 
   /** Rich text content controls only, as in Word. */
@@ -578,15 +860,36 @@ class FakeBody {
 
   search(text: string, options?: { matchCase?: boolean }): FakeRangeCollection {
     this.ctx.world.log.searches.push({ scope: "body", text, options });
-    return new FakeRangeCollection(this.ctx, () => findHits(this.ctx.world.init.paragraphs, text, options));
+    return new FakeRangeCollection(this.ctx, () => findHits(this.ctx.world, this.ctx.world.paragraphs, text, options));
   }
 }
 
 class FakeDocument {
   readonly body: FakeBody;
+  readonly #loaded = new Loaded("Document");
 
   constructor(private readonly ctx: Ctx) {
     this.body = new FakeBody(ctx);
+  }
+
+  load(arg: LoadArg): this {
+    const { select } = this.ctx.parseLoad("Document", arg, DOCUMENT_FIELDS, false);
+    this.ctx.queue(() => {
+      for (const field of select) this.#loaded.set(field, this.ctx.world.trackingMode);
+    });
+    return this;
+  }
+
+  get changeTrackingMode(): string {
+    return this.#loaded.get("changeTrackingMode");
+  }
+
+  set changeTrackingMode(mode: string) {
+    if (!TRACKING_MODES.has(mode)) throw new Error(`fake Word: change tracking mode ${mode} is not modelled`);
+    this.ctx.queue(() => {
+      this.ctx.world.trackingMode = mode as TrackingMode;
+      this.ctx.world.log.trackingModes.push(mode);
+    });
   }
 
   getSelection(): FakeRange {
@@ -605,5 +908,7 @@ export function createFakeWord(init: FakeWordInit): FakeWord {
     if (ctx.pending.length > 0) throw new Error("fake Word: the batch ended with unsynced commands");
     return result;
   };
-  return { run: run as unknown as typeof Word.run, log: world.log };
+  const comments = (): FakeComment[] =>
+    world.comments.map(({ id, text, anchor }) => ({ id, pid: anchor.paragraph.pid, text, anchor: anchorText(anchor) }));
+  return { run: run as unknown as typeof Word.run, log: world.log, paragraph: (pid) => world.paragraph(pid), comments };
 }
