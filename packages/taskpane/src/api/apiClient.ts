@@ -137,6 +137,23 @@ function parseEvent(raw: { id: number | null; data: string }): StreamedEvent {
   return { id: raw.id, event: parsed.data };
 }
 
+/** An `ApiClient` that forwards every call to the client `use` last gave it, so its holders keep it across a reconnect. */
+export type SwitchableApiClient = ApiClient & { use(next: ApiClient): void };
+
+export function createSwitchableApiClient(initial: ApiClient): SwitchableApiClient {
+  let current = initial;
+  return {
+    use(next) {
+      current = next;
+    },
+    createRun: (req, runOpts) => current.createRun(req, runOpts),
+    streamEvents: (runId, streamOpts) => current.streamEvents(runId, streamOpts),
+    cancelRun: (runId) => current.cancelRun(runId),
+    getProviders: () => current.getProviders(),
+    getAgents: () => current.getAgents(),
+  };
+}
+
 export function createApiClient(opts: ApiClientOptions): ApiClient {
   const baseUrl = opts.baseUrl.replace(/\/+$/, "");
   // Called as a plain function: browsers throw "Illegal invocation" when fetch is called on another object.

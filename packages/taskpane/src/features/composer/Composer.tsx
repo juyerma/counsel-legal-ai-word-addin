@@ -91,6 +91,8 @@ export type ComposerProps = {
   agents: readonly AgentInfo[] | undefined;
   /** A run is starting or streaming: Send becomes Stop, and Esc anywhere stops. */
   active: boolean;
+  /** False while nothing can be sent (the service is lost): Send is disabled, and the prompt and agent stay. */
+  canSend?: boolean;
   onSend: (input: ComposerInput) => void;
   onStop: () => void;
 };
@@ -98,6 +100,8 @@ export type ComposerProps = {
 export type ComposerHandle = {
   /** Replaces the prompt with `text` and focuses it, with the caret at the end; the agent chip stays. */
   fill(text: string): void;
+  /** Focuses the prompt. */
+  focus(): void;
 };
 
 /**
@@ -105,7 +109,7 @@ export type ComposerHandle = {
  * prompt gets its starter prompt. Enter sends (IME-safe) and Shift+Enter adds a newline.
  */
 export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Composer(
-  { agents, active, onSend, onStop },
+  { agents, active, canSend = true, onSend, onStop },
   ref,
 ) {
   const styles = useStyles();
@@ -170,6 +174,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
         setDismissedAt(undefined);
         textarea.current?.focus();
       },
+      focus() {
+        textarea.current?.focus();
+      },
     }),
     [],
   );
@@ -186,7 +193,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
 
   const send = () => {
     const prompt = text.trim();
-    if (prompt === "" || active) return;
+    if (prompt === "" || active || !canSend) return;
     onSend(agent === undefined ? { prompt } : { prompt, agent });
     replaceText("", 0);
     setAgent(undefined);
@@ -285,7 +292,7 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
               shape="circular"
               icon={<ArrowUp16Filled />}
               aria-label={t("composer.send")}
-              disabled={text.trim() === ""}
+              disabled={text.trim() === "" || !canSend}
               onClick={send}
             />
           )}

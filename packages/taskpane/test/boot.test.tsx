@@ -1,5 +1,5 @@
 import { encodeSseEvent, type RunEvent } from "@counsel/shared";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { BootGate } from "../src/app/BootGate";
 import { bootHost, loadServiceConfig, type HostContext } from "../src/boot/boot";
@@ -190,14 +190,15 @@ describe("BootGate service lost", () => {
   const apiError = (status: number, code: string) =>
     Response.json({ code, message: "Server-side detail", correlationId: "corr-1" }, { status });
 
-  /** The agent after a restart: it only accepts `fresh-token`, and its runs complete at once. */
-  function restartedAgent() {
+  /** The agent: it accepts only `accepted.token` (a restart changes it), and its runs complete at once. */
+  function agent(accepted: { token: string }) {
+    let runs = 0;
     return vi.fn<typeof fetch>((input, init) => {
-      if (new Headers(init?.headers).get("authorization") !== "Bearer fresh-token") {
+      if (new Headers(init?.headers).get("authorization") !== `Bearer ${accepted.token}`) {
         return Promise.resolve(apiError(401, "unauthenticated"));
       }
-      if (input === "/api/v1/runs") return Promise.resolve(Response.json({ runId: "run-1" }));
-      if (input === "/api/v1/runs/run-1/events") {
+      if (input === "/api/v1/runs") return Promise.resolve(Response.json({ runId: `run-${++runs}` }));
+      if (typeof input === "string" && /^\/api\/v1\/runs\/run-\d+\/events$/.test(input)) {
         return Promise.resolve(
           new Response(encodeSseEvent(1, completed), { headers: { "content-type": "text/event-stream" } }),
         );
@@ -206,31 +207,43 @@ describe("BootGate service lost", () => {
     });
   }
 
-  async function askQuestion(): Promise<void> {
+  async function askQuestion(question: string): Promise<void> {
     fireEvent.change(await screen.findByRole("textbox", { name: t("composer.label") }), {
-      target: { value: "What is the term?" },
+      target: { value: question },
     });
     fireEvent.click(screen.getByRole("button", { name: t("composer.send") }));
   }
 
-  it("a run the agent rejects (401, stale token) shows serviceUnavailable; Retry loads a fresh token", async () => {
+  const sendButton = () => screen.getByRole<HTMLButtonElement>("button", { name: t("composer.send") });
+
+  it("a run the restarted agent rejects keeps the thread; Retry loads a fresh token and Send works again", async () => {
     setSearch("?fake=1");
-    vi.stubGlobal("fetch", restartedAgent());
-    const tokens = ["stale-token", "fresh-token"];
+    const accepted = { token: "tok-1" };
+    vi.stubGlobal("fetch", agent(accepted));
+    const tokens = ["tok-1", "tok-2"];
     const loadConfig = vi.fn(() => Promise.resolve({ apiBase: "/api/v1", devToken: tokens.shift() ?? "" }));
     render(<BootGate boot={() => bootHost(window)} loadConfig={loadConfig} />);
 
-    await askQuestion();
+    await askQuestion("What is the term?");
+    expect(await screen.findByText(t("ask.ready"))).toBeTruthy();
+
+    accepted.token = "tok-2";
+    await askQuestion("And the renewal?");
 
     expect(await screen.findByText(t("boot.serviceUnavailable"))).toBeTruthy();
-    expect(screen.queryByRole("textbox", { name: t("composer.label") })).toBeNull();
+    expect(screen.getAllByTestId("run")).toHaveLength(2);
+    expect(within(screen.getAllByTestId("run")[0]!).getByText("What is the term?")).toBeTruthy();
+    fireEvent.change(screen.getByRole("textbox", { name: t("composer.label") }), { target: { value: "Again?" } });
+    expect(sendButton().disabled).toBe(true);
 
     fireEvent.click(screen.getByRole("button", { name: t("boot.retry") }));
-    await askQuestion();
 
-    expect(await screen.findByText(t("ask.ready"))).toBeTruthy();
-    expect(screen.queryByText(t("boot.serviceUnavailable"))).toBeNull();
+    await waitFor(() => expect(screen.queryByText(t("boot.serviceUnavailable"))).toBeNull());
     expect(loadConfig).toHaveBeenCalledTimes(2);
+    expect(screen.getAllByTestId("run")).toHaveLength(2);
+    fireEvent.click(sendButton());
+    await waitFor(() => expect(screen.getAllByTestId("run")).toHaveLength(3));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(t("ask.ready")));
   });
 });
 

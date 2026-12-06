@@ -1,4 +1,4 @@
-import { makeStyles } from "@fluentui/react-components";
+import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody } from "@fluentui/react-components";
 import type { AgentInfo } from "@counsel/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStore, type StoreApi } from "zustand";
@@ -6,6 +6,7 @@ import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { Composer, type ComposerHandle, type ComposerInput } from "../features/composer/Composer";
 import { ThreadView } from "../features/thread/ThreadView";
+import { t } from "../strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../thread/suggestionActions";
 import { canStartNewThread, createThreadStore, type ThreadState } from "../thread/threadStore";
 import { PaneHeader } from "./PaneHeader";
@@ -25,11 +26,15 @@ const useStyles = makeStyles({
 
 export type AppProps = {
   host: HostContext;
+  /** Kept for the pane's life: a reconnect points it at the new service config, so the thread keeps its runs. */
   api: ApiClient;
   /** Mock runner scenario for every run (dev and e2e only). */
   scenario?: string;
-  /** A run found the Counsel service gone (unreachable, or it rejects the token): the pane needs a new config. */
-  onServiceLost?: () => void;
+  /**
+   * After a run found the Counsel service gone (unreachable, or it rejects the token): loads a fresh service config
+   * into `api`, and rejects while the service is still unavailable. Without it, Retry just lets the lawyer ask again.
+   */
+  onReconnect?: () => Promise<void>;
 };
 
 type Thread = { store: StoreApi<ThreadState>; actions: SuggestionActions };
@@ -55,17 +60,6 @@ function useThread(host: HostContext, api: ApiClient, scenario: string | undefin
   return thread;
 }
 
-function useServiceLost(store: StoreApi<ThreadState> | undefined, onServiceLost: (() => void) | undefined) {
-  useEffect(() => {
-    if (store === undefined || onServiceLost === undefined) return;
-    const check = (state: ThreadState) => {
-      if (state.serviceLost) onServiceLost();
-    };
-    check(store.getState());
-    return store.subscribe(check);
-  }, [store, onServiceLost]);
-}
-
 const NO_AGENTS: readonly AgentInfo[] = [];
 
 /** How long the composer waits for the agent catalog before it lets the lawyer type without it. */
@@ -73,9 +67,10 @@ export const AGENTS_WAIT_MS = 2000;
 
 /**
  * The service's agent catalog: undefined while it loads, for at most `AGENTS_WAIT_MS`; empty if it can't load
- * (asking without an agent still works). A catalog that arrives late still replaces the empty one.
+ * (asking without an agent still works). A catalog that arrives late still replaces the empty one. A new
+ * `connection` (after a reconnect) loads it again, keeping the current one meanwhile.
  */
-function useAgents(api: ApiClient): readonly AgentInfo[] | undefined {
+function useAgents(api: ApiClient, connection: number): readonly AgentInfo[] | undefined {
   const [agents, setAgents] = useState<readonly AgentInfo[]>();
   useEffect(() => {
     let live = true;
@@ -93,33 +88,65 @@ function useAgents(api: ApiClient): readonly AgentInfo[] | undefined {
       live = false;
       clearTimeout(timer);
     };
-  }, [api]);
+  }, [api, connection]);
   return agents;
 }
 
 const firstPrompt = (state: ThreadState) => state.runs[0]?.prompt;
 const isActive = (state: ThreadState) => state.active;
+const isServiceLost = (state: ThreadState) => state.serviceLost;
 
-/** The header titled after the thread, the thread, and the composer docked under it. */
-function ThreadPane({ thread, host, api }: { thread: Thread; host: HostContext; api: ApiClient }) {
+type ThreadPaneProps = {
+  thread: Thread;
+  host: HostContext;
+  api: ApiClient;
+  onReconnect: (() => Promise<void>) | undefined;
+};
+
+/**
+ * The header titled after the thread, the thread, and the composer docked under it. While the service is lost, a
+ * banner with Retry sits above the composer and nothing can be sent; everything that only touches the document
+ * (apply, discard, show, copy, Reject this run) keeps working.
+ */
+function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
   const styles = useStyles();
   const { store, actions } = thread;
   const title = useStore(store, firstPrompt);
   const canStartNew = useStore(store, canStartNewThread);
   const active = useStore(store, isActive);
-  const agents = useAgents(api);
+  const serviceLost = useStore(store, isServiceLost);
+  const [connection, setConnection] = useState(0);
+  const agents = useAgents(api, connection);
+  const [reconnecting, setReconnecting] = useState(false);
   const composer = useRef<ComposerHandle>(null);
+  const retryButton = useRef<HTMLButtonElement>(null);
 
   const send = useCallback(
     (input: ComposerInput) => {
       const state = store.getState();
-      if (!state.active) void state.send(input);
+      if (!state.active && !state.serviceLost) void state.send(input);
     },
     [store],
   );
   const stop = useCallback(() => void store.getState().cancel(), [store]);
   const startNewThread = useCallback(() => store.getState().newThread(), [store]);
   const fillComposer = useCallback((prompt: string) => composer.current?.fill(prompt), []);
+  const reconnect = async () => {
+    if (reconnecting) return;
+    setReconnecting(true);
+    try {
+      await onReconnect?.();
+    } catch {
+      // Still unavailable: the banner stays for another Retry.
+      return;
+    } finally {
+      setReconnecting(false);
+    }
+    // Retry goes away with the banner: focus moves on to the prompt, where the lawyer can send again.
+    if (document.activeElement === retryButton.current) composer.current?.focus();
+    store.getState().serviceRestored();
+    setConnection((n) => n + 1);
+  };
 
   return (
     <>
@@ -127,23 +154,39 @@ function ThreadPane({ thread, host, api }: { thread: Thread; host: HostContext; 
       <div className={styles.thread}>
         <ThreadView store={store} actions={actions} doc={host.document} onPickPrompt={fillComposer} />
       </div>
-      <Composer ref={composer} agents={agents} active={active} onSend={send} onStop={stop} />
+      {serviceLost && (
+        <MessageBar intent="error" layout="multiline">
+          <MessageBarBody>{t("boot.serviceUnavailable")}</MessageBarBody>
+          <MessageBarActions>
+            <Button ref={retryButton} disabledFocusable={reconnecting} onClick={() => void reconnect()}>
+              {t("boot.retry")}
+            </Button>
+          </MessageBarActions>
+        </MessageBar>
+      )}
+      <Composer
+        ref={composer}
+        agents={agents}
+        active={active}
+        canSend={!serviceLost}
+        onSend={send}
+        onStop={stop}
+      />
     </>
   );
 }
 
 const noop = () => undefined;
 
-export function App({ host, api, scenario, onServiceLost }: AppProps) {
+export function App({ host, api, scenario, onReconnect }: AppProps) {
   const styles = useStyles();
   const thread = useThread(host, api, scenario);
-  useServiceLost(thread?.store, onServiceLost);
   return (
     <main className={styles.root} data-host-mode={host.mode}>
       {thread === undefined ? (
         <PaneHeader canStartNew={false} onNewThread={noop} />
       ) : (
-        <ThreadPane thread={thread} host={host} api={api} />
+        <ThreadPane thread={thread} host={host} api={api} onReconnect={onReconnect} />
       )}
     </main>
   );

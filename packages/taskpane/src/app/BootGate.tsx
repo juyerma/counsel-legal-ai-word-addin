@@ -1,14 +1,14 @@
 import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner } from "@fluentui/react-components";
 import { CounselError } from "@counsel/office-gateway";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { createApiClient, type ApiClient } from "../api/apiClient";
+import { useEffect, useRef, useState } from "react";
+import { createApiClient, createSwitchableApiClient, type ApiClient } from "../api/apiClient";
 import { isOfficeNotLoaded, type HostContext, type ServiceConfig } from "../boot/boot";
 import { t } from "../strings/t";
 import { ThemeRoot } from "../theme/ThemeRoot";
 import { App } from "./App";
 
 export type BootGateProps = {
-  /** Boots the host once; Retry only reloads the service config. */
+  /** Boots the host once; Retry (here, or in the pane once the service is lost) only reloads the service config. */
   boot: () => Promise<HostContext>;
   loadConfig: () => Promise<ServiceConfig>;
   /** Mock runner scenario (`?scenario=`); passed on only when the host booted in fake mode. */
@@ -20,7 +20,7 @@ export type BootGateProps = {
 type BootState =
   | { status: "booting"; host?: HostContext }
   | { status: "blocked"; host?: HostContext; messageKey: string; retry: boolean; reload?: boolean }
-  | { status: "ready"; host: HostContext; api: ApiClient };
+  | { status: "ready"; host: HostContext; api: ApiClient; reconnect: () => Promise<void> };
 
 /** Why this host can't run Counsel, if it can't. word.html serves Word only; Outlook gets its own page. */
 function hostBlocker(host: HostContext): string | undefined {
@@ -30,6 +30,8 @@ function hostBlocker(host: HostContext): string | undefined {
 }
 
 const reloadWindow = () => window.location.reload();
+
+const connect = (config: ServiceConfig) => createApiClient({ baseUrl: config.apiBase, token: config.devToken });
 
 export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: BootGateProps) {
   const [state, setState] = useState<BootState>({ status: "booting" });
@@ -51,8 +53,11 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
           update({ status: "blocked", host, messageKey: blocker, retry: false });
           return;
         }
-        const config = await loadConfig();
-        update({ status: "ready", host, api: createApiClient({ baseUrl: config.apiBase, token: config.devToken }) });
+        const api = createSwitchableApiClient(connect(await loadConfig()));
+        // If the service is lost later (it stopped, or restarted with a new token), the pane's Retry points this same
+        // client at a fresh config, so the thread keeps its runs and the records Reject this run needs.
+        const reconnect = async () => api.use(connect(await loadConfig()));
+        update({ status: "ready", host, api, reconnect });
       } catch (error) {
         // A failed host boot is retried from scratch; a failed config load reuses the booted host.
         if (host === undefined) hostPromise.current = null;
@@ -65,15 +70,6 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
       active = false;
     };
   }, [boot, loadConfig, attempt]);
-
-  // The agent stopped or restarted mid-session: back to the service message, whose Retry loads a new config.
-  const serviceLost = useCallback(() => {
-    setState((s) =>
-      s.status === "ready"
-        ? { status: "blocked", host: s.host, messageKey: "boot.serviceUnavailable", retry: true }
-        : s,
-    );
-  }, []);
 
   const retry = () => {
     if (state.status === "blocked" && state.reload === true) {
@@ -91,7 +87,7 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
           host={state.host}
           api={state.api}
           scenario={state.host.mode === "fake" ? scenario : undefined}
-          onServiceLost={serviceLost}
+          onReconnect={state.reconnect}
         />
       ) : state.status === "blocked" ? (
         <MessageBar intent={state.retry ? "error" : "warning"} layout="multiline">

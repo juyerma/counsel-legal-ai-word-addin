@@ -81,5 +81,6 @@
   "run.failed.pane_disconnected": "The connection to Word was lost. Try again.",
   "run.failed.provider_error": "Counsel couldn't finish. Your document wasn't changed.",
   "run.failed.generic": "Something went wrong. Your document wasn't changed.",
+  "run.serviceLost": "Counsel lost its connection to the Counsel service, so this run stopped. Your document wasn't changed.",
   "run.cancelled": "Stopped."
 }

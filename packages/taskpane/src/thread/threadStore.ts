@@ -74,8 +74,8 @@ export type ThreadState = {
   /** Oldest first. */
   runs: ThreadRun[];
   /**
-   * The last run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
-   * restarted): asking again needs a fresh service config.
+   * A run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
+   * restarted): asking again needs a fresh service config. The thread and its suggestions stay usable meanwhile.
    */
   serviceLost: boolean;
   /** The last run is starting or streaming. */
@@ -97,8 +97,10 @@ export type ThreadState = {
    * fails, the run's `error` is set (until it completes or is cancelled) and it carries on. Never rejects.
    */
   cancel(): Promise<void>;
-  /** Empties the thread. Does nothing unless `canStartNewThread`. */
+  /** Empties the thread. Does nothing unless `canStartNewThread`. A lost service stays lost. */
   newThread(): void;
+  /** The pane has a fresh service config: asking works again. */
+  serviceRestored(): void;
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
   dispose(): void;
   patchSuggestion(runLocalId: string, id: string, patch: Partial<SuggestionItem>): void;
@@ -113,7 +115,7 @@ export type ThreadStoreDeps = {
 };
 
 const GENERIC_ERROR_KEY = "run.failed.generic";
-const SERVICE_LOST_KEY = "boot.serviceUnavailable";
+const SERVICE_LOST_KEY = "run.serviceLost";
 
 const failedEventKey = (code: string): string => {
   const key = `run.failed.${code}`;
@@ -369,7 +371,11 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
 
       newThread() {
         if (!canStartNewThread(get())) return;
-        set({ runs: [], serviceLost: false });
+        set({ runs: [] });
+      },
+
+      serviceRestored() {
+        set({ serviceLost: false });
       },
 
       dispose() {

@@ -1,5 +1,11 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
-import { createFakeWordDocument, mutualNda, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
+import {
+  CounselError,
+  createFakeWordDocument,
+  mutualNda,
+  northwindMsa,
+  type FakeWordDocument,
+} from "@counsel/office-gateway";
 import type { AgentInfo, RunEvent } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -16,6 +22,7 @@ import {
   delta,
   fakeHost,
   fakeService,
+  liabilitySuggestion,
   paymentSuggestion,
   setupThread,
   suggestionEvent,
@@ -38,12 +45,12 @@ async function settle(fn: () => void = () => undefined): Promise<void> {
 }
 
 /** The pane on a fake service and the fake Word document (a mutual NDA unless `document` is given). */
-function renderApp(opts: { document?: FakeWordDocument } = {}) {
+function renderApp(opts: { document?: FakeWordDocument; onReconnect?: () => Promise<void> } = {}) {
   const { api, feed } = fakeService();
   const doc = opts.document ?? createFakeWordDocument(mutualNda);
   const view = render(
     <FluentProvider theme={webLightTheme}>
-      <App host={fakeHost(doc)} api={api} />
+      <App host={fakeHost(doc)} api={api} onReconnect={opts.onReconnect} />
     </FluentProvider>,
   );
   return { api, feed, doc, view };
@@ -69,6 +76,7 @@ const prompt = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "A
 const liveRegion = () => screen.getByRole("status");
 const newThread = () => screen.getByRole<HTMLButtonElement>("button", { name: t("thread.new") });
 const runBlocks = () => screen.queryAllByTestId("run");
+const sendButton = () => screen.getByRole<HTMLButtonElement>("button", { name: t("composer.send") });
 
 /** Types `question` and presses Enter, then waits until the run is streaming. */
 async function ask(question = "What is the term?") {
@@ -516,5 +524,85 @@ describe("App", () => {
 
     expect(api.cancelRun).toHaveBeenCalledWith("run-1");
     expect(signal?.aborted).toBe(true);
+  });
+});
+
+describe("service lost", () => {
+  const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
+  const lost = () => new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+  const suggestionRow = (title: string) => {
+    const found = screen.getAllByTestId("suggestion").find((el) => el.textContent?.includes(title));
+    if (found === undefined) throw new Error(`No row ${title}`);
+    return found;
+  };
+  const statusOf = (title: string) => suggestionRow(title).getAttribute("data-status");
+  const banner = () => screen.queryByText(t("boot.serviceUnavailable"));
+  const retry = () => screen.getByRole<HTMLButtonElement>("button", { name: t("boot.retry") });
+
+  it("keeps the thread: Send waits for Retry, and Apply and Reject this run keep working meanwhile", async () => {
+    const doc = createFakeWordDocument(northwindMsa);
+    const onReconnect = vi
+      .fn<() => Promise<void>>()
+      .mockRejectedValueOnce(new Error("still down"))
+      .mockResolvedValueOnce(undefined);
+    const { api, feed } = renderApp({ document: doc, onReconnect });
+    await settle();
+    await ask("Conform this document.");
+    await settle(() =>
+      feed("run-1").push(
+        [1, suggestionEvent(paymentSuggestion)],
+        [2, suggestionEvent(liabilitySuggestion)],
+        [3, completed],
+      ),
+    );
+    await settle(() =>
+      fireEvent.click(within(suggestionRow(paymentSuggestion.title)).getByRole("button", { name: "Apply" })),
+    );
+    expect(statusOf(paymentSuggestion.title)).toBe("applied");
+    expect(banner()).toBeNull();
+
+    api.createRun.mockRejectedValueOnce(lost());
+    await ask("And the renewal?");
+
+    expect(banner()).toBeTruthy();
+    expect(screen.getByText(t("run.serviceLost"))).toBeTruthy();
+    expect(runBlocks()).toHaveLength(2);
+    expect(statusOf(paymentSuggestion.title)).toBe("applied");
+    fireEvent.change(prompt(), { target: { value: "Try again?" } });
+    expect(sendButton().disabled).toBe(true);
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+    expect(api.createRun).toHaveBeenCalledTimes(2);
+    expect(prompt().value).toBe("Try again?");
+
+    // Nothing local needs the service: apply the other suggestion, then reject the run.
+    await settle(() =>
+      fireEvent.click(within(suggestionRow(liabilitySuggestion.title)).getByRole("button", { name: "Apply" })),
+    );
+    expect(statusOf(liabilitySuggestion.title)).toBe("applied");
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: t("suggestions.rejectRun") })));
+    await settle(() =>
+      fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: t("reject.confirm") })),
+    );
+    expect(statusOf(paymentSuggestion.title)).toBe("rejected");
+    expect(statusOf(liabilitySuggestion.title)).toBe("rejected");
+    expect(doc.paragraphText("nw-payment")).toBe(PAYMENT);
+    expect(doc.trackedChanges("nw-payment")).toEqual([]);
+
+    // A Retry that can't reach the service keeps the banner, and Send stays off.
+    await settle(() => fireEvent.click(retry()));
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(banner()).toBeTruthy();
+    expect(sendButton().disabled).toBe(true);
+
+    act(() => retry().focus());
+    await settle(() => fireEvent.click(retry()));
+    expect(onReconnect).toHaveBeenCalledTimes(2);
+    expect(banner()).toBeNull();
+    expect(sendButton().disabled).toBe(false);
+    expect(document.activeElement).toBe(prompt());
+    expect(runBlocks()).toHaveLength(2);
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+    expect(api.createRun).toHaveBeenCalledTimes(3);
+    expect(runBlocks()).toHaveLength(3);
   });
 });

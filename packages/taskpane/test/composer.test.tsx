@@ -219,6 +219,20 @@ describe("Composer", () => {
     expect(onSend).toHaveBeenCalledWith({ prompt: "What is the term?" });
   });
 
+  test("while it can't send, Send is disabled and Enter keeps the prompt and its agent", () => {
+    const { onSend, rerender } = renderComposer({ canSend: false });
+    pickConformer();
+    expect(sendButton()?.disabled).toBe(true);
+    fireEvent.keyDown(textbox(), { key: "Enter" });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(textbox().value).toBe("Conform this document to the attached term sheet.");
+    expect(chip("Term Sheet Conformer")).toBeTruthy();
+
+    rerender({ canSend: true });
+    fireEvent.click(sendButton()!);
+    expect(onSend).toHaveBeenCalledWith({ prompt: "Conform this document to the attached term sheet.", agent: conformer });
+  });
+
   test("Send becomes Stop while active, and Esc stops", () => {
     const { onSend, onStop, rerender } = renderComposer();
     expect(stopButton()).toBeNull();

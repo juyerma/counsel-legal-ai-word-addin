@@ -456,7 +456,7 @@ describe("thread store", () => {
 
     await ctx.store.getState().send({ prompt: "What is the term?" });
 
-    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "boot.serviceUnavailable" } });
+    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "run.serviceLost" } });
     expect(ctx.store.getState()).toMatchObject({ serviceLost: true, active: false });
   });
 
@@ -468,7 +468,7 @@ describe("thread store", () => {
     ctx.feed().fail(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }));
     await done;
 
-    expect(ctx.run()).toMatchObject({ status: "failed", answer: "Part", error: { key: "boot.serviceUnavailable" } });
+    expect(ctx.run()).toMatchObject({ status: "failed", answer: "Part", error: { key: "run.serviceLost" } });
     expect(ctx.store.getState().serviceLost).toBe(true);
   });
 
@@ -485,6 +485,25 @@ describe("thread store", () => {
     expect(ctx.store.getState()).toMatchObject({ serviceLost: false, active: true });
     expect(ctx.run().status).toBe("starting");
     expect(ctx.run().error).toBeUndefined();
+  });
+
+  it("service lost outlasts New thread; serviceRestored clears it and keeps the runs", async () => {
+    const ctx = setupThread();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+    );
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+    expect(ctx.store.getState().serviceLost).toBe(true);
+
+    ctx.store.getState().serviceRestored();
+    expect(ctx.store.getState()).toMatchObject({ serviceLost: false, runs: [{ prompt: "What is the term?" }] });
+
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+    );
+    await ctx.store.getState().send({ prompt: "Again?" });
+    ctx.store.getState().newThread();
+    expect(ctx.store.getState()).toMatchObject({ runs: [], serviceLost: true });
   });
 
   it("a stream that ends without a terminal event fails the run", async () => {
