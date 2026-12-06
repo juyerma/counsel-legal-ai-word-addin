@@ -33,8 +33,9 @@ export type RunState = {
    */
   start(input: { prompt: string; agentId?: string }): Promise<void>;
   /**
-   * Asks the agent to cancel the active run; `status` becomes `cancelled` when `run.cancelled` arrives. If the
-   * request fails, `error` is set (until the run completes or is cancelled) and the run carries on. Never rejects.
+   * Asks the agent to cancel the active run; `status` becomes `cancelled` when `run.cancelled` arrives. During the
+   * snapshot capture nothing has been sent yet, so the run ends `cancelled` without creating it. If the request
+   * fails, `error` is set (until the run completes or is cancelled) and the run carries on. Never rejects.
    */
   cancel(): Promise<void>;
   /** Stops consuming the active run's events (on unmount). The run's state is left as it was. */
@@ -87,7 +88,10 @@ type Session = {
   readonly batcher: FrameBatcher;
   /** pid → ordinal in the snapshot sent with the run. */
   snapshotOrdinals: ReadonlyMap<string, number>;
-  /** `cancel()` came before the run id was known: cancel as soon as it is. */
+  /**
+   * `cancel()` came before the run id was known: during capture the run is never created; once the snapshot is
+   * sent, the run is cancelled as soon as its id is known.
+   */
   cancelOnCreate: boolean;
   /** The in-flight cancel request. */
   cancelling?: Promise<void>;
@@ -183,6 +187,11 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       try {
         const snapshot = await host.document.captureSnapshot();
         if (s.ended) return;
+        // Stop came while the document was being captured: nothing has left the pane, so there is nothing to cancel.
+        if (s.cancelOnCreate) {
+          end(s, { status: "cancelled", error: undefined });
+          return;
+        }
         s.snapshotOrdinals = new Map(snapshot.paragraphs.map((p) => [p.pid, p.ordinal]));
         // A snapshot the service rejects (too large, or past the contract's limits) fails the run like any other
         // rejected request: the generic message, and nothing was written.

@@ -331,13 +331,34 @@ describe("run store", () => {
     expect(store.getState().answer).toBe("partial");
   });
 
-  it("cancel before the run is created cancels it once it is", async () => {
+  it("Stop during snapshot capture sends nothing and ends the run cancelled", async () => {
+    const ctx = setup();
+    const { store, api, document } = ctx;
+    const capturing = deferred<Awaited<ReturnType<FakeWordDocument["captureSnapshot"]>>>();
+    vi.spyOn(document, "captureSnapshot").mockImplementationOnce(() => capturing.promise);
+
+    const done = store.getState().start({ prompt: "first" });
+    await store.getState().cancel();
+    expect(store.getState().status).toBe("starting");
+    capturing.resolve(await createFakeWordDocument(mutualNda).captureSnapshot());
+    await done;
+
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(api.cancelRun).not.toHaveBeenCalled();
+    expect(api.streamEvents).not.toHaveBeenCalled();
+    expect(store.getState()).toMatchObject({ status: "cancelled", runId: undefined });
+    expect(store.getState().error).toBeUndefined();
+  });
+
+  it("cancel after the snapshot is sent but before the run is created cancels it once it is", async () => {
     const ctx = setup();
     const { store, api, feed } = ctx;
     const creating = deferred<{ runId: string }>();
     api.createRun.mockImplementationOnce(() => creating.promise);
 
     const done = store.getState().start({ prompt: "first" });
+    await settle();
+    expect(api.createRun).toHaveBeenCalledTimes(1);
     await store.getState().cancel();
     expect(api.cancelRun).not.toHaveBeenCalled();
 
