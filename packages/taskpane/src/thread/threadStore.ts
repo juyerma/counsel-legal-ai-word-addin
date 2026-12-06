@@ -4,12 +4,14 @@ import type {
   AgentStepEvent,
   CitationEvent,
   HostInfo,
+  QuestionAnswer,
+  QuestionEvent,
   RunEvent,
   Suggestion,
   TextOp,
 } from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
-import { correlationIdOf, isServiceLost, type ApiClient } from "../api/apiClient";
+import { correlationIdOf, isServiceLost, type ApiClient, type ApiErrorDebug } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
 import { hasString } from "../strings/t";
@@ -43,6 +45,20 @@ export type SuggestionItem = {
   messageKey?: string;
 };
 
+export type QuestionStatus = "open" | "sending" | "answered";
+
+/**
+ * A clarifying question the run asked, and where its answer stands. `answer` is what was sent (while `sending`) or what
+ * the run got (once `answered`; `{ skipped: true }` when the run ended first).
+ */
+export type RunQuestion = Pick<
+  QuestionEvent,
+  "questionId" | "index" | "total" | "prompt" | "options" | "allowFreeText"
+> & {
+  status: QuestionStatus;
+  answer?: QuestionAnswer;
+};
+
 /** What the last Reject this run couldn't do cleanly, as numbers of suggestions. */
 export type RejectNotice = { leftAlone: number; unverified: number; commentsKept: number };
 
@@ -60,13 +76,18 @@ export type ThreadRun = {
   ordinals: Record<string, number>;
   /** In the order they arrived. */
   suggestions: SuggestionItem[];
+  /** The clarifying questions it asked, in the order they arrived, each once. */
+  questions: RunQuestion[];
   error?: RunError;
   /**
    * Set by Reject this run when some suggestions were left alone, rejected without the text reading as before, or
    * kept a comment the lawyer replied to; unset when it rejected everything cleanly.
    */
   rejectNotice?: RejectNotice;
-  /** An action on the run's suggestions failed as a whole; the next one that succeeds clears it. */
+  /**
+   * An action on the run's suggestions failed as a whole, or an answer to one of its questions couldn't be sent
+   * (`question.failed`); the next action, or answer, that succeeds clears it.
+   */
   actionError?: RunError;
 };
 
@@ -104,6 +125,15 @@ export type ThreadState = {
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
   dispose(): void;
   patchSuggestion(runLocalId: string, id: string, patch: Partial<SuggestionItem>): void;
+  /**
+   * Sends the lawyer's answer to an open question of the run `runLocalId`: `open` → `sending` → `answered`. A 409 is
+   * final: when the run has ended the question counts as skipped, otherwise (the service has its answer already) as
+   * sent. Any other failure reopens it and sets the run's `actionError` to `question.failed`. Does nothing unless the
+   * question is open. Never rejects.
+   */
+  answerQuestion(runLocalId: string, questionId: string, answer: QuestionAnswer): Promise<void>;
+  /** Skips every open question of the run `runLocalId`. Never rejects. */
+  skipQuestions(runLocalId: string): Promise<void>;
 };
 
 export type ThreadStoreDeps = {
@@ -116,6 +146,7 @@ export type ThreadStoreDeps = {
 
 const GENERIC_ERROR_KEY = "run.failed.generic";
 const SERVICE_LOST_KEY = "run.serviceLost";
+export const QUESTION_FAILED_KEY = "question.failed";
 
 const failedEventKey = (code: string): string => {
   const key = `run.failed.${code}`;
@@ -134,6 +165,13 @@ const thrownFailure = (error: unknown): { patch: RunPatch; serviceLost: boolean 
   isServiceLost(error)
     ? { patch: { status: "failed", error: { key: SERVICE_LOST_KEY } }, serviceLost: true }
     : { patch: { status: "failed", error: thrownError(error) }, serviceLost: false };
+
+/** The error code of a 409 from the service: it refused the request for good, so sending it again can't help. */
+function conflictCode(error: unknown): string | undefined {
+  if (!(error instanceof CounselError) || error.kind !== "api" || typeof error.debug !== "object") return undefined;
+  const debug = error.debug as ApiErrorDebug | null;
+  return debug?.status === 409 ? debug.code : undefined;
+}
 
 function hostInfo(caps: Capabilities): HostInfo {
   return {
@@ -176,6 +214,11 @@ export function canStartNewThread(state: Pick<ThreadState, "active" | "actionsBu
     !state.actionsBusy &&
     !state.runs.some((run) => run.suggestions.some((item) => item.status === "applying"))
   );
+}
+
+/** The run's questions still waiting for the lawyer's answer, in the order they were asked. */
+export function openQuestions(run: ThreadRun): RunQuestion[] {
+  return run.questions.filter((question) => question.status === "open");
 }
 
 /** `runs` with `fn(run)` merged into the run `localId`. */
@@ -255,6 +298,17 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           }));
           return;
         }
+        case "question": {
+          const { questionId, index, total, prompt, options, allowFreeText } = event;
+          const question: RunQuestion = { questionId, index, total, prompt, options, allowFreeText, status: "open" };
+          // A question the stream replays (after a reconnect) is already here, maybe answered.
+          update(s, ({ questions }) =>
+            questions.some((existing) => existing.questionId === questionId)
+              ? {}
+              : { questions: [...questions, question] },
+          );
+          return;
+        }
         case "suggestion": {
           const { suggestion } = event;
           update(s, ({ suggestions }) =>
@@ -323,6 +377,48 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       }
     };
 
+    /** Merges `patch` into the question `questionId` of the run `runLocalId`, and `runPatch(run)` into the run. */
+    const patchQuestion = (
+      runLocalId: string,
+      questionId: string,
+      patch: Partial<RunQuestion>,
+      runPatch: (run: ThreadRun) => RunPatch = () => ({}),
+    ) =>
+      set({
+        runs: mapRun(get().runs, runLocalId, (run) => ({
+          questions: run.questions.map((q) => (q.questionId === questionId ? { ...q, ...patch } : q)),
+          ...runPatch(run),
+        })),
+      });
+
+    const clearQuestionFailed = (run: ThreadRun): RunPatch =>
+      run.actionError?.key === QUESTION_FAILED_KEY ? { actionError: undefined } : {};
+
+    // Not tied to the session: an answer still settles after its run has ended.
+    const answerQuestion = async (runLocalId: string, questionId: string, answer: QuestionAnswer): Promise<void> => {
+      const target = get().runs.find((run) => run.localId === runLocalId);
+      const runId = target?.runId;
+      const open = target?.questions.some((q) => q.questionId === questionId && q.status === "open") ?? false;
+      if (runId === undefined || !open) return;
+      patchQuestion(runLocalId, questionId, { status: "sending", answer });
+      try {
+        await api.answerQuestion(runId, { questionId, ...answer });
+        patchQuestion(runLocalId, questionId, { status: "answered" }, clearQuestionFailed);
+      } catch (error) {
+        const conflict = conflictCode(error);
+        if (conflict === "run_finished") {
+          patchQuestion(runLocalId, questionId, { status: "answered", answer: { skipped: true } }, clearQuestionFailed);
+        } else if (conflict !== undefined) {
+          // Not open any more: an earlier send whose reply was lost got there.
+          patchQuestion(runLocalId, questionId, { status: "answered" }, clearQuestionFailed);
+        } else {
+          patchQuestion(runLocalId, questionId, { status: "open", answer: undefined }, () => ({
+            actionError: { key: QUESTION_FAILED_KEY },
+          }));
+        }
+      }
+    };
+
     return {
       runs: [],
       serviceLost: false,
@@ -353,6 +449,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           citations: [],
           ordinals: {},
           suggestions: [],
+          questions: [],
         };
         set({ runs: [...get().runs, created], active: true, serviceLost: false });
         return run(s, input);
@@ -391,6 +488,15 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
             suggestions: suggestions.map((item) => (item.suggestion.id === id ? { ...item, ...patch } : item)),
           })),
         });
+      },
+
+      answerQuestion,
+
+      async skipQuestions(runLocalId) {
+        const target = get().runs.find((run) => run.localId === runLocalId);
+        if (target === undefined) return;
+        const skips = openQuestions(target).map((q) => answerQuestion(runLocalId, q.questionId, { skipped: true }));
+        await Promise.all(skips);
       },
     };
   });

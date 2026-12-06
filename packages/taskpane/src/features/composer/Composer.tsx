@@ -61,7 +61,7 @@ const MIN_HEIGHT_PX = 40;
  * The key belongs to an IME composition. WebKit (Word on Mac, Safari) fires compositionend before the keydown that
  * commits or cancels it, so that keydown has `isComposing` false and only `keyCode` 229 gives it away.
  */
-const isImeKey = (event: globalThis.KeyboardEvent) => event.isComposing || event.keyCode === 229;
+export const isImeKey = (event: globalThis.KeyboardEvent) => event.isComposing || event.keyCode === 229;
 
 /** An `@` at the start or after whitespace, then the text typed after it up to the caret. */
 const MENTION = /(?:^|\s)@([^\s@]*)$/;

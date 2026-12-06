@@ -2,7 +2,7 @@ import { makeStyles, MessageBar, MessageBarBody } from "@fluentui/react-componen
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import { motion } from "motion/react";
 import type { SuggestionActions } from "../../thread/suggestionActions";
-import type { RunError, ThreadRun } from "../../thread/threadStore";
+import type { RunError, RunQuestion, ThreadRun } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 import { enterFrom, enterVariants, staggerVariants } from "../../theme/motion";
 import { usePrefersReducedMotion } from "../../theme/reducedMotion";
@@ -34,7 +34,26 @@ const useStyles = makeStyles({
     overflowWrap: "anywhere",
   },
   notice: { margin: 0, color: "var(--c-muted)", fontSize: "12px", lineHeight: "16px" },
+  answers: {
+    listStyleType: "none",
+    margin: 0,
+    padding: 0,
+    display: "flex",
+    flexDirection: "column",
+    gap: "4px",
+    color: "var(--c-muted)",
+    fontSize: "12px",
+    lineHeight: "16px",
+    overflowWrap: "anywhere",
+  },
 });
+
+/** What the lawyer answered: the option's label, the typed text, or "Skipped". */
+function answerText({ answer, options }: RunQuestion): string {
+  if (answer === undefined || "skipped" in answer) return t("question.skipped");
+  if ("text" in answer) return answer.text;
+  return options.find((option) => option.id === answer.optionId)?.label ?? answer.optionId;
+}
 
 function RunErrorBar({ error }: { error: RunError }) {
   return (
@@ -54,8 +73,8 @@ export type RunBlockProps = {
 };
 
 /**
- * One run in the thread: the lawyer's message (agent chip and prompt), the agent's steps, the streamed answer with
- * its citations, and the suggestions card. Each part enters as it arrives.
+ * One run in the thread: the lawyer's message (agent chip and prompt), the agent's steps, the questions it asked with
+ * their answers, the streamed answer with its citations, and the suggestions card. Each part enters as it arrives.
  */
 export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const styles = useStyles();
@@ -63,6 +82,7 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const part = enterVariants(reduced);
   const active = run.status === "starting" || run.status === "streaming";
   const hasAnswer = active || run.answer !== "" || run.citations.length > 0;
+  const answered = run.questions.filter((question) => question.status === "answered");
   return (
     <motion.article
       className={styles.root}
@@ -77,6 +97,13 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
         <p className={styles.prompt}>{run.prompt}</p>
       </motion.div>
       {run.steps.length > 0 && <StepsList steps={run.steps} />}
+      {answered.length > 0 && (
+        <motion.ul className={styles.answers} data-testid="answered-questions" variants={part}>
+          {answered.map((question) => (
+            <li key={question.questionId}>{`${question.prompt} · ${answerText(question)}`}</li>
+          ))}
+        </motion.ul>
+      )}
       {hasAnswer && (
         <motion.div variants={part}>
           <Answer

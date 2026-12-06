@@ -300,6 +300,29 @@ describe("requests", () => {
     expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
   });
 
+  it("answerQuestion posts the answer as JSON with the bearer token", async () => {
+    const { fetchImpl, calls } = mockFetch([() => Response.json({}, { status: 202 })]);
+
+    await client(fetchImpl).answerQuestion("run 1", { questionId: "q1", optionId: "v3" });
+
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/runs/run%201/answers");
+    expect(init.method).toBe("POST");
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(headerOf(init, "content-type")).toBe("application/json");
+    expect(bodyOf(init)).toEqual({ questionId: "q1", optionId: "v3" });
+  });
+
+  it("answerQuestion rejects with the service's status and code", async () => {
+    const body = { code: "run_finished", message: "The run has finished", correlationId: "req-9" };
+    const { fetchImpl } = mockFetch([() => Response.json(body, { status: 409 })]);
+
+    const error = await rejection(client(fetchImpl).answerQuestion("r1", { questionId: "q1", skipped: true }));
+
+    expect(error.kind).toBe("api");
+    expect(error.debug).toEqual({ status: 409, code: "run_finished", correlationId: "req-9" });
+  });
+
   it("getAgents gets the agent catalog with the bearer token", async () => {
     const catalog = {
       agents: [

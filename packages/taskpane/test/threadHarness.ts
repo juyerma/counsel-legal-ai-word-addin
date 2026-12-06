@@ -5,7 +5,14 @@ import {
   type Capabilities,
   type FakeWordDocument,
 } from "@counsel/office-gateway";
-import { compileQuotedEdit, type AgentInfo, type RunEvent, type Suggestion } from "@counsel/shared";
+import {
+  compileQuotedEdit,
+  type AgentInfo,
+  type QuestionEvent,
+  type QuestionOption,
+  type RunEvent,
+  type Suggestion,
+} from "@counsel/shared";
 import { vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
 import type { HostContext } from "../src/boot/boot";
@@ -32,6 +39,35 @@ export const citation = (citationId: string, pid: string, quote: string): RunEve
   quote,
 });
 export const suggestionEvent = (suggestion: Suggestion): RunEvent => ({ type: "suggestion", suggestion });
+
+export const termSheetOptions: QuestionOption[] = [
+  { id: "v3", label: "Term Sheet v3" },
+  { id: "v2", label: "Term Sheet v2" },
+];
+
+/** A clarifying question; by default the only one asked: which term sheet to use, without free text. */
+export const questionEvent = (
+  questionId: string,
+  init: Partial<Omit<QuestionEvent, "type" | "questionId">> = {},
+): RunEvent => ({
+  type: "question",
+  questionId,
+  index: 1,
+  total: 1,
+  prompt: "Which term sheet should I use?",
+  options: termSheetOptions,
+  allowFreeText: false,
+  ...init,
+});
+
+/** The step a run shows while it waits for the answers to `n` questions (as the service emits it). */
+export const askingStep = (n: number, status: "started" | "done" = "started"): RunEvent => ({
+  type: "agent.step",
+  stepId: "ask-1",
+  kind: "thinking",
+  label: n === 1 ? "Asking 1 clarifying question" : `Asking ${n} clarifying questions`,
+  status,
+});
 
 /** Lets every pending promise chain run. */
 export const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
@@ -216,6 +252,7 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}` })),
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
+    answerQuestion: vi.fn<ApiClient["answerQuestion"]>(() => Promise.resolve()),
     getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
     getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents })),
   } satisfies ApiClient;

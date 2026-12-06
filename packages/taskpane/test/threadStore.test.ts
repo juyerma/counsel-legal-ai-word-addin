@@ -1,8 +1,9 @@
 import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
 import type { RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
-import { canStartNewThread, type RunStatus } from "../src/thread/threadStore";
+import { canStartNewThread, openQuestions, type RunStatus } from "../src/thread/threadStore";
 import {
+  askingStep,
   cancelled,
   citation,
   completed,
@@ -12,9 +13,11 @@ import {
   liabilitySuggestion,
   ordinalOf,
   paymentSuggestion,
+  questionEvent,
   settle,
   setupThread,
   suggestionEvent,
+  termSheetOptions,
 } from "./threadHarness";
 
 const RUN_ID = "run-1";
@@ -150,7 +153,14 @@ describe("thread store", () => {
       ["second", "starting"],
     ]);
     const fresh = ctx.run();
-    expect(fresh).toMatchObject({ answer: "", citations: [], ordinals: {}, steps: [], suggestions: [] });
+    expect(fresh).toMatchObject({
+      answer: "",
+      citations: [],
+      ordinals: {},
+      steps: [],
+      suggestions: [],
+      questions: [],
+    });
     expect(fresh.runId).toBeUndefined();
     expect(fresh.localId).not.toBe(ctx.run(0).localId);
 
@@ -578,5 +588,180 @@ describe("thread store", () => {
 
     expect(ctx.streamSignal().aborted).toBe(true);
     expect(ctx.run().error).toBeUndefined();
+  });
+});
+
+/** The agent's error for a request it refused with `status` and `code`. */
+const refusal = (status: number, code: string) =>
+  new CounselError({
+    kind: "api",
+    userMessageKey: `run.failed.${code}`,
+    debug: { status, code, correlationId: "corr-answer" },
+  });
+
+describe("clarifying questions", () => {
+  const renewal = questionEvent("q2", {
+    index: 2,
+    total: 2,
+    prompt: "How should renewal work?",
+    options: [{ id: "annual", label: "Renews every year" }],
+    allowFreeText: true,
+  });
+
+  /** A streaming run that has asked which term sheet to use (q1) and how renewal should work (q2). */
+  async function asking() {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx, "Conform");
+    ctx.feed().push([1, askingStep(2)], [2, questionEvent("q1", { index: 1, total: 2 })], [3, renewal]);
+    await settle();
+    return { ...ctx, done, localId: ctx.run().localId };
+  }
+
+  const statusOf = (ctx: Awaited<ReturnType<typeof asking>>, questionId: string) =>
+    ctx.run().questions.find((q) => q.questionId === questionId)?.status;
+
+  it("a question event adds an open question to the run", async () => {
+    const ctx = await asking();
+
+    expect(ctx.run().questions).toEqual([
+      {
+        questionId: "q1",
+        index: 1,
+        total: 2,
+        prompt: "Which term sheet should I use?",
+        options: termSheetOptions,
+        allowFreeText: false,
+        status: "open",
+      },
+      {
+        questionId: "q2",
+        index: 2,
+        total: 2,
+        prompt: "How should renewal work?",
+        options: [{ id: "annual", label: "Renews every year" }],
+        allowFreeText: true,
+        status: "open",
+      },
+    ]);
+    expect(openQuestions(ctx.run()).map((q) => q.questionId)).toEqual(["q1", "q2"]);
+    expect(ctx.run().steps).toEqual([
+      { stepId: "ask-1", kind: "thinking", label: "Asking 2 clarifying questions", status: "started" },
+    ]);
+    expect(ctx.run().status).toBe("streaming");
+
+    ctx.feed().push([4, completed]);
+    await ctx.done;
+  });
+
+  it("answerQuestion posts the answer and marks it answered", async () => {
+    const ctx = await asking();
+    const posting = deferred();
+    ctx.api.answerQuestion.mockReturnValueOnce(posting.promise);
+
+    const answering = ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v3" });
+    expect(statusOf(ctx, "q1")).toBe("sending");
+    expect(openQuestions(ctx.run()).map((q) => q.questionId)).toEqual(["q2"]);
+    expect(ctx.api.answerQuestion).toHaveBeenCalledWith("run-1", { questionId: "q1", optionId: "v3" });
+
+    // A second answer while the first is on its way sends nothing.
+    await ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v2" });
+    expect(ctx.api.answerQuestion).toHaveBeenCalledTimes(1);
+
+    posting.resolve();
+    await answering;
+    expect(ctx.run().questions[0]).toMatchObject({ status: "answered", answer: { optionId: "v3" } });
+    expect(ctx.run().actionError).toBeUndefined();
+
+    await ctx.store.getState().answerQuestion(ctx.localId, "q2", { text: "Only if both agree" });
+    expect(ctx.api.answerQuestion).toHaveBeenLastCalledWith("run-1", { questionId: "q2", text: "Only if both agree" });
+    expect(ctx.run().questions[1]).toMatchObject({ status: "answered", answer: { text: "Only if both agree" } });
+    expect(openQuestions(ctx.run())).toEqual([]);
+  });
+
+  it.each([
+    ["the service fails", refusal(500, "server_error")],
+    ["the service refuses the answer (400)", refusal(400, "protocol_error")],
+    ["the service can't be reached", new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" })],
+  ])("a failed answer reopens the question and says so (%s)", async (_, error) => {
+    const ctx = await asking();
+    ctx.api.answerQuestion.mockRejectedValueOnce(error);
+
+    await ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v3" });
+
+    expect(ctx.run().questions[0]?.status).toBe("open");
+    expect(ctx.run().questions[0]?.answer).toBeUndefined();
+    expect(ctx.run().actionError).toEqual({ key: "question.failed" });
+    expect(ctx.run().status).toBe("streaming");
+
+    // Trying again sends it and clears the error.
+    await ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v3" });
+    expect(ctx.api.answerQuestion).toHaveBeenCalledTimes(2);
+    expect(statusOf(ctx, "q1")).toBe("answered");
+    expect(ctx.run().actionError).toBeUndefined();
+  });
+
+  it("an answer refused because the run ended leaves no open question", async () => {
+    const ctx = await asking();
+    const posting = deferred();
+    ctx.api.answerQuestion.mockReturnValueOnce(posting.promise);
+
+    const answering = ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v3" });
+    // The run is stopped while the answer is on its way.
+    ctx.feed().push([4, cancelled]);
+    await ctx.done;
+    posting.reject(refusal(409, "run_finished"));
+    await answering;
+
+    expect(ctx.run().status).toBe("cancelled");
+    expect(ctx.run().questions[0]).toMatchObject({ status: "answered", answer: { skipped: true } });
+    expect(ctx.run().questions.some((q) => q.status === "sending")).toBe(false);
+    expect(ctx.run().actionError).toBeUndefined();
+
+    ctx.api.answerQuestion.mockRejectedValueOnce(refusal(409, "run_finished"));
+    await ctx.store.getState().answerQuestion(ctx.localId, "q2", { text: "Annually" });
+    expect(openQuestions(ctx.run())).toEqual([]);
+    expect(ctx.run().actionError).toBeUndefined();
+  });
+
+  it("an answer the service already has (409, not open) counts as answered", async () => {
+    const ctx = await asking();
+    ctx.api.answerQuestion.mockRejectedValueOnce(refusal(409, "protocol_error"));
+
+    await ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v2" });
+
+    expect(ctx.run().questions[0]).toMatchObject({ status: "answered", answer: { optionId: "v2" } });
+    expect(ctx.run().actionError).toBeUndefined();
+  });
+
+  it("skipQuestions skips every open question", async () => {
+    const ctx = await asking();
+
+    await ctx.store.getState().skipQuestions(ctx.localId);
+
+    expect(ctx.api.answerQuestion.mock.calls).toEqual([
+      ["run-1", { questionId: "q1", skipped: true }],
+      ["run-1", { questionId: "q2", skipped: true }],
+    ]);
+    expect(ctx.run().questions.map((q) => [q.status, q.answer])).toEqual([
+      ["answered", { skipped: true }],
+      ["answered", { skipped: true }],
+    ]);
+
+    // Nothing is left to skip.
+    await ctx.store.getState().skipQuestions(ctx.localId);
+    expect(ctx.api.answerQuestion).toHaveBeenCalledTimes(2);
+  });
+
+  it("questions replayed after a reconnect aren't duplicated", async () => {
+    const ctx = await asking();
+    await ctx.store.getState().answerQuestion(ctx.localId, "q1", { optionId: "v3" });
+
+    ctx.feed().push([4, questionEvent("q1", { index: 1, total: 2 })], [5, renewal]);
+    await settle();
+
+    expect(ctx.run().questions.map((q) => [q.questionId, q.status])).toEqual([
+      ["q1", "answered"],
+      ["q2", "open"],
+    ]);
   });
 });

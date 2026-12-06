@@ -6,6 +6,9 @@ export const ENTER_S = 0.45;
 export const RISE_PX = 9;
 export const STAGGER_S = 0.13;
 export const COLLAPSE_S = 0.25;
+/** The question card rises this far from the composer as it fades in. */
+export const QUESTION_RISE_PX = 12;
+export const QUESTION_RISE_S = 0.3;
 
 const INSTANT = { duration: 0 };
 

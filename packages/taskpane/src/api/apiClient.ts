@@ -1,6 +1,7 @@
 import { CounselError } from "@counsel/office-gateway";
 import {
   AgentsResponse,
+  type AnswerRequest,
   ApiError,
   CreateRunResponse,
   ProvidersResponse,
@@ -20,6 +21,8 @@ export interface ApiClient {
    */
   streamEvents(runId: string, opts: { lastEventId?: number; signal: AbortSignal }): AsyncIterable<StreamedEvent>;
   cancelRun(runId: string): Promise<void>;
+  /** Answers one of the run's open clarifying questions. */
+  answerQuestion(runId: string, body: AnswerRequest): Promise<void>;
   getProviders(): Promise<ProvidersResponse>;
   /** The agent catalog. */
   getAgents(): Promise<AgentsResponse>;
@@ -149,6 +152,7 @@ export function createSwitchableApiClient(initial: ApiClient): SwitchableApiClie
     createRun: (req, runOpts) => current.createRun(req, runOpts),
     streamEvents: (runId, streamOpts) => current.streamEvents(runId, streamOpts),
     cancelRun: (runId) => current.cancelRun(runId),
+    answerQuestion: (runId, body) => current.answerQuestion(runId, body),
     getProviders: () => current.getProviders(),
     getAgents: () => current.getAgents(),
   };
@@ -254,6 +258,9 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     async cancelRun(runId) {
       // No body and no JSON content-type: the agent rejects an empty JSON body.
       await send(runUrl(runId, "/cancel"), { method: "POST", headers: auth });
+    },
+    async answerQuestion(runId, body) {
+      await send(runUrl(runId, "/answers"), postJson(body));
     },
     getProviders: () => sendJson(ProvidersResponse, `${baseUrl}/providers`, { headers: auth }),
     getAgents: () => sendJson(AgentsResponse, `${baseUrl}/agents`, { headers: auth }),

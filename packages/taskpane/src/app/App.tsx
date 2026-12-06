@@ -1,14 +1,21 @@
 import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody } from "@fluentui/react-components";
-import type { AgentInfo } from "@counsel/shared";
+import type { AgentInfo, QuestionAnswer } from "@counsel/shared";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { Composer, type ComposerHandle, type ComposerInput } from "../features/composer/Composer";
+import { QuestionCard } from "../features/questions/QuestionCard";
 import { ThreadView } from "../features/thread/ThreadView";
 import { t } from "../strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../thread/suggestionActions";
-import { canStartNewThread, createThreadStore, type ThreadState } from "../thread/threadStore";
+import {
+  canStartNewThread,
+  createThreadStore,
+  openQuestions,
+  type ThreadRun,
+  type ThreadState,
+} from "../thread/threadStore";
 import { PaneHeader } from "./PaneHeader";
 
 const useStyles = makeStyles({
@@ -95,6 +102,11 @@ function useAgents(api: ApiClient, connection: number): readonly AgentInfo[] | u
 const firstPrompt = (state: ThreadState) => state.runs[0]?.prompt;
 const isActive = (state: ThreadState) => state.active;
 const isServiceLost = (state: ThreadState) => state.serviceLost;
+/** The last run while it streams and waits for the lawyer to answer a question. */
+const askingRun = (state: ThreadState): ThreadRun | undefined => {
+  const run = state.runs.at(-1);
+  return run?.status === "streaming" && openQuestions(run).length > 0 ? run : undefined;
+};
 
 type ThreadPaneProps = {
   thread: Thread;
@@ -106,7 +118,8 @@ type ThreadPaneProps = {
 /**
  * The header titled after the thread, the thread, and the composer docked under it. While the service is lost, a
  * banner with Retry sits above the composer and nothing can be sent; everything that only touches the document
- * (apply, discard, show, copy, Reject this run) keeps working.
+ * (apply, discard, show, copy, Reject this run) keeps working. While the run waits for answers, the question card sits
+ * above the composer.
  */
 function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
   const styles = useStyles();
@@ -115,6 +128,7 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
   const canStartNew = useStore(store, canStartNewThread);
   const active = useStore(store, isActive);
   const serviceLost = useStore(store, isServiceLost);
+  const asking = useStore(store, askingRun);
   const [connection, setConnection] = useState(0);
   const agents = useAgents(api, connection);
   const [reconnecting, setReconnecting] = useState(false);
@@ -131,6 +145,28 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
   const stop = useCallback(() => void store.getState().cancel(), [store]);
   const startNewThread = useCallback(() => store.getState().newThread(), [store]);
   const fillComposer = useCallback((prompt: string) => composer.current?.fill(prompt), []);
+
+  // The lawyer's last answer closes the question card: focus moves on to the prompt rather than falling to the page.
+  const refocusComposer = useRef(false);
+  useEffect(() => {
+    if (asking !== undefined || !refocusComposer.current) return;
+    refocusComposer.current = false;
+    composer.current?.focus();
+  }, [asking]);
+  const answered = () => {
+    if (askingRun(store.getState()) === undefined) refocusComposer.current = true;
+  };
+  const answerQuestion = (questionId: string, answer: QuestionAnswer) => {
+    if (asking === undefined) return;
+    void store.getState().answerQuestion(asking.localId, questionId, answer);
+    answered();
+  };
+  const skipQuestions = () => {
+    if (asking === undefined) return;
+    void store.getState().skipQuestions(asking.localId);
+    answered();
+  };
+
   const reconnect = async () => {
     if (reconnecting) return;
     setReconnecting(true);
@@ -163,6 +199,9 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
             </Button>
           </MessageBarActions>
         </MessageBar>
+      )}
+      {asking !== undefined && (
+        <QuestionCard key={asking.localId} run={asking} onAnswer={answerQuestion} onSkipAll={skipQuestions} />
       )}
       <Composer
         ref={composer}
