@@ -19,3 +19,8 @@ test("decideFlag conflicts once the quote is gone", () => {
   expect(decideFlag("renews automatically", "renews automatically")).toBe("ok");
   expect(decideFlag("renews yearly", "renews automatically")).toBe("conflict");
 });
+test("decideOps conflicts rather than writing into a number the lawyer extended", () => {
+  const ops = [{ start: 0, end: 2, insert: "45" }];
+  expect(decideOps({ baseText: "30 days after notice.", live: "130 days after notice.", ops, mode: "reanchor" })).toEqual({ kind: "conflict" });
+  expect(decideOps({ baseText: "30 days after notice.", live: "130 days after notice.", ops, mode: "rebase" })).toEqual({ kind: "conflict" });
+});

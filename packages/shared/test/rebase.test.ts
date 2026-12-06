@@ -37,3 +37,17 @@ test("reanchorOps counts only whole-token matches when falling back", () => {
   const ops = [{ start: 19, end: 21, insert: "45" }];
   expect(reanchorOps("Pay within thirty (30) days.", "Pay in 30 days, due by 2030.", ops)).toEqual([{ start: 7, end: 9, insert: "45" }]);
 });
+test("reanchorOps re-anchors by context where the changed words alone are ambiguous", () => {
+  const b = "Customer pays in 30 days; refunds within 30 days.";
+  const ops = [{ start: 41, end: 43, insert: "45" }];
+  const live = "The customer pays in 30 days; refunds within 30 days.";
+  expect(reanchorOps(b, live, ops)).toEqual([{ start: 45, end: 47, insert: "45" }]);
+});
+test("reanchorOps won't re-anchor into a number the lawyer extended at the paragraph start", () => {
+  const ops = [{ start: 0, end: 2, insert: "45" }];
+  expect(reanchorOps("30 days after notice.", "130 days after notice.", ops)).toBeUndefined();
+});
+test("reanchorOps won't re-anchor into a number the lawyer extended at the paragraph end", () => {
+  const ops = [{ start: 11, end: 14, insert: "450" }];
+  expect(reanchorOps("See Clause 300", "See Clause 3001", ops)).toBeUndefined();
+});
