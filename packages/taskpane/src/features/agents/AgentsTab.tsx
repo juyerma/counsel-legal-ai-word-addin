@@ -21,6 +21,8 @@ const useStyles = makeStyles({
   hidden: { display: "none" },
   title: {
     margin: "4px 0 0",
+    // Focus lands here on Back when the agent opened is no longer listed; it isn't a control.
+    outlineStyle: "none",
     fontFamily: "var(--c-serif)",
     fontSize: "22px",
     fontWeight: tokens.fontWeightRegular,
@@ -112,7 +114,7 @@ export type AgentsTabProps = {
   onRun: (agent: AgentInfo) => void;
   /**
    * An agent's details show in the list's place. The list keeps its search and filter meanwhile, and focus returns to
-   * the agent opened when it shows again.
+   * the agent opened when it shows again (to the title if that agent is no longer listed).
    */
   hidden?: boolean;
 };
@@ -129,6 +131,7 @@ export function AgentsTab({ agents, prefs, canRun, onOpen, onToggleStar, onRun, 
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<AgentFilter>("all");
   const opener = useRef<HTMLElement | null>(null);
+  const title = useRef<HTMLHeadingElement>(null);
 
   const sorted = useMemo(() => [...(agents ?? [])].sort(byName), [agents]);
   const recent = useMemo(() => recentAgents({ agents, prefs }), [agents, prefs]);
@@ -136,9 +139,14 @@ export function AgentsTab({ agents, prefs, canRun, onOpen, onToggleStar, onRun, 
   const browsing = filter === "all" && search === "";
   const matches = sorted.filter((agent) => passesFilter(agent, filter, prefs.starred) && matchesQuery(agent, search));
 
+  // Back to the list: focus returns to the agent opened, or to the title if it's no longer listed (say, unstarred
+  // under Starred), rather than falling to the page.
   const wasHidden = useRef(hidden);
   useEffect(() => {
-    if (wasHidden.current && !hidden && opener.current?.isConnected) opener.current.focus();
+    if (wasHidden.current && !hidden) {
+      if (opener.current?.isConnected) opener.current.focus();
+      else title.current?.focus();
+    }
     wasHidden.current = hidden;
   }, [hidden]);
 
@@ -164,7 +172,7 @@ export function AgentsTab({ agents, prefs, canRun, onOpen, onToggleStar, onRun, 
 
   return (
     <div className={mergeClasses(styles.root, hidden && styles.hidden)} hidden={hidden}>
-      <h2 id={titleId} className={styles.title}>
+      <h2 ref={title} id={titleId} className={styles.title} tabIndex={-1}>
         {t("agents.title")}
       </h2>
       {agents !== undefined && agents.length === 0 && <p className={styles.notice}>{t("agents.unavailable")}</p>}

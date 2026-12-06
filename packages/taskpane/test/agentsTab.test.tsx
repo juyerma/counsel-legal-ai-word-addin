@@ -344,6 +344,33 @@ describe("Agents list", () => {
     expect(onOpen).toHaveBeenCalledWith("key-terms-summary");
   });
 
+  test("hidden Run and star take no taps; hover, focus in the row or starring shows them", async () => {
+    const { store } = await renderTab();
+    // jsdom applies the classes' rules (not :hover): what an un-hovered row's actions do with a tap.
+    const pointerEvents = (name: string) =>
+      getComputedStyle(screen.getByRole("button", { name }).closest("[data-agent-action]")!).pointerEvents;
+    expect(pointerEvents("Run NDA Review")).toBe("none");
+    expect(pointerEvents("Star NDA Review")).toBe("none");
+
+    act(() => store.getState().toggleStar("nda-review"));
+    expect(pointerEvents("Unstar NDA Review")).toBe("auto");
+    expect(pointerEvents("Run NDA Review")).toBe("none");
+
+    // jsdom can't match a state inside a descendant rule, so read the row's rules for its actions on hover and focus.
+    const row = rows("All agents")[0]!;
+    const actionRules = (state: string) =>
+      Array.from(document.styleSheets)
+        .flatMap((sheet) => Array.from(sheet.cssRules))
+        .filter((rule) =>
+          Array.from(row.classList).some((cls) => rule.cssText.startsWith(`.${cls}:${state} [data-agent-action] {`)),
+        )
+        .map((rule) => rule.cssText.replace(/^[^{]*\{\s*|\s*\}$/g, ""))
+        .sort();
+    for (const state of ["hover", "focus-within"]) {
+      expect(actionRules(state)).toEqual(["opacity: 1;", "pointer-events: auto;"]);
+    }
+  });
+
   test("with no agents, it says none are available", async () => {
     await renderTab({ agents: [] });
     expect(
@@ -577,6 +604,20 @@ describe("Run", () => {
     expect(search().value).toBe("nda");
     expect(rowNames("Agents")).toEqual(["NDA Review"]);
     expect(document.activeElement).toBe(screen.getByRole("button", { name: "NDA Review" }));
+  });
+
+  test("Back focuses the page title when the agent opened is no longer listed", async () => {
+    await renderApp();
+    await settle(() => fireEvent.click(tab("Agents")));
+    fireEvent.click(screen.getByRole("button", { name: "Star NDA Review" }));
+    fireEvent.click(pill("Starred"));
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "NDA Review" })));
+    // Unstarred on its page, it leaves the Starred list.
+    fireEvent.click(screen.getByRole("button", { name: "Unstar NDA Review" }));
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Back to agents" })));
+    expect(screen.getByText("No agents match.")).toBeTruthy();
+    expect(document.activeElement).toBe(screen.getByRole("heading", { level: 2, name: "Agents" }));
   });
 
   test("Run starts a new thread when the current one has runs", async () => {

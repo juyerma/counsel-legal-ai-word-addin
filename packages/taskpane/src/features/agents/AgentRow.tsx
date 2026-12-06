@@ -7,6 +7,9 @@ import { t } from "../../strings/t";
 /** The row's actions, as they show on hover and while focus is in the row: over a fade into the row's background. */
 const ACTIONS_SHOWN = { backgroundImage: "linear-gradient(to right, transparent, var(--c-soft) 16px)" };
 
+/** A row action once shown: visible, and it takes clicks and taps. */
+const ACTION_SHOWN = { opacity: 1, pointerEvents: "auto" } as const;
+
 const useStyles = makeStyles({
   row: {
     position: "relative",
@@ -22,8 +25,8 @@ const useStyles = makeStyles({
     ":focus-within": { backgroundColor: "var(--c-soft)" },
     ":hover [data-agent-actions]": ACTIONS_SHOWN,
     ":focus-within [data-agent-actions]": ACTIONS_SHOWN,
-    ":hover [data-agent-action]": { opacity: 1 },
-    ":focus-within [data-agent-action]": { opacity: 1 },
+    ":hover [data-agent-action]": ACTION_SHOWN,
+    ":focus-within [data-agent-action]": ACTION_SHOWN,
   },
   tile: {
     display: "inline-flex",
@@ -86,9 +89,11 @@ const useStyles = makeStyles({
     pointerEvents: "none",
     "@media (hover: none)": { position: "static", flexShrink: 0, transform: "none", paddingLeft: 0 },
   },
-  // Invisible until shown, yet Tab still reaches it, which shows it.
-  action: { display: "inline-flex", opacity: 0, pointerEvents: "auto", "@media (hover: none)": { opacity: 1 } },
-  shown: { opacity: 1 },
+  // Until shown, invisible and untouchable: a tap on an un-hovered row (a touch screen with a mouse too, so not
+  // `hover: none`) is hit-tested before :hover applies, and must open the details, not an unseen Run. Tab still reaches
+  // it, which shows it.
+  action: { display: "inline-flex", opacity: 0, pointerEvents: "none", "@media (hover: none)": ACTION_SHOWN },
+  shown: ACTION_SHOWN,
   run: { minWidth: 0, height: "32px", padding: "0 10px" },
   star: { minWidth: "32px", width: "32px", height: "32px" },
 });
