@@ -1,0 +1,43 @@
+id: key-terms-summary
+name: Key Terms Summary
+category: General
+description: Lists the key terms, each cited
+about: Reads the open document and lists its key commercial terms (effective date, term, renewal, fees, payment, liability cap, survival and governing law), each cited to the paragraph it comes from. Changes nothing.
+hosts: [word, outlook-read]
+produces: [answer]
+needs: []
+starterPrompt: Summarize the key terms of this document.
+instructions:
+  - Read the whole document and change nothing.
+  - List each key term the document states, quoting its words.
+  - Cite the paragraph each term comes from.
+  - Leave out terms the document doesn't state rather than guess.
+mock:
+  steps: ["Read the whole document · {paragraphs} paragraphs", "Collected the key terms"]
+  answer: "Here are the key terms, each cited to its paragraph:\n{terms}"
+  noFindings: "I couldn't find the usual key terms in this document."
+  terms:
+    - id: effective-date
+      label: Effective date
+      match: 'as of ([A-Z][a-z]+ \d{1,2}, \d{4})'
+    - id: term
+      label: Term
+      match: 'continues for (?:an initial term of )?([a-z]+ \(\d+\) years?)'
+    - id: renewal
+      label: Renewal
+      match: '(renews automatically for [^.]+? periods)'
+    - id: fees
+      label: Fees
+      match: '(a monthly fee of \$[\d,]+)'
+    - id: payment
+      label: Payment
+      match: 'pay each invoice (within [a-z-]+ \(\d+\) days of receipt)'
+    - id: liability-cap
+      label: Liability cap
+      match: 'shall not exceed (the fees paid in the [a-z]+ \(\d+\) months preceding the claim)'
+    - id: survival
+      label: Survival
+      match: '(survive for [a-z]+ \(\d+\) years)'
+    - id: governing-law
+      label: Governing law
+      match: 'governed by the laws of (the State of [A-Z][a-z]+(?: [A-Z][a-z]+)*)'

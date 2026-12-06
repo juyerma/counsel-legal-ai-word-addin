@@ -1,0 +1,63 @@
+id: clause-benchmarking
+name: Clause Benchmarking
+category: Transactional
+description: Compares key clauses with the firm's clause bank
+about: Acts as a transactional lawyer benchmarking the open draft's key clauses (limitation of liability, consequential damages and termination) against the approved variants in the clause bank you attach, for the side the firm acts for.
+hosts: [word]
+produces: [suggestions, answer]
+needs:
+  - kind: source
+    label: A clause bank
+    required: true
+    docType: clauseBank
+    question: "Which clause bank should I use?"
+starterPrompt: Benchmark this agreement's key clauses against the attached clause bank.
+instructions:
+  - Treat the open document as the agreement to benchmark.
+  - Ask for the clause bank if none is attached, and which side the firm acts for.
+  - Use the clause bank's variant for the firm's side; flag clauses the agreement lacks.
+  - Keep each edit minimal and cite the clause bank.
+mock:
+  questions:
+    - id: side
+      prompt: "Which side does the firm act for?"
+      default: customer
+      options:
+        - id: customer
+          label: The customer (buyer)
+        - id: supplier
+          label: The supplier (seller)
+  steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
+  answer: "I benchmarked {count} clauses against {source}. Each is drafted below; nothing in the document has changed yet."
+  noFindings: "The key clauses already match {source}."
+  rules:
+    - id: liability-cap-customer
+      title: Cap liability at 12 months' fees (variant A)
+      when:
+        question: side
+        options: [customer]
+      match: 'fees paid in the (six \(6\)) months'
+      replace: twelve (12)
+      rationale: The clause bank's customer-side variant caps liability at twelve months' fees.
+      sourceQuote: "Variant A (customer side): fees paid in the twelve (12) months preceding the claim."
+    - id: liability-cap-supplier
+      kind: flag
+      title: Liability cap matches variant B
+      when:
+        question: side
+        options: [supplier]
+      match: '(fees paid in the six \(6\) months)'
+      rationale: Six months' fees is the clause bank's supplier-side variant. Keep it unless the customer pushes back.
+      sourceQuote: "Variant B (supplier side): fees paid in the six (6) months preceding the claim."
+    - id: consequential-carve-out
+      title: Carve confidentiality and indemnity out of the exclusion
+      match: '(even if advised of their possibility\.)'
+      replace: even if advised of their possibility, except for breaches of confidentiality or of either Party’s indemnification obligations.
+      rationale: The approved exclusion doesn't cover breaches of confidentiality or indemnification obligations.
+      sourceQuote: "Consequential damages: excluded, except for breaches of confidentiality or indemnification obligations."
+    - id: termination-missing
+      kind: flag
+      title: No termination rights
+      match: '^(Term and Renewal)$'
+      rationale: The agreement has no termination for convenience or for cause. The clause bank allows either party to terminate on ninety days' notice.
+      sourceQuote: "Termination for convenience: either Party on ninety (90) days’ written notice."

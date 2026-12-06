@@ -50,8 +50,14 @@ function write(name: string, text: string): void {
 describe("loadAgentCatalog", () => {
   it("loads the shipped catalog", () => {
     const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
-    expect(catalog.list().map((a) => a.id)).toEqual(["term-sheet-conformer"]);
-    expect(catalog.list()[0]).not.toHaveProperty("mock");
+    expect(catalog.list().map((a) => a.id)).toEqual([
+      "clause-benchmarking",
+      "document-review",
+      "key-terms-summary",
+      "nda-review",
+      "term-sheet-conformer",
+    ]);
+    for (const agent of catalog.list()) expect(agent).not.toHaveProperty("mock");
     expect(catalog.get("term-sheet-conformer")?.starterPrompt).toBe(
       "Conform this document to the attached term sheet.",
     );

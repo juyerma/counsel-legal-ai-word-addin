@@ -1,0 +1,42 @@
+id: nda-review
+name: NDA Review
+category: Transactional
+description: Reviews an NDA against the firm's playbook
+about: Acts as a transactional lawyer reviewing a mutual NDA, ours or the other side's. Uses the NDA playbook you attach for the firm's positions on survival, termination, governing law and the other key terms.
+hosts: [word]
+produces: [suggestions, answer]
+needs:
+  - kind: source
+    label: An NDA playbook
+    required: true
+    docType: playbook
+    question: "Which playbook should I use?"
+starterPrompt: Review this NDA against the attached playbook.
+instructions:
+  - Treat the open document as the NDA to review.
+  - Ask for the playbook if none is attached.
+  - Draft a change wherever the NDA departs from a playbook position; flag fallback positions.
+  - Keep each edit minimal and cite the playbook.
+mock:
+  steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
+  answer: "I found {count} points where this NDA departs from {source}. Each is drafted below; nothing in the document has changed yet."
+  noFindings: "This NDA already matches {source}."
+  rules:
+    - id: survival
+      title: Survival to five years
+      match: 'survive for (three \(3\)) years'
+      replace: five (5)
+      rationale: The playbook requires confidentiality obligations to survive five years after the agreement ends.
+      sourceQuote: "Survival: obligations survive for five (5) years after the agreement ends."
+    - id: termination-notice
+      title: Termination notice to 30 days
+      match: 'earlier on (sixty \(60\)) days’ written notice'
+      replace: thirty (30)
+      rationale: The playbook lets either party end the agreement on thirty days' notice.
+      sourceQuote: "Termination: either Party may end the agreement on thirty (30) days’ written notice."
+    - id: governing-law
+      kind: flag
+      title: New York law is the fallback position
+      match: '(governed by the laws of the State of New York)'
+      rationale: The playbook prefers Washington or Delaware law and accepts New York only as a fallback. Confirm before agreeing.
+      sourceQuote: "Governing law: Washington or Delaware preferred; New York is an acceptable fallback."

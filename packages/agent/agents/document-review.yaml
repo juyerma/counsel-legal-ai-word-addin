@@ -1,0 +1,34 @@
+id: document-review
+name: Document Review
+category: General
+description: Checks a draft for inconsistencies and gaps
+about: Acts as a careful reviewer reading the open document on its own terms. Looks for defined terms that are missing or used inconsistently, broken cross-references and missing clauses that an agreement of its kind usually has. Needs no source.
+hosts: [word]
+produces: [suggestions, answer]
+needs: []
+starterPrompt: Review this document for inconsistencies, defined-term problems and missing clauses.
+instructions:
+  - Treat the open document as the draft to review, on its own terms.
+  - Check that each defined term is defined and used consistently.
+  - Flag clauses an agreement of this kind usually has but this one lacks.
+  - Draft an edit only where the fix is clear; flag the rest.
+mock:
+  steps: ["Read the whole document · {paragraphs} paragraphs", "Checked defined terms and cross-references", "Checked for missing clauses"]
+  answer: "I found {count} points to review. Each is drafted below; nothing in the document has changed yet."
+  noFindings: "I didn't find inconsistencies, missing terms or defined-term problems."
+  rules:
+    - id: parties-definition
+      title: Define “Parties”
+      match: '(are each a “Party”)'
+      replace: are each a “Party” and together the “Parties”
+      rationale: The agreement uses “Parties” throughout but defines only “Party”.
+    - id: confidential-information
+      kind: flag
+      title: "“Confidential information” isn't defined"
+      match: '(non-public business information)'
+      rationale: "Section 7 relies on “non-public business information” without a definition or the usual exclusions (public, already known, independently developed)."
+    - id: missing-boilerplate
+      kind: flag
+      title: No notices or assignment clause
+      match: '^(General)$'
+      rationale: Section 10 has governing law and entire agreement but no notices or assignment clause, which a supply agreement usually has.

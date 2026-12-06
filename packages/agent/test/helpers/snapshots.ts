@@ -1,4 +1,7 @@
+import fs from "node:fs";
+import path from "node:path";
 import type { HostInfo, SnapshotParagraph, StartRunRequest, WordSnapshot } from "@counsel/shared";
+import { packageDir } from "../../src/config";
 
 export const host: HostInfo = { app: "word", platform: "Mac", build: "16.0", capabilities: { minimumMet: true } };
 
@@ -77,6 +80,42 @@ export const northwindLike: WordSnapshot = snapshotOf(
     { pid: "nw-31", text: "IN WITNESS WHEREOF, the Parties have signed this Agreement as of the Effective Date." },
   ].map(({ pid, text, ...extra }, ordinal) => paragraph(pid, ordinal, text, extra)),
 );
+
+/** A paragraph of a gateway fixture document, as `packages/office-gateway/src/fake/fixtures/*.json` stores it. */
+interface FixtureParagraph {
+  pid: string;
+  text: string;
+  styleBuiltIn?: string;
+  listLevel?: number;
+  listString?: string;
+  tableNesting?: number;
+  trackedChanges?: boolean;
+  lockedControl?: boolean;
+}
+
+const FIXTURES_DIR = path.join(packageDir, "../office-gateway/src/fake/fixtures");
+const BUILT_IN_HEADING = /^Heading([1-9])$/u;
+
+/**
+ * The gateway fixture document `name` (`northwind-msa`, `mutual-nda`), read from disk and snapshotted as the fake
+ * Word document does, with nothing selected.
+ */
+export function fixtureSnapshot(name: string): WordSnapshot {
+  const file = path.join(FIXTURES_DIR, `${name}.json`);
+  const { paragraphs } = JSON.parse(fs.readFileSync(file, "utf8")) as { paragraphs: FixtureParagraph[] };
+  return snapshotOf(
+    paragraphs.map((p, ordinal) => {
+      const heading = p.styleBuiltIn === undefined ? undefined : BUILT_IN_HEADING.exec(p.styleBuiltIn)?.[1];
+      return paragraph(p.pid, ordinal, p.text, {
+        ...(p.styleBuiltIn !== undefined && p.styleBuiltIn !== "Normal" ? { style: p.styleBuiltIn } : {}),
+        ...(heading === undefined ? {} : { headingLevel: Number(heading) }),
+        ...(p.listLevel === undefined ? {} : { listString: p.listString ?? "", listLevel: p.listLevel }),
+        inTable: (p.tableNesting ?? 0) > 0,
+        flags: { trackedChanges: p.trackedChanges === true, lockedControl: p.lockedControl === true },
+      });
+    }),
+  );
+}
 
 export function startRequest(overrides: Partial<StartRunRequest> = {}): StartRunRequest {
   return { prompt: "What are the payment terms?", sourceIds: [], snapshot: northwindLike, host, ...overrides };

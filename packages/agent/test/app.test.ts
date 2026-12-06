@@ -168,10 +168,16 @@ describe("GET /v1/providers", () => {
 });
 
 describe("GET /v1/agents", () => {
-  it("lists agents without their mock scripts", async () => {
+  it("lists the five agents without their mock scripts", async () => {
     const res = await makeApp().inject({ method: "GET", url: "/v1/agents", headers: auth });
     expect(res.statusCode).toBe(200);
-    expect(AgentsResponse.parse(res.json()).agents[0]?.name).toBe("Term Sheet Conformer");
+    expect(AgentsResponse.parse(res.json()).agents.map((agent) => agent.name)).toEqual([
+      "Clause Benchmarking",
+      "Document Review",
+      "Key Terms Summary",
+      "NDA Review",
+      "Term Sheet Conformer",
+    ]);
     expect(res.body).not.toContain("rules");
   });
 });

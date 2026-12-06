@@ -80,7 +80,7 @@ from the Library to use.
 - In Word: run `npm run fixtures:docx`, open the sample it writes, `test-docs/northwind-supply-msa.docx` (not
   committed), and open Counsel as above.
 
-In the composer, type `@term`, press Enter to pick **Term Sheet Conformer** (its starter prompt fills in), then
+In the composer, type `@conform`, press Enter to pick **Term Sheet Conformer** (its starter prompt fills in), then
 press Enter to send. It asks which term sheet to use: pick **Term Sheet v3**. Expect its steps, a short answer and
 three suggestions:
 

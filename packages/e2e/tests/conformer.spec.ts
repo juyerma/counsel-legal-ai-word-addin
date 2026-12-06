@@ -62,7 +62,8 @@ async function conform(page: Page): Promise<void> {
   const box = page.getByRole("textbox", { name: "Ask Counsel anything" });
   // Read-only until the agent list loads.
   await expect(box).toBeEditable();
-  await box.fill("@term");
+  // "@term" would also match Key Terms Summary, which the menu lists first.
+  await box.fill("@conform");
   await expect(page.getByRole("listbox", { name: "Agents" })).toBeVisible();
   await box.press("Enter");
   await expect(box).toHaveValue(STARTER_PROMPT);
