@@ -169,16 +169,16 @@ describe("enterVariants", () => {
 
 describe("PaneHeader", () => {
   test("New thread is disabled while a run is active", () => {
-    render(<PaneHeader title="Conform the MSA" canStartNew={false} onNewThread={vi.fn()} />);
-    expect(screen.getByRole("heading", { name: "Conform the MSA" })).toBeTruthy();
+    render(<PaneHeader matter={null} showNewThread canStartNew={false} onNewThread={vi.fn()} />);
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "New thread" }).disabled).toBe(true);
   });
 
-  test("shows the default title and starts a new thread when allowed", () => {
+  test("is headed Counsel, holds the matter, and starts a new thread when allowed", () => {
     const onNewThread = vi.fn();
-    render(<PaneHeader canStartNew onNewThread={onNewThread} />);
+    render(<PaneHeader matter={<button>Matter</button>} showNewThread canStartNew onNewThread={onNewThread} />);
 
     expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Matter" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: t("thread.new") }));
     expect(onNewThread).toHaveBeenCalledTimes(1);
   });

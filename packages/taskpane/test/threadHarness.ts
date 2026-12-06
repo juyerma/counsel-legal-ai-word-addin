@@ -17,6 +17,7 @@ import {
 import { vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
 import type { HostContext } from "../src/boot/boot";
+import type { KeyValueStore } from "../src/platform/storage";
 import { createThreadStore } from "../src/thread/threadStore";
 
 export const caps: Capabilities = {
@@ -261,6 +262,20 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     getLibraryDoc: vi.fn<ApiClient["getLibraryDoc"]>(() => Promise.reject(new Error("unused"))),
   } satisfies ApiClient;
   return { api, feed };
+}
+
+/**
+ * The pane's agent prefs store for App-level tests, in memory: under Node 25, Vitest's global `localStorage` is Node's
+ * own (which warns and doesn't work), not jsdom's.
+ */
+export function memoryStore(): KeyValueStore {
+  const values = new Map<string, string>();
+  return {
+    get: (key) => values.get(key),
+    set: (key, value) => {
+      values.set(key, value);
+    },
+  };
 }
 
 /** A fake-mode Word host whose document and editor are both `document`. */

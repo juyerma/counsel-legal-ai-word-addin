@@ -9,7 +9,8 @@ import {
 import type { AgentInfo, RunEvent } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { AGENTS_WAIT_MS, App } from "../src/app/App";
+import { AGENTS_WAIT_MS } from "../src/agents/agentsStore";
+import { App } from "../src/app/App";
 import { ThreadView } from "../src/features/thread/ThreadView";
 import { t } from "../src/strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../src/thread/suggestionActions";
@@ -23,6 +24,7 @@ import {
   fakeHost,
   fakeService,
   liabilitySuggestion,
+  memoryStore,
   paymentSuggestion,
   setupThread,
   suggestionEvent,
@@ -50,7 +52,7 @@ function renderApp(opts: { document?: FakeWordDocument; onReconnect?: () => Prom
   const doc = opts.document ?? createFakeWordDocument(mutualNda);
   const view = render(
     <FluentProvider theme={webLightTheme}>
-      <App host={fakeHost(doc)} api={api} onReconnect={opts.onReconnect} />
+      <App host={fakeHost(doc)} api={api} onReconnect={opts.onReconnect} storage={memoryStore()} />
     </FluentProvider>,
   );
   return { api, feed, doc, view };
@@ -394,7 +396,7 @@ describe("App", () => {
     api.getAgents.mockReturnValueOnce(catalog.promise);
     render(
       <FluentProvider theme={webLightTheme}>
-        <App host={fakeHost(createFakeWordDocument(mutualNda))} api={api} />
+        <App host={fakeHost(createFakeWordDocument(mutualNda))} api={api} storage={memoryStore()} />
       </FluentProvider>,
     );
     await settle();
@@ -413,7 +415,7 @@ describe("App", () => {
     const doc = createFakeWordDocument(mutualNda);
     const view = render(
       <FluentProvider theme={webLightTheme}>
-        <App host={fakeHost(doc)} api={failing.api} />
+        <App host={fakeHost(doc)} api={failing.api} storage={memoryStore()} />
       </FluentProvider>,
     );
     await settle();
@@ -426,7 +428,7 @@ describe("App", () => {
       slow.api.getAgents.mockReturnValueOnce(new Promise(() => undefined));
       render(
         <FluentProvider theme={webLightTheme}>
-          <App host={fakeHost(doc)} api={slow.api} />
+          <App host={fakeHost(doc)} api={slow.api} storage={memoryStore()} />
         </FluentProvider>,
       );
       await act(async () => {
@@ -441,25 +443,6 @@ describe("App", () => {
     } finally {
       vi.useRealTimers();
     }
-  });
-
-  it("the header shows the first run's prompt, in full in its title, until New thread", async () => {
-    const { feed } = renderApp();
-    await settle();
-    expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
-
-    const long = "Summarize the confidentiality obligations and every exception to them in this agreement.";
-    await ask(long);
-    const heading = screen.getByRole("heading", { name: long });
-    expect(heading.getAttribute("title")).toBe(long);
-
-    await settle(() => feed("run-1").push([1, completed]));
-    await ask("And the term?");
-    expect(screen.getByRole("heading", { name: long })).toBeTruthy();
-    await settle(() => feed("run-2").push([1, completed]));
-
-    await settle(() => fireEvent.click(newThread()));
-    expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
   });
 
   it("New thread is disabled while a run is active, and empties the thread", async () => {
@@ -601,6 +584,10 @@ describe("service lost", () => {
     expect(sendButton().disabled).toBe(false);
     expect(document.activeElement).toBe(prompt());
     expect(runBlocks()).toHaveLength(2);
+    // Once the service is back, the pane loads its agents, matters and Library documents again.
+    expect(api.getAgents).toHaveBeenCalledTimes(2);
+    expect(api.getMatters).toHaveBeenCalledTimes(2);
+    expect(api.searchLibrary).toHaveBeenCalledTimes(2);
     await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
     expect(api.createRun).toHaveBeenCalledTimes(3);
     expect(runBlocks()).toHaveLength(3);

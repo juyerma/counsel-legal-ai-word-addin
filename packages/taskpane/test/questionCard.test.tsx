@@ -6,7 +6,15 @@ import { App } from "../src/app/App";
 import { QuestionCard, type QuestionCardProps } from "../src/features/questions/QuestionCard";
 import { t } from "../src/strings/t";
 import type { RunQuestion, ThreadRun } from "../src/thread/threadStore";
-import { askingStep, completed, fakeHost, fakeService, questionEvent, termSheetOptions } from "./threadHarness";
+import {
+  askingStep,
+  completed,
+  fakeHost,
+  fakeService,
+  memoryStore,
+  questionEvent,
+  termSheetOptions,
+} from "./threadHarness";
 
 const question = (questionId: string, init: Partial<RunQuestion> = {}): RunQuestion => ({
   questionId,
@@ -68,7 +76,7 @@ function renderApp() {
   const { api, feed } = fakeService();
   render(
     <FluentProvider theme={webLightTheme}>
-      <App host={fakeHost(createFakeWordDocument(northwindMsa))} api={api} />
+      <App host={fakeHost(createFakeWordDocument(northwindMsa))} api={api} storage={memoryStore()} />
     </FluentProvider>,
   );
   return { api, feed };

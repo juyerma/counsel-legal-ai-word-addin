@@ -9,6 +9,9 @@ export const COLLAPSE_S = 0.25;
 /** The question card rises this far from the composer as it fades in. */
 export const QUESTION_RISE_PX = 12;
 export const QUESTION_RISE_S = 0.3;
+/** Tab content cross-fades with a slide this far toward the tab chosen. */
+export const TAB_S = 0.2;
+export const TAB_SLIDE_PX = 6;
 
 const INSTANT = { duration: 0 };
 

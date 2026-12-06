@@ -1,6 +1,6 @@
 import { encodeSseEvent, type RunEvent } from "@counsel/shared";
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BootGate } from "../src/app/BootGate";
 import { bootHost, loadServiceConfig, type HostContext } from "../src/boot/boot";
 import { t } from "../src/strings/t";
@@ -38,6 +38,10 @@ function configFetch(initialStatus: number) {
   });
   return { state, fetchImpl: fetchImpl as unknown as typeof fetch, calls: fetchImpl.mock.calls };
 }
+
+// The pane keeps agent prefs in local storage; under Node 25, Vitest's global one is Node's own, which warns. Without
+// one the pane keeps them in memory.
+beforeEach(() => vi.stubGlobal("localStorage", undefined));
 
 afterEach(() => {
   cleanup();

@@ -1,12 +1,17 @@
-import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody } from "@fluentui/react-components";
-import type { AgentInfo, QuestionAnswer } from "@counsel/shared";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody, tokens } from "@fluentui/react-components";
+import type { QuestionAnswer } from "@counsel/shared";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { useStore, type StoreApi } from "zustand";
+import { createAgentsStore, type AgentsState } from "../agents/agentsStore";
 import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
+import { createComposerStore, type ComposerState } from "../composer/composerStore";
 import { Composer, type ComposerHandle, type ComposerInput } from "../features/composer/Composer";
 import { QuestionCard } from "../features/questions/QuestionCard";
 import { ThreadView } from "../features/thread/ThreadView";
+import { createLibraryStore, type LibraryState } from "../library/libraryStore";
+import { createMatterStore, type MatterState } from "../matter/matterStore";
+import { createLocalStore, type KeyValueStore } from "../platform/storage";
 import { t } from "../strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../thread/suggestionActions";
 import {
@@ -16,7 +21,9 @@ import {
   type ThreadRun,
   type ThreadState,
 } from "../thread/threadStore";
+import { MatterPicker } from "./MatterPicker";
 import { PaneHeader } from "./PaneHeader";
+import { PaneTabs, TabPanel, type PaneTab } from "./PaneTabs";
 
 const useStyles = makeStyles({
   root: {
@@ -24,11 +31,29 @@ const useStyles = makeStyles({
     flexDirection: "column",
     gap: "8px",
     height: "100vh",
-    padding: "10px 12px 12px",
+    padding: "10px 12px 0",
     boxSizing: "border-box",
+    // Tab content slides sideways as it switches; the pane never scrolls sideways for it.
+    overflowX: "clip",
+  },
+  // The tabs' panels stack in this one cell.
+  content: {
+    display: "grid",
+    gridTemplateRows: "minmax(0, 1fr)",
+    gridTemplateColumns: "minmax(0, 1fr)",
+    flexGrow: 1,
+    minHeight: 0,
   },
   // The thread scrolls edge to edge, so its scrollbar sits at the pane's edge.
   thread: { display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, margin: "0 -12px" },
+  pageTitle: {
+    margin: "4px 0 0",
+    fontFamily: "var(--c-serif)",
+    fontSize: "22px",
+    fontWeight: tokens.fontWeightRegular,
+    lineHeight: "28px",
+    color: "var(--c-ink)",
+  },
 });
 
 export type AppProps = {
@@ -42,6 +67,8 @@ export type AppProps = {
    * into `api`, and rejects while the service is still unavailable. Without it, Retry just lets the lawyer ask again.
    */
   onReconnect?: () => Promise<void>;
+  /** Keeps the lawyer's starred agents and agent usage; the page's local storage by default. */
+  storage?: KeyValueStore;
 };
 
 type Thread = { store: StoreApi<ThreadState>; actions: SuggestionActions };
@@ -67,39 +94,32 @@ function useThread(host: HostContext, api: ApiClient, scenario: string | undefin
   return thread;
 }
 
-const NO_AGENTS: readonly AgentInfo[] = [];
+/** The pane's other stores. Unlike the thread they hold nothing to stop or dispose, so one set lasts the mount. */
+type PaneStores = {
+  agents: StoreApi<AgentsState>;
+  composer: StoreApi<ComposerState>;
+  matter: StoreApi<MatterState>;
+  library: StoreApi<LibraryState>;
+};
 
-/** How long the composer waits for the agent catalog before it lets the lawyer type without it. */
-export const AGENTS_WAIT_MS = 2000;
-
-/**
- * The service's agent catalog: undefined while it loads, for at most `AGENTS_WAIT_MS`; empty if it can't load
- * (asking without an agent still works). A catalog that arrives late still replaces the empty one. A new
- * `connection` (after a reconnect) loads it again, keeping the current one meanwhile.
- */
-function useAgents(api: ApiClient, connection: number): readonly AgentInfo[] | undefined {
-  const [agents, setAgents] = useState<readonly AgentInfo[]>();
-  useEffect(() => {
-    let live = true;
-    const giveUp = () => {
-      if (live) setAgents((current) => current ?? NO_AGENTS);
-    };
-    const timer = setTimeout(giveUp, AGENTS_WAIT_MS);
-    void api
-      .getAgents()
-      .then((response) => {
-        if (live) setAgents(response.agents);
-      }, giveUp)
-      .finally(() => clearTimeout(timer));
-    return () => {
-      live = false;
-      clearTimeout(timer);
-    };
-  }, [api, connection]);
-  return agents;
+function usePaneStores(host: HostContext, api: ApiClient, storage: KeyValueStore | undefined): PaneStores {
+  const [stores] = useState(() => ({
+    agents: createAgentsStore({ api, store: storage ?? createLocalStore() }),
+    composer: createComposerStore(),
+    matter: createMatterStore({ api, settings: host.settings }),
+    library: createLibraryStore({ api }),
+  }));
+  return stores;
 }
 
-const firstPrompt = (state: ThreadState) => state.runs[0]?.prompt;
+/** Loads what the pane lists from the service: the agent catalog, the matters and the Library's documents. */
+function loadCatalogs(stores: PaneStores): void {
+  void stores.agents.getState().load();
+  void stores.matter.getState().load();
+  void stores.library.getState().load();
+}
+
+const catalog = (state: AgentsState) => state.agents;
 const isActive = (state: ThreadState) => state.active;
 const isServiceLost = (state: ThreadState) => state.serviceLost;
 /** The last run while it streams and waits for the lawyer to answer a question. */
@@ -107,30 +127,31 @@ const askingRun = (state: ThreadState): ThreadRun | undefined => {
   const run = state.runs.at(-1);
   return run?.status === "streaming" && openQuestions(run).length > 0 ? run : undefined;
 };
+const isAsking = (state: ThreadState) => askingRun(state) !== undefined;
 
-type ThreadPaneProps = {
+type ThreadsTabProps = {
   thread: Thread;
+  agents: StoreApi<AgentsState>;
   host: HostContext;
-  api: ApiClient;
+  /** The Threads tab is the one shown. */
+  shown: boolean;
   onReconnect: (() => Promise<void>) | undefined;
+  /** A Retry found the service again. */
+  onReconnected: () => void;
 };
 
 /**
- * The header titled after the thread, the thread, and the composer docked under it. While the service is lost, a
- * banner with Retry sits above the composer and nothing can be sent; everything that only touches the document
- * (apply, discard, show, copy, Reject this run) keeps working. While the run waits for answers, the question card sits
- * above the composer.
+ * The thread, and the composer docked under it. While the service is lost, a banner with Retry sits above the
+ * composer and nothing can be sent; everything that only touches the document (apply, discard, show, copy, Reject this
+ * run) keeps working. While the run waits for answers, the question card sits above the composer.
  */
-function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
+function ThreadsTab({ thread, agents: agentsStore, host, shown, onReconnect, onReconnected }: ThreadsTabProps) {
   const styles = useStyles();
   const { store, actions } = thread;
-  const title = useStore(store, firstPrompt);
-  const canStartNew = useStore(store, canStartNewThread);
   const active = useStore(store, isActive);
   const serviceLost = useStore(store, isServiceLost);
   const asking = useStore(store, askingRun);
-  const [connection, setConnection] = useState(0);
-  const agents = useAgents(api, connection);
+  const agents = useStore(agentsStore, catalog);
   const [reconnecting, setReconnecting] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -143,7 +164,6 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
     [store],
   );
   const stop = useCallback(() => void store.getState().cancel(), [store]);
-  const startNewThread = useCallback(() => store.getState().newThread(), [store]);
   const fillComposer = useCallback((prompt: string) => composer.current?.fill(prompt), []);
 
   // The lawyer's last answer closes the question card: focus moves on to the prompt rather than falling to the page.
@@ -181,12 +201,11 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
     // Retry goes away with the banner: focus moves on to the prompt, where the lawyer can send again.
     if (document.activeElement === retryButton.current) composer.current?.focus();
     store.getState().serviceRestored();
-    setConnection((n) => n + 1);
+    onReconnected();
   };
 
   return (
     <>
-      <PaneHeader title={title} canStartNew={canStartNew} onNewThread={startNewThread} />
       <div className={styles.thread}>
         <ThreadView store={store} actions={actions} doc={host.document} onPickPrompt={fillComposer} />
       </div>
@@ -203,10 +222,11 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
       {asking !== undefined && (
         <QuestionCard key={asking.localId} run={asking} onAnswer={answerQuestion} onSkipAll={skipQuestions} />
       )}
+      {/* Hidden with its tab, the composer shows no Stop and leaves Esc to the tab that is shown. */}
       <Composer
         ref={composer}
         agents={agents}
-        active={active}
+        active={active && shown}
         canSend={!serviceLost}
         onSend={send}
         onStop={stop}
@@ -215,17 +235,81 @@ function ThreadPane({ thread, host, api, onReconnect }: ThreadPaneProps) {
   );
 }
 
+type PaneProps = {
+  thread: Thread;
+  stores: PaneStores;
+  host: HostContext;
+  /** The header's matter picker. */
+  matter: ReactNode;
+  onReconnect: (() => Promise<void>) | undefined;
+  onReconnected: () => void;
+};
+
+/** The header, the content of the tab chosen, and the tab bar. Every tab keeps its content while another is shown. */
+function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: PaneProps) {
+  const styles = useStyles();
+  const [tab, setTab] = useState<PaneTab>("threads");
+  const canStartNew = useStore(thread.store, canStartNewThread);
+  const hasOpenQuestion = useStore(thread.store, isAsking);
+  const startNewThread = useCallback(() => thread.store.getState().newThread(), [thread]);
+  return (
+    <>
+      <PaneHeader
+        matter={matter}
+        showNewThread={tab === "threads"}
+        canStartNew={canStartNew}
+        onNewThread={startNewThread}
+      />
+      <div className={styles.content}>
+        <TabPanel tab="threads" selected={tab}>
+          <ThreadsTab
+            thread={thread}
+            agents={stores.agents}
+            host={host}
+            shown={tab === "threads"}
+            onReconnect={onReconnect}
+            onReconnected={onReconnected}
+          />
+        </TabPanel>
+        <TabPanel tab="agents" selected={tab}>
+          <h2 className={styles.pageTitle}>{t("tabs.agents")}</h2>
+        </TabPanel>
+        <TabPanel tab="library" selected={tab}>
+          <h2 className={styles.pageTitle}>{t("tabs.library")}</h2>
+        </TabPanel>
+      </div>
+      <PaneTabs selected={tab} onSelect={setTab} hasOpenQuestion={hasOpenQuestion} />
+    </>
+  );
+}
+
 const noop = () => undefined;
 
-export function App({ host, api, scenario, onReconnect }: AppProps) {
+export function App({ host, api, scenario, onReconnect, storage }: AppProps) {
   const styles = useStyles();
   const thread = useThread(host, api, scenario);
+  const stores = usePaneStores(host, api, storage);
+  // At mount, and again once a Retry finds the service.
+  const reload = useCallback(() => loadCatalogs(stores), [stores]);
+  useEffect(reload, [reload]);
+  const matters = useStore(stores.matter, (state) => state.matters);
+  const matterId = useStore(stores.matter, (state) => state.matterId);
+  const saveFailed = useStore(stores.matter, (state) => state.saveFailed);
+  const selectMatter = useCallback((id: string | undefined) => void stores.matter.getState().select(id), [stores]);
+  const matter = <MatterPicker matters={matters} matterId={matterId} saveFailed={saveFailed} onSelect={selectMatter} />;
   return (
     <main className={styles.root} data-host-mode={host.mode}>
       {thread === undefined ? (
-        <PaneHeader canStartNew={false} onNewThread={noop} />
+        <PaneHeader matter={matter} showNewThread canStartNew={false} onNewThread={noop} />
       ) : (
-        <ThreadPane thread={thread} host={host} api={api} onReconnect={onReconnect} />
+        <Pane
+          thread={thread}
+          stores={stores}
+          host={host}
+          matter={matter}
+          onReconnect={onReconnect}
+          onReconnected={reload}
+        />
       )}
     </main>
   );
