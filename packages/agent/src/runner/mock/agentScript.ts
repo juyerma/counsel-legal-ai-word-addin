@@ -149,19 +149,14 @@ async function gatherSources(ctx: RunContext, script: MockScript, timing: MockTi
   return unmet === undefined ? { sources, answers } : { missing: unmet };
 }
 
-/** The option chosen for `question`: a skipped question counts as its default, typed text as no option. */
-function choiceOf(question: MockQuestion, answer: QuestionAnswer | undefined): string | undefined {
-  if (answer === undefined || "skipped" in answer) return question.default;
-  return "optionId" in answer ? answer.optionId : undefined;
-}
-
-/** A rule without `when` always runs; one with it runs only if its question's choice is one of `when.options`. */
-function applies(rule: MockRule, questions: readonly MockQuestion[], answers: Answers): boolean {
+/**
+ * A rule without `when` always runs; one with it runs only if the option chosen for its question is one of
+ * `when.options`. A skipped or typed answer chooses no option: Counsel never answers for the lawyer.
+ */
+function applies(rule: MockRule, answers: Answers): boolean {
   if (rule.when === undefined) return true;
-  const { question: questionId, options } = rule.when;
-  const question = questions.find((candidate) => candidate.id === questionId);
-  const choice = question === undefined ? undefined : choiceOf(question, answers.get(questionId));
-  return choice !== undefined && options.includes(choice);
+  const answer = answers.get(rule.when.question);
+  return answer !== undefined && "optionId" in answer && rule.when.options.includes(answer.optionId);
 }
 
 /** The pattern's first match in document order: capture group 1 if it took part, else the whole match. */
@@ -312,7 +307,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     (ctx.agent?.instructions ?? []).join("\n"),
     ...sources.map((document) => document.text),
   ].join("\n");
-  const rules = script.rules.filter((rule) => applies(rule, script.questions, answers));
+  const rules = script.rules.filter((rule) => applies(rule, answers));
   const { suggestions, rejected } = buildSuggestions(ctx, rules, sources, context);
   const terms = citeTerms(ctx, script.terms);
   const vars: Vars = {

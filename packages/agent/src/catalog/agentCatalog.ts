@@ -31,7 +31,10 @@ function checkUniqueIds(items: { id: string }[], key: string, noun: string, ctx:
   });
 }
 
-/** A question the script asks in the same round as its source questions. A skipped one counts as its `default`. */
+/**
+ * A question the script asks in the same round as its source questions. It has no default: Counsel never answers for
+ * the lawyer, so a skipped question chooses no option.
+ */
 export const MockQuestion = z
   .strictObject({
     id: z
@@ -44,23 +47,14 @@ export const MockQuestion = z
     prompt: z.string().min(1).max(500),
     options: z.array(z.strictObject(QuestionOption.shape)).min(1).max(8),
     allowFreeText: z.boolean().default(false),
-    default: z.string().min(1).optional(),
   })
-  .superRefine((question, ctx) => {
-    checkUniqueIds(question.options, "options", "option", ctx);
-    if (question.default !== undefined && !question.options.some((option) => option.id === question.default)) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["default"],
-        message: `The default "${question.default}" isn't one of its options.`,
-      });
-    }
-  });
+  .superRefine((question, ctx) => checkUniqueIds(question.options, "options", "option", ctx));
 export type MockQuestion = z.infer<typeof MockQuestion>;
 
 /**
  * `match` is a JS regex source compiled with flag "u". Capture group 1, if present, is the text to change;
- * otherwise the whole match is. With `when`, the rule runs only if that question's answer is one of `options`.
+ * otherwise the whole match is. With `when`, the rule runs only if the option chosen for that question is one of
+ * `options`; a skipped or typed answer chooses none.
  */
 export const MockRule = z
   .strictObject({

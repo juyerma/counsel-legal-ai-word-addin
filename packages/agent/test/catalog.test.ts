@@ -105,7 +105,6 @@ describe("loadAgentCatalog", () => {
         "  questions:",
         "    - id: side",
         "      prompt: Which side?",
-        "      default: buyer",
         "      options: [{ id: buyer, label: The buyer }, { id: seller, label: The seller }]",
         "  terms:",
         "    - { id: fees, label: Fees, match: '(a monthly fee of \\$[\\d,]+)' }",
@@ -122,7 +121,6 @@ describe("loadAgentCatalog", () => {
         {
           id: "side",
           prompt: "Which side?",
-          default: "buyer",
           allowFreeText: false,
           options: [
             { id: "buyer", label: "The buyer" },
@@ -164,11 +162,8 @@ describe("loadAgentCatalog", () => {
       [...sideQuestion, ...gatedFlag("{ question: side, options: [buyer, broker] }")],
       /no option "broker"/,
     ],
-    [
-      "a default that isn't an option",
-      [...sideQuestion, "      default: broker"],
-      /default "broker" isn't one of its options/,
-    ],
+    // Counsel never answers for the lawyer, so a skipped question has no default.
+    ["a question with a default", [...sideQuestion, "      default: buyer"], /Unrecognized key: "default"/],
     ["a duplicate question id", [...sideQuestion, ...sideQuestion.slice(1)], /Duplicate question id "side"/],
     [
       "a question id starting with source-",

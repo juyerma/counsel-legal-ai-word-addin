@@ -266,9 +266,13 @@ describe("Clause Benchmarking", () => {
     });
   });
 
-  it("skipping the side question benchmarks for the customer", async () => {
+  it("skipping the side question leaves out the side's liability cap", async () => {
+    // Counsel never answers for the lawyer: no side, so neither variant's rule runs.
     const h = await benchmark("firm-clause-bank-2026", { skipped: true });
-    expect(suggestionsOf(h)[0]?.title).toBe("Cap liability at 12 months' fees (variant A)");
+    expect(summariesOf(h)).toEqual([
+      ["Carve confidentiality and indemnity out of the exclusion", "edit", "nw-27"],
+      ["No termination rights", "flag", "nw-12"],
+    ]);
   });
 
   it("with the 2022 clause bank, keeps only what it backs", async () => {

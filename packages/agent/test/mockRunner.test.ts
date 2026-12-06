@@ -280,7 +280,6 @@ describe("MockRunner agent scripts", () => {
   const side = {
     id: "side",
     prompt: "Which side does the firm act for?",
-    default: "customer",
     options: [
       { id: "customer", label: "The customer" },
       { id: "supplier", label: "The supplier" },
@@ -353,11 +352,10 @@ describe("MockRunner agent scripts", () => {
     expect(answerOf(customer.events)).toBe("Found 1.");
   });
 
-  it("a skipped question uses its default", async () => {
-    // `side` defaults to the customer; `tone` has no default, so its rule doesn't run.
-    const h = harness({ agent: gated, answers: { "source-1": v3, side: skipped, tone: skipped } });
+  it("a skipped question chooses no option, so the rules it gates don't run", async () => {
+    const h = harness({ agent: gated, answers: { "source-1": v3, side: skipped, tone: { optionId: "firm" } } });
     await runMock(h);
-    expect(suggestionTitles(h.events)).toEqual(["Cap for the customer"]);
+    expect(suggestionTitles(h.events)).toEqual(["Renewal, firmly"]);
   });
 
   it("a required source the Library can't provide ends the run before the script's questions", async () => {

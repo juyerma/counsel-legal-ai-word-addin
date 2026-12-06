@@ -21,7 +21,6 @@ mock:
   questions:
     - id: side
       prompt: "Which side does the firm act for?"
-      default: customer
       options:
         - id: customer
           label: The customer (buyer)
