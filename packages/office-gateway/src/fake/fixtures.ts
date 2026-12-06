@@ -2,7 +2,11 @@ import type { FakeDocument } from "./fakeWordDocument";
 import ndaData from "./fixtures/mutual-nda.json";
 import northwindData from "./fixtures/northwind-msa.json";
 
-/** An original 32-paragraph mutual NDA: a title, a preamble, sections "1." to "9." as level-0 list items, and a signature table. */
+/**
+ * An original 32-paragraph mutual NDA between Northwind Analytics, Inc. and Harbor Lane Robotics Ltd.: a title, a
+ * preamble, sections "1." to "9." as level-0 list items, and a signature table. `npm run fixtures:docx` writes it to
+ * `test-docs/harbor-lane-nda.docx`; fake mode opens it with `?doc=nda`.
+ */
 export const mutualNda: FakeDocument = ndaData;
 
 /**

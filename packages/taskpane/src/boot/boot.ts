@@ -1,14 +1,18 @@
 import {
   CounselError,
   createFakeWordDocument,
+  createMemoryDocumentSettings,
+  createOfficeDocumentSettings,
   createOfficeWordDocument,
   createOfficeWordEditor,
   detectCapabilities,
+  mutualNda,
   northwindMsa,
   readOfficeHost,
   WriteQueue,
   type Capabilities,
   type CapabilityEnv,
+  type DocumentSettingsPort,
   type FakeWordDocument,
   type WordDocumentPort,
   type WordEditorPort,
@@ -25,6 +29,8 @@ export type HostContext = {
   queue: WriteQueue;
   /** Office's theme when known; the components choose their Fluent theme from it. */
   theme: "light" | "dark";
+  /** The open document's settings (saved in the document in Office, in memory in fake mode). */
+  settings: DocumentSettingsPort;
 };
 
 export type ServiceConfig = { apiBase: string; devToken: string };
@@ -55,13 +61,15 @@ export function isOfficeNotLoaded(error: unknown): boolean {
 }
 
 /**
- * Fake mode applies only with `?fake=1`. Without Office.js (its CDN is unreachable, or a plain browser) boot fails:
- * the fake would let Counsel answer about a contract that isn't the open document.
+ * Fake mode applies only with `?fake=1`; it opens the Mutual NDA with `?doc=nda` and the Northwind MSA otherwise.
+ * Without Office.js (its CDN is unreachable, or a plain browser) boot fails: the fake would let Counsel answer about
+ * a contract that isn't the open document.
  */
 export async function bootHost(win: Window): Promise<HostContext> {
   const office = (win as Window & { Office?: typeof Office }).Office;
-  if (new URLSearchParams(win.location.search).get("fake") === "1") {
-    const fakeDocument = createFakeWordDocument(northwindMsa);
+  const params = new URLSearchParams(win.location.search);
+  if (params.get("fake") === "1") {
+    const fakeDocument = createFakeWordDocument(params.get("doc") === "nda" ? mutualNda : northwindMsa);
     win.__counselFake = fakeDocument;
     return {
       mode: "fake",
@@ -70,6 +78,7 @@ export async function bootHost(win: Window): Promise<HostContext> {
       editor: fakeDocument,
       queue: new WriteQueue(),
       theme: "light",
+      settings: createMemoryDocumentSettings(),
     };
   }
 
@@ -84,6 +93,8 @@ export async function bootHost(win: Window): Promise<HostContext> {
   const { env, theme } = await readOfficeHost(office);
   const caps = detectCapabilities(env);
   const queue = new WriteQueue();
+  // Only hosts the pane blocks have no document settings (Outlook, or Office.js in a plain browser).
+  const documentSettings = (office.context as Office.Context | undefined)?.document?.settings;
   return {
     mode: "office",
     caps,
@@ -91,6 +102,10 @@ export async function bootHost(win: Window): Promise<HostContext> {
     editor: createOfficeWordEditor({ caps, queue }),
     queue,
     theme,
+    settings:
+      documentSettings === undefined
+        ? createMemoryDocumentSettings()
+        : createOfficeDocumentSettings(documentSettings),
   };
 }
 

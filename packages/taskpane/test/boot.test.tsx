@@ -11,6 +11,7 @@ type OfficeStub = {
     diagnostics: { version: string };
     requirements: { isSetSupported(name: string, version: string): boolean };
     officeTheme?: { isDarkTheme: boolean };
+    document?: { settings: { get(name: string): unknown } };
   };
 };
 
@@ -62,7 +63,33 @@ describe("bootHost", () => {
       minimumMet: true,
       word: { getTextOptions: true, highlight: true, annotations: true, positions: false },
     });
-    expect((await host.document.captureSnapshot()).paragraphs.length).toBeGreaterThan(0);
+    expect((await host.document.captureSnapshot()).paragraphs[0]?.pid).toBe("nw-01");
+  });
+
+  it("?doc=nda boots the Mutual NDA in fake mode", async () => {
+    setSearch("?fake=1&doc=nda");
+
+    const host = await bootHost(window);
+
+    expect((await host.document.captureSnapshot()).paragraphs[0]?.pid).toBe("nda-01");
+    expect(window.__counselFake?.paragraphText("nda-15")).toContain("two (2) years");
+  });
+
+  it("any other ?doc= boots the Northwind MSA in fake mode", async () => {
+    setSearch("?fake=1&doc=lease");
+
+    const host = await bootHost(window);
+
+    expect((await host.document.captureSnapshot()).paragraphs[0]?.pid).toBe("nw-01");
+  });
+
+  it("keeps document settings in memory in fake mode", async () => {
+    setSearch("?fake=1");
+    const host = await bootHost(window);
+
+    expect(host.settings.get("counsel.matter")).toBeUndefined();
+    await host.settings.set("counsel.matter", "harbor-lane");
+    expect(host.settings.get("counsel.matter")).toBe("harbor-lane");
   });
 
   it("without ?fake=1 and Office.js, fails with boot.officeNotLoaded and never boots the fake", async () => {
@@ -75,12 +102,16 @@ describe("bootHost", () => {
 
   it("uses Office when Office is loaded", async () => {
     installOffice("Word", (name, version) => name === "WordApi" && ["1.6", "1.7"].includes(version));
+    testWindow.Office!.context.document = {
+      settings: { get: (name) => (name === "counsel.matter" ? "harbor-lane" : null) },
+    };
 
     const host = await bootHost(window);
 
     expect(host.mode).toBe("office");
     expect(host.caps).toMatchObject({ host: "word", platform: "Mac", build: "16.0.1", minimumMet: true });
     expect(host.caps.word?.highlight).toBe(false);
+    expect(host.settings.get("counsel.matter")).toBe("harbor-lane");
     expect(window.__counselFake).toBeUndefined();
   });
 });

@@ -86,6 +86,7 @@
   "question.other": "Type something else…",
   "question.skipped": "Skipped",
   "question.failed": "Counsel couldn't send your answer. Try again.",
+  "matter.saveFailed": "Counsel couldn't save the matter in this document. It applies until you close the document.",
   "run.reference": "Reference:",
   "run.failed.tool_timeout": "Word didn't respond in time. Try again.",
   "run.failed.pane_disconnected": "The connection to Word was lost. Try again.",

@@ -29,10 +29,10 @@ npm run dev:fake
 ```
 
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
-with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`), and the agent answers
-with its mock runner. Its scenarios are `happy` (the default),
-`slow` (a slow answer, to try Stop) and `error` (the run fails after its first step); add `&scenario=slow` or
-`&scenario=error` to the URL to try them (fake mode only).
+with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`); add `&doc=nda` for the
+Harbor Lane mutual NDA (`test-docs/harbor-lane-nda.docx`) instead. The agent answers with its mock runner. Its
+scenarios are `happy` (the default), `slow` (a slow answer, to try Stop) and `error` (the run fails after its first
+step); add `&scenario=slow` or `&scenario=error` to the URL to try them (fake mode only).
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 
@@ -53,8 +53,10 @@ npx office-addin-debugging start packages/taskpane/manifests/word.xml desktop --
 
 In Word, open a document and choose **Home → Counsel**.
 
-For a sample to try, `npm run fixtures:docx` writes `test-docs/northwind-supply-msa.docx`, a supply agreement
-generated from the gateway's `northwindMsa` fixture (the .docx itself isn't committed).
+For samples to try, `npm run fixtures:docx` writes `test-docs/northwind-supply-msa.docx`, a supply agreement, and
+`test-docs/harbor-lane-nda.docx`, a mutual NDA, generated from the gateway's `northwindMsa` and `mutualNda` fixtures
+(the .docx files themselves aren't committed). Word ends the NDA with an empty paragraph after its signature table,
+which the fixture doesn't have.
 
 If Word on the web, Edge or Chrome still rejects `https://localhost` (`ERR_CERT_AUTHORITY_INVALID`), the CA is in
 the login keychain without trust settings. Trust it explicitly:

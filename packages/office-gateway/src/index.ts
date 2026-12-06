@@ -2,6 +2,11 @@ export { detectCapabilities, type Capabilities, type CapabilityEnv } from "./cap
 export { readOfficeHost, type OfficeHostInfo } from "./officeHost";
 export { CounselError, toCounselError, type CounselErrorInit, type CounselErrorKind } from "./errors";
 export { WriteQueue, type WriteJob, type WritePriority } from "./queue/writeQueue";
+export {
+  createMemoryDocumentSettings,
+  createOfficeDocumentSettings,
+  type DocumentSettingsPort,
+} from "./settings/documentSettings";
 export { runWord, type RunWordDeps, type WordRunMetrics } from "./word/runWord";
 export type { CitationOutcome, WordDocumentPort } from "./word/documentPort";
 export { createOfficeWordDocument, type OfficeWordDocumentDeps } from "./word/officeWordDocument";

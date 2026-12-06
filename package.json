@@ -16,7 +16,7 @@
     "lint": "eslint .",
     "test": "vitest run",
     "e2e": "npm test -w @counsel/e2e",
-    "fixtures:docx": "node scripts/make-northwind-docx.mjs"
+    "fixtures:docx": "node scripts/make-sample-docx.mjs"
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

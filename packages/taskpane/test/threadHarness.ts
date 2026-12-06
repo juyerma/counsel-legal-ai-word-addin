@@ -1,5 +1,6 @@
 import {
   createFakeWordDocument,
+  createMemoryDocumentSettings,
   northwindMsa,
   WriteQueue,
   type Capabilities,
@@ -261,7 +262,15 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
 
 /** A fake-mode Word host whose document and editor are both `document`. */
 export function fakeHost(document: FakeWordDocument): HostContext {
-  return { mode: "fake", caps, document, editor: document, queue: new WriteQueue(), theme: "light" };
+  return {
+    mode: "fake",
+    caps,
+    document,
+    editor: document,
+    queue: new WriteQueue(),
+    theme: "light",
+    settings: createMemoryDocumentSettings(),
+  };
 }
 
 /**
