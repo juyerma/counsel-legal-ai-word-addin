@@ -1,4 +1,4 @@
-import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody, tokens } from "@fluentui/react-components";
+import { Button, makeStyles, MessageBar, MessageBarActions, MessageBarBody } from "@fluentui/react-components";
 import type { AgentInfo, QuestionAnswer } from "@counsel/shared";
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { useStore, type StoreApi } from "zustand";
@@ -9,6 +9,7 @@ import { createComposerStore, type ComposerState } from "../composer/composerSto
 import { AgentDetails } from "../features/agents/AgentDetails";
 import { AgentsTab } from "../features/agents/AgentsTab";
 import { Composer, type ComposerHandle, type ComposerInput } from "../features/composer/Composer";
+import { LibraryTab } from "../features/library/LibraryTab";
 import { QuestionCard } from "../features/questions/QuestionCard";
 import { ThreadView } from "../features/thread/ThreadView";
 import { createLibraryStore, type LibraryState } from "../library/libraryStore";
@@ -48,14 +49,6 @@ const useStyles = makeStyles({
   },
   // The thread scrolls edge to edge, so its scrollbar sits at the pane's edge.
   thread: { display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0, margin: "0 -12px" },
-  pageTitle: {
-    margin: "4px 0 0",
-    fontFamily: "var(--c-serif)",
-    fontSize: "22px",
-    fontWeight: tokens.fontWeightRegular,
-    lineHeight: "28px",
-    color: "var(--c-ink)",
-  },
 });
 
 export type AppProps = {
@@ -125,6 +118,7 @@ const catalog = (state: AgentsState) => state.agents;
 const agentPrefs = (state: AgentsState) => state.prefs;
 const libraryDocs = (state: LibraryState) => state.docs;
 const documentMatter = (state: MatterState) => state.matterId;
+const libraryMatters = (state: MatterState) => state.matters;
 const isActive = (state: ThreadState) => state.active;
 const isServiceLost = (state: ThreadState) => state.serviceLost;
 /** The last run while it streams and waits for the lawyer to answer a question. */
@@ -304,6 +298,7 @@ type PaneProps = {
   thread: Thread;
   stores: PaneStores;
   host: HostContext;
+  api: ApiClient;
   /** The header's matter picker. */
   matter: ReactNode;
   onReconnect: (() => Promise<void>) | undefined;
@@ -315,9 +310,11 @@ type PaneProps = {
  * Running an agent from the Agents tab opens Threads (a new thread if this one has runs) with the agent chip and its
  * starter prompt in the composer, which takes focus.
  */
-function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: PaneProps) {
+function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }: PaneProps) {
   const styles = useStyles();
   const [tab, setTab] = useState<PaneTab>("threads");
+  const matters = useStore(stores.matter, libraryMatters);
+  const matterId = useStore(stores.matter, documentMatter);
   const canStartNew = useStore(thread.store, canStartNewThread);
   const hasOpenQuestion = useStore(thread.store, isAsking);
   const startNewThread = useCallback(() => thread.store.getState().newThread(), [thread]);
@@ -364,7 +361,7 @@ function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: Pane
           <AgentsPanel stores={stores} canRun={canStartNew} onRun={runAgent} />
         </TabPanel>
         <TabPanel tab="library" selected={tab}>
-          <h2 className={styles.pageTitle}>{t("tabs.library")}</h2>
+          <LibraryTab api={api} composer={stores.composer} matterId={matterId} matters={matters} />
         </TabPanel>
       </div>
       <PaneTabs selected={tab} onSelect={setTab} hasOpenQuestion={hasOpenQuestion} />
@@ -395,6 +392,7 @@ export function App({ host, api, scenario, onReconnect, storage }: AppProps) {
           thread={thread}
           stores={stores}
           host={host}
+          api={api}
           matter={matter}
           onReconnect={onReconnect}
           onReconnected={reload}

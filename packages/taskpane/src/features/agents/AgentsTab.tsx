@@ -1,9 +1,10 @@
-import { Input, makeStyles, mergeClasses, ToggleButton, tokens } from "@fluentui/react-components";
-import { Checkmark16Regular, Search16Regular } from "@fluentui/react-icons";
+import { Input, makeStyles, mergeClasses, tokens } from "@fluentui/react-components";
+import { Search16Regular } from "@fluentui/react-icons";
 import type { AgentInfo } from "@counsel/shared";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { recentAgents, type AgentPrefs } from "../../agents/agentsStore";
 import { t, type StringKey } from "../../strings/t";
+import { FilterPill } from "../shared/FilterPill";
 import { AgentRow } from "./AgentRow";
 
 const useStyles = makeStyles({
@@ -30,36 +31,6 @@ const useStyles = makeStyles({
     color: "var(--c-ink)",
   },
   pills: { display: "flex", flexWrap: "wrap", gap: "6px" },
-  pill: {
-    minWidth: 0,
-    minHeight: "32px",
-    padding: "0 12px",
-    border: "1px solid var(--c-line)",
-    borderRadius: "999px",
-    backgroundColor: "var(--c-surface)",
-    color: "var(--c-ink)",
-    fontSize: "13px",
-    fontWeight: 400,
-    ":hover": { backgroundColor: "var(--c-soft)", border: "1px solid var(--c-line)", color: "var(--c-ink)" },
-    ":hover:active": { backgroundColor: "var(--c-line)", border: "1px solid var(--c-line)", color: "var(--c-ink)" },
-  },
-  // Not by colour alone: the chosen pill also has a check and is pressed.
-  pillChosen: {
-    border: "1px solid var(--c-primary)",
-    backgroundColor: "var(--c-primary)",
-    color: "var(--c-on-primary)",
-    fontWeight: 600,
-    ":hover": {
-      border: "1px solid var(--c-primary)",
-      backgroundColor: "var(--c-primary)",
-      color: "var(--c-on-primary)",
-    },
-    ":hover:active": {
-      border: "1px solid var(--c-primary)",
-      backgroundColor: "var(--c-primary)",
-      color: "var(--c-on-primary)",
-    },
-  },
   section: { display: "flex", flexDirection: "column", gap: "2px" },
   heading: {
     margin: "6px 0 2px",
@@ -186,21 +157,11 @@ export function AgentsTab({ agents, prefs, canRun, onOpen, onToggleStar, onRun, 
             onChange={(_, data) => setQuery(data.value)}
           />
           <div className={styles.pills} role="group" aria-label={t("agents.filters")}>
-            {FILTERS.map((value) => {
-              const chosen = value === filter;
-              return (
-                <ToggleButton
-                  key={value}
-                  className={mergeClasses(styles.pill, chosen && styles.pillChosen)}
-                  shape="circular"
-                  checked={chosen}
-                  icon={chosen ? <Checkmark16Regular /> : undefined}
-                  onClick={() => setFilter(value)}
-                >
-                  {t(FILTER_LABELS[value])}
-                </ToggleButton>
-              );
-            })}
+            {FILTERS.map((value) => (
+              <FilterPill key={value} chosen={value === filter} onClick={() => setFilter(value)}>
+                {t(FILTER_LABELS[value])}
+              </FilterPill>
+            ))}
           </div>
           {browsing ? (
             <>

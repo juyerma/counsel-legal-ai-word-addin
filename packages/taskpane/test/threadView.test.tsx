@@ -665,10 +665,11 @@ describe("service lost", () => {
     expect(sendButton().disabled).toBe(false);
     expect(document.activeElement).toBe(prompt());
     expect(runBlocks()).toHaveLength(2);
-    // Once the service is back, the pane loads its agents, matters and Library documents again.
+    // Once the service is back, the pane loads its agents, matters and Library documents again (the Library tab's own
+    // search, at mount, is the third search).
     expect(api.getAgents).toHaveBeenCalledTimes(2);
     expect(api.getMatters).toHaveBeenCalledTimes(2);
-    expect(api.searchLibrary).toHaveBeenCalledTimes(2);
+    expect(api.searchLibrary).toHaveBeenCalledTimes(3);
     await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
     expect(api.createRun).toHaveBeenCalledTimes(3);
     expect(runBlocks()).toHaveLength(3);

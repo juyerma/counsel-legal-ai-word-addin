@@ -1,8 +1,9 @@
 import { Button, makeStyles, mergeClasses, ToggleButton, Tooltip } from "@fluentui/react-components";
 import { Play16Filled, StarFilled, StarRegular } from "@fluentui/react-icons";
 import type { AgentInfo } from "@counsel/shared";
-import { useId, useRef, useState, type MouseEvent, type ReactElement } from "react";
+import { useId, useRef, type MouseEvent, type ReactElement } from "react";
 import { t } from "../../strings/t";
+import { DisabledReason } from "../shared/DisabledReason";
 
 /** The row's actions, as they show on hover and while focus is in the row: over a fade into the row's background. */
 const ACTIONS_SHOWN = { backgroundImage: "linear-gradient(to right, transparent, var(--c-soft) 16px)" };
@@ -117,22 +118,10 @@ export type RunReasonProps = {
 
 /** Says why Run is unavailable while a run is active; nothing otherwise. */
 export function RunReason({ busy, children }: RunReasonProps) {
-  const [visible, setVisible] = useState(false);
-  // A pointer or focus that arrived before the run started doesn't show the reason once it does.
-  const [wasBusy, setWasBusy] = useState(busy);
-  if (busy !== wasBusy) {
-    setWasBusy(busy);
-    setVisible(false);
-  }
   return (
-    <Tooltip
-      content={t("agent.runBusy")}
-      relationship={busy ? "description" : "inaccessible"}
-      visible={busy && visible}
-      onVisibleChange={(_, data) => setVisible(busy && data.visible)}
-    >
+    <DisabledReason disabled={busy} reason={t("agent.runBusy")}>
       {children}
-    </Tooltip>
+    </DisabledReason>
   );
 }
 
