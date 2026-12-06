@@ -13,6 +13,7 @@ import type {
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { correlationIdOf, isServiceLost, type ApiClient, type ApiErrorDebug } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
+import type { SourceRef } from "../composer/composerStore";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
 import { hasString } from "../strings/t";
 
@@ -68,6 +69,8 @@ export type ThreadRun = {
   runId?: string;
   prompt: string;
   agent?: AgentInfo;
+  /** The Library documents attached to the prompt, in the order they were added. */
+  sources: SourceRef[];
   status: RunStatus;
   steps: RunStep[];
   answer: string;
@@ -91,6 +94,9 @@ export type ThreadRun = {
   actionError?: RunError;
 };
 
+/** What the lawyer sends: the prompt, the agent chosen, the attached documents and the document's matter. */
+export type SendInput = { prompt: string; agent?: AgentInfo; sources?: SourceRef[]; matterId?: string };
+
 export type ThreadState = {
   /** Oldest first. */
   runs: ThreadRun[];
@@ -107,11 +113,11 @@ export type ThreadState = {
    */
   actionsBusy: boolean;
   /**
-   * Captures the whole document and starts a run on it after the thread's earlier runs. Throws while a run is
-   * active. The promise settles once the run stops streaming and never rejects: failures land in the run's `status`
-   * and `error`.
+   * Captures the whole document and starts a run on it after the thread's earlier runs, with the sources' ids and the
+   * matter. Throws while a run is active. The promise settles once the run stops streaming and never rejects: failures
+   * land in the run's `status` and `error`.
    */
-  send(input: { prompt: string; agent?: AgentInfo }): Promise<void>;
+  send(input: SendInput): Promise<void>;
   /**
    * Asks the agent to cancel the active run; its `status` becomes `cancelled` when `run.cancelled` arrives. During
    * the snapshot capture nothing has been sent yet, so the run ends `cancelled` without creating it. If the request
@@ -334,7 +340,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       }
     };
 
-    const run = async (s: Session, input: { prompt: string; agent?: AgentInfo }): Promise<void> => {
+    const run = async (s: Session, input: SendInput): Promise<void> => {
       try {
         const snapshot = await host.document.captureSnapshot();
         if (s.ended) return;
@@ -349,8 +355,9 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
         const { runId } = await api.createRun(
           {
             ...(input.agent === undefined ? {} : { agentId: input.agent.id }),
+            ...(input.matterId === undefined ? {} : { matterId: input.matterId }),
             prompt: input.prompt,
-            sourceIds: [],
+            sourceIds: (input.sources ?? []).map((source) => source.id),
             snapshot,
             host: hostInfo(host.caps),
           },
@@ -443,6 +450,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           localId,
           prompt: input.prompt,
           ...(input.agent === undefined ? {} : { agent: input.agent }),
+          sources: input.sources ?? [],
           status: "starting",
           steps: [],
           answer: "",

@@ -53,6 +53,7 @@ const runWith = (suggestions: SuggestionItem[], patch: Partial<ThreadRun> = {}):
   localId: RUN,
   runId: "run-1",
   prompt: "Conform this document.",
+  sources: [],
   status: "completed",
   steps: [],
   answer: "",

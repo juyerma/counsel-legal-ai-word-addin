@@ -9,6 +9,8 @@ import {
 import {
   compileQuotedEdit,
   type AgentInfo,
+  type LibraryDocSummary,
+  type LibrarySearchResult,
   type QuestionEvent,
   type QuestionOption,
   type RunEvent,
@@ -17,6 +19,7 @@ import {
 import { vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
 import type { HostContext } from "../src/boot/boot";
+import type { SourceRef } from "../src/composer/composerStore";
 import type { KeyValueStore } from "../src/platform/storage";
 import { createThreadStore } from "../src/thread/threadStore";
 
@@ -158,6 +161,89 @@ export const conformer: AgentInfo = {
   starterPrompt: "Conform this document to the attached term sheet.",
   instructions: [],
 };
+
+/** A Library document as the service lists it, with an empty snippet. */
+const libraryDoc = (doc: LibraryDocSummary): LibrarySearchResult => ({ ...doc, snippet: { text: "", marks: [] } });
+
+export const termSheetV3 = libraryDoc({
+  id: "northwind-term-sheet-v3",
+  title: "Term Sheet v3",
+  fileName: "Term Sheet v3.pdf",
+  matter: "northwind",
+  type: "termSheet",
+  date: "2026-11-20",
+});
+export const termSheetV2 = libraryDoc({
+  id: "northwind-term-sheet-v2",
+  title: "Term Sheet v2",
+  fileName: "Term Sheet v2.pdf",
+  matter: "northwind",
+  type: "termSheet",
+  date: "2026-10-30",
+});
+
+/**
+ * Eight of the Library's documents (their real ids, names and dates), listed as the service lists them: by matter
+ * (Northwind, Harbor Lane, then the firm's), then by title.
+ */
+export const libraryDocs: LibrarySearchResult[] = [
+  libraryDoc({
+    id: "northwind-pricing-email",
+    title: "Fairway Foods pricing email",
+    fileName: "RE Fairway pricing.msg",
+    matter: "northwind",
+    type: "other",
+    date: "2026-11-18",
+  }),
+  libraryDoc({
+    id: "northwind-msa-playbook-buy",
+    title: "Supply MSA playbook (buy-side)",
+    fileName: "Supply MSA playbook (buy-side).docx",
+    matter: "northwind",
+    type: "playbook",
+    date: "2026-06-01",
+  }),
+  termSheetV2,
+  termSheetV3,
+  libraryDoc({
+    id: "harbor-lane-call-notes",
+    title: "Harbor Lane intro call notes",
+    fileName: "Harbor Lane call notes.docx",
+    matter: "harbor-lane",
+    type: "other",
+    date: "2026-02-20",
+  }),
+  libraryDoc({
+    id: "harbor-lane-nda-2024",
+    title: "Northwind Analytics NDA 2024 (signed)",
+    fileName: "Northwind Analytics NDA 2024.pdf",
+    matter: "harbor-lane",
+    type: "precedent",
+    date: "2024-05-02",
+  }),
+  libraryDoc({
+    id: "firm-clause-bank-2026",
+    title: "Clause bank (2026)",
+    fileName: "Clause bank 2026.docx",
+    type: "clauseBank",
+    date: "2026-04-01",
+  }),
+  libraryDoc({
+    id: "firm-mutual-nda-playbook",
+    title: "Mutual NDA playbook",
+    fileName: "Mutual NDA playbook.docx",
+    type: "playbook",
+    date: "2026-01-15",
+  }),
+];
+
+/** The source chip a Library document becomes. */
+export const sourceOf = ({ id, title, fileName, type }: LibrarySearchResult): SourceRef => ({
+  id,
+  title,
+  fileName,
+  type,
+});
 
 /** The pid's place in the Northwind MSA. */
 export function ordinalOf(pid: string): number {

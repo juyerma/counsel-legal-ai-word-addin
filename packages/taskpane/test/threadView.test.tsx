@@ -2,6 +2,7 @@ import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import {
   CounselError,
   createFakeWordDocument,
+  createMemoryDocumentSettings,
   mutualNda,
   northwindMsa,
   type FakeWordDocument,
@@ -24,10 +25,14 @@ import {
   fakeHost,
   fakeService,
   liabilitySuggestion,
+  libraryDocs,
   memoryStore,
   paymentSuggestion,
   setupThread,
+  sourceOf,
   suggestionEvent,
+  termSheetV2,
+  termSheetV3,
 } from "./threadHarness";
 
 const step = (stepId: string, label: string, status: "started" | "done" | "failed"): RunEvent => ({
@@ -134,6 +139,20 @@ describe("ThreadView", () => {
     expect(within(first!).getByTestId("answer").textContent).toBe("First answer.");
     expect(within(within(second!).getByTestId("user-message")).getByText("And the renewal?")).toBeTruthy();
     expect(within(second!).queryByText("Term Sheet Conformer")).toBeNull();
+  });
+
+  it("the user message shows the agent and source chips", async () => {
+    const { store } = renderThreadView();
+    const sources = [sourceOf(termSheetV3), sourceOf(termSheetV2)];
+    await settle(() => void store.getState().send({ prompt: "Conform this document.", agent: conformer, sources }));
+
+    const message = screen.getByTestId("user-message");
+    expect(within(message).getByText("Term Sheet Conformer")).toBeTruthy();
+    expect(within(message).getByText("Term Sheet v3.pdf")).toBeTruthy();
+    expect(within(message).getByText("Term Sheet v2.pdf")).toBeTruthy();
+    expect(within(message).getByText("Conform this document.")).toBeTruthy();
+    // Not removable once sent.
+    expect(within(message).queryAllByRole("button")).toEqual([]);
   });
 
   it("a blinking caret follows the answer only while it streams", async () => {
@@ -406,7 +425,69 @@ describe("App", () => {
     expect(prompt().readOnly).toBe(false);
     act(() => prompt().focus());
     fireEvent.change(prompt(), { target: { value: "@term" } });
-    expect(screen.getByRole("listbox", { name: "Agents" })).toBeTruthy();
+    expect(screen.getByRole("listbox", { name: "Agents and documents" })).toBeTruthy();
+  });
+
+  it("send passes the agent, sources and matter, then clears the composer", async () => {
+    const { api, feed } = fakeService();
+    api.getMatters.mockResolvedValue({ matters: [{ id: "northwind", name: "Northwind · Supply MSA" }] });
+    api.searchLibrary.mockResolvedValue({ results: libraryDocs });
+    const host = {
+      ...fakeHost(createFakeWordDocument(northwindMsa)),
+      settings: createMemoryDocumentSettings({ "counsel.matter": "northwind" }),
+    };
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <App host={host} api={api} storage={memoryStore()} />
+      </FluentProvider>,
+    );
+    await settle();
+    act(() => prompt().focus());
+    fireEvent.change(prompt(), { target: { value: "@term" } });
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    fireEvent.click(screen.getByRole("button", { name: "Add an agent or document" }));
+    fireEvent.click(screen.getByRole("option", { name: "Term Sheet v3.pdf" }));
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+
+    expect(api.createRun.mock.calls[0]?.[0]).toMatchObject({
+      agentId: "term-sheet-conformer",
+      prompt: "Conform this document to the attached term sheet.",
+      sourceIds: ["northwind-term-sheet-v3"],
+      matterId: "northwind",
+    });
+    expect(prompt().value).toBe("");
+    expect(screen.queryByRole("button", { name: /^Remove / })).toBeNull();
+    const message = screen.getByTestId("user-message");
+    expect(within(message).getByText("Term Sheet Conformer")).toBeTruthy();
+    expect(within(message).getByText("Term Sheet v3.pdf")).toBeTruthy();
+    await settle(() => feed().push([1, completed]));
+  });
+
+  it("sending records the agent's run", async () => {
+    const { api, feed } = fakeService();
+    const storage = memoryStore();
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <App host={fakeHost(createFakeWordDocument(mutualNda))} api={api} storage={storage} />
+      </FluentProvider>,
+    );
+    await settle();
+    const runsOf = (id: string): unknown => {
+      const stored = storage.get("counsel.agents.v1");
+      return stored === undefined ? undefined : (JSON.parse(stored) as { usage: Record<string, { runs: number }> }).usage[id]?.runs;
+    };
+
+    act(() => prompt().focus());
+    fireEvent.change(prompt(), { target: { value: "@term" } });
+    fireEvent.keyDown(prompt(), { key: "Enter" });
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+    expect(runsOf("term-sheet-conformer")).toBe(1);
+    await settle(() => feed("run-1").push([1, completed]));
+
+    // A prompt without an agent counts no agent's run.
+    await ask();
+    expect(api.createRun).toHaveBeenCalledTimes(2);
+    expect(runsOf("term-sheet-conformer")).toBe(1);
   });
 
   it("the composer doesn't wait for a catalog that fails or is slow", async () => {

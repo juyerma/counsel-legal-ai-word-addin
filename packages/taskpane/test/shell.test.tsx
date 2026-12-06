@@ -6,7 +6,7 @@ import {
   type DocumentSettingsPort,
 } from "@counsel/office-gateway";
 import type { Matter } from "@counsel/shared";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { App } from "../src/app/App";
 import { t } from "../src/strings/t";
@@ -161,6 +161,8 @@ describe("tabs", () => {
     await settle(() => fireEvent.click(tab("Agents")));
     await settle(() => fireEvent.keyDown(document.body, { key: "Escape" }));
     expect(api.cancelRun).not.toHaveBeenCalled();
+    // The hidden composer still shows the run as active (no Send flashing in as its tab fades out).
+    expect(within(panel("Threads")).getByRole("button", { name: t("composer.stop"), hidden: true })).toBeTruthy();
 
     await settle(() => fireEvent.click(tab("Threads")));
     expect(screen.getByRole("button", { name: t("composer.stop") })).toBeTruthy();

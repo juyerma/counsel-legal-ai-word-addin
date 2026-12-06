@@ -120,6 +120,8 @@ function loadCatalogs(stores: PaneStores): void {
 }
 
 const catalog = (state: AgentsState) => state.agents;
+const libraryDocs = (state: LibraryState) => state.docs;
+const documentMatter = (state: MatterState) => state.matterId;
 const isActive = (state: ThreadState) => state.active;
 const isServiceLost = (state: ThreadState) => state.serviceLost;
 /** The last run while it streams and waits for the lawyer to answer a question. */
@@ -131,7 +133,7 @@ const isAsking = (state: ThreadState) => askingRun(state) !== undefined;
 
 type ThreadsTabProps = {
   thread: Thread;
-  agents: StoreApi<AgentsState>;
+  stores: PaneStores;
   host: HostContext;
   /** The Threads tab is the one shown. */
   shown: boolean;
@@ -143,15 +145,18 @@ type ThreadsTabProps = {
 /**
  * The thread, and the composer docked under it. While the service is lost, a banner with Retry sits above the
  * composer and nothing can be sent; everything that only touches the document (apply, discard, show, copy, Reject this
- * run) keeps working. While the run waits for answers, the question card sits above the composer.
+ * run) keeps working. While the run waits for answers, the question card sits above the composer. Once a run starts,
+ * the composer empties and the run counts toward its agent's usage.
  */
-function ThreadsTab({ thread, agents: agentsStore, host, shown, onReconnect, onReconnected }: ThreadsTabProps) {
+function ThreadsTab({ thread, stores, host, shown, onReconnect, onReconnected }: ThreadsTabProps) {
   const styles = useStyles();
   const { store, actions } = thread;
   const active = useStore(store, isActive);
   const serviceLost = useStore(store, isServiceLost);
   const asking = useStore(store, askingRun);
-  const agents = useStore(agentsStore, catalog);
+  const agents = useStore(stores.agents, catalog);
+  const docs = useStore(stores.library, libraryDocs);
+  const matterId = useStore(stores.matter, documentMatter);
   const [reconnecting, setReconnecting] = useState(false);
   const composer = useRef<ComposerHandle>(null);
   const retryButton = useRef<HTMLButtonElement>(null);
@@ -159,12 +164,23 @@ function ThreadsTab({ thread, agents: agentsStore, host, shown, onReconnect, onR
   const send = useCallback(
     (input: ComposerInput) => {
       const state = store.getState();
-      if (!state.active && !state.serviceLost) void state.send(input);
+      if (state.active || state.serviceLost) return;
+      const { matterId: current } = stores.matter.getState();
+      void state.send(current === undefined ? input : { ...input, matterId: current });
+      stores.composer.getState().reset();
+      if (input.agent !== undefined) stores.agents.getState().recordRun(input.agent.id);
     },
-    [store],
+    [store, stores],
   );
   const stop = useCallback(() => void store.getState().cancel(), [store]);
-  const fillComposer = useCallback((prompt: string) => composer.current?.fill(prompt), []);
+  // A prompt pill replaces the prompt (the chips stay) and focuses it.
+  const fillComposer = useCallback(
+    (prompt: string) => {
+      stores.composer.getState().setText(prompt);
+      composer.current?.focus();
+    },
+    [stores],
+  );
 
   // The lawyer's last answer closes the question card: focus moves on to the prompt rather than falling to the page.
   const refocusComposer = useRef(false);
@@ -222,11 +238,15 @@ function ThreadsTab({ thread, agents: agentsStore, host, shown, onReconnect, onR
       {asking !== undefined && (
         <QuestionCard key={asking.localId} run={asking} onAnswer={answerQuestion} onSkipAll={skipQuestions} />
       )}
-      {/* Hidden with its tab, the composer shows no Stop and leaves Esc to the tab that is shown. */}
+      {/* Hidden with its tab, the composer leaves Esc to the tab that is shown. */}
       <Composer
         ref={composer}
+        store={stores.composer}
         agents={agents}
-        active={active && shown}
+        docs={docs}
+        matterId={matterId}
+        active={active}
+        listensForEsc={shown}
         canSend={!serviceLost}
         onSend={send}
         onStop={stop}
@@ -264,7 +284,7 @@ function Pane({ thread, stores, host, matter, onReconnect, onReconnected }: Pane
         <TabPanel tab="threads" selected={tab}>
           <ThreadsTab
             thread={thread}
-            agents={stores.agents}
+            stores={stores}
             host={host}
             shown={tab === "threads"}
             onReconnect={onReconnect}

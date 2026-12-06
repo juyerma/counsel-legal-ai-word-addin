@@ -7,6 +7,7 @@ import { t } from "../../strings/t";
 import { enterFrom, enterVariants, staggerVariants } from "../../theme/motion";
 import { usePrefersReducedMotion } from "../../theme/reducedMotion";
 import { AgentChip } from "../composer/AgentChip";
+import { SourceChip } from "../composer/SourceChip";
 import { SuggestionsCard } from "../suggestions/SuggestionsCard";
 import { Answer } from "./Answer";
 import { StepsList } from "./StepsList";
@@ -25,6 +26,7 @@ const useStyles = makeStyles({
     borderRadius: "var(--c-radius-card)",
     backgroundColor: "var(--c-soft)",
   },
+  chips: { display: "flex", flexWrap: "wrap", gap: "6px", maxWidth: "100%" },
   prompt: {
     margin: 0,
     color: "var(--c-ink)",
@@ -73,8 +75,9 @@ export type RunBlockProps = {
 };
 
 /**
- * One run in the thread: the lawyer's message (agent chip and prompt), the agent's steps, the questions it asked with
- * their answers, the streamed answer with its citations, and the suggestions card. Each part enters as it arrives.
+ * One run in the thread: the lawyer's message (agent chip, source chips and prompt), the agent's steps, the questions
+ * it asked with their answers, the streamed answer with its citations, and the suggestions card. Each part enters as it
+ * arrives.
  */
 export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const styles = useStyles();
@@ -93,7 +96,14 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
       animate="visible"
     >
       <motion.div className={styles.message} data-testid="user-message" variants={part}>
-        {run.agent !== undefined && <AgentChip name={run.agent.name} />}
+        {(run.agent !== undefined || run.sources.length > 0) && (
+          <div className={styles.chips}>
+            {run.agent !== undefined && <AgentChip name={run.agent.name} />}
+            {run.sources.map((source) => (
+              <SourceChip key={source.id} title={source.title} fileName={source.fileName} />
+            ))}
+          </div>
+        )}
         <p className={styles.prompt}>{run.prompt}</p>
       </motion.div>
       {run.steps.length > 0 && <StepsList steps={run.steps} />}

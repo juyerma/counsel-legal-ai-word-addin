@@ -41,6 +41,7 @@ const runAsking = (questions: RunQuestion[], patch: Partial<ThreadRun> = {}): Th
   localId: "local-1",
   runId: "run-1",
   prompt: "Conform",
+  sources: [],
   status: "streaming",
   steps: [],
   answer: "",

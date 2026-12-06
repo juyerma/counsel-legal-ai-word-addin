@@ -16,8 +16,11 @@ import {
   questionEvent,
   settle,
   setupThread,
+  sourceOf,
   suggestionEvent,
   termSheetOptions,
+  termSheetV2,
+  termSheetV3,
 } from "./threadHarness";
 
 const RUN_ID = "run-1";
@@ -118,6 +121,26 @@ describe("thread store", () => {
     );
     const sent = ctx.api.createRun.mock.calls[0]?.[0];
     expect(sent?.snapshot.paragraphs).toHaveLength(northwindMsa.paragraphs.length);
+    expect(sent).not.toHaveProperty("matterId");
+    expect(ctx.run().sources).toEqual([]);
+  });
+
+  it("send posts the sources' ids and the matter; the run keeps its sources", async () => {
+    const ctx = setupThread();
+    const sources = [sourceOf(termSheetV3), sourceOf(termSheetV2)];
+
+    void ctx.store.getState().send({ prompt: "Conform", agent: conformer, sources, matterId: "northwind" });
+    await settle();
+
+    expect(ctx.run().sources).toEqual(sources);
+    expect(ctx.api.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "term-sheet-conformer",
+        sourceIds: ["northwind-term-sheet-v3", "northwind-term-sheet-v2"],
+        matterId: "northwind",
+      }),
+      expect.anything(),
+    );
   });
 
   it("suggestion events land in the run as pending items", async () => {
