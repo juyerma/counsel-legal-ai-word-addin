@@ -87,7 +87,7 @@ export type PickerMenuProps = {
 /**
  * The `@` and `+` picker above the composer, while the textbox has focus: one listbox with a group of agents and a group
  * of documents. Focus stays in the textbox, which moves the active option with ↑↓ (keeping it in view) and picks it with
- * Enter; pressing an option picks it too.
+ * Enter; pressing an option picks it too, and pressing anywhere else in the picker leaves it open.
  */
 export function PickerMenu({ id, options, activeIndex, full, onPick, onActivate }: PickerMenuProps) {
   const styles = useStyles();
@@ -175,6 +175,9 @@ export function PickerMenu({ id, options, activeIndex, full, onPick, onActivate 
       variants={enterVariants(reduced)}
       initial={enterFrom(reduced)}
       animate="visible"
+      // A press anywhere in the picker (a heading, the padding, the scrollbar) keeps focus in the textbox, which
+      // would otherwise blur and close the picker.
+      onMouseDown={(event) => event.preventDefault()}
     >
       <div id={id} role="listbox" aria-label={t("composer.picker")}>
         {agents.length > 0 && (

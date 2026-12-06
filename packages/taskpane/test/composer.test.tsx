@@ -227,6 +227,26 @@ describe("Composer", () => {
     expect(document.activeElement).toBe(textbox());
   });
 
+  test("pressing the picker outside an option, on a heading or its scroll box, keeps it open", () => {
+    renderComposer();
+    type(textbox(), "Check the renewal");
+    fireEvent.click(addButton());
+    // A browser moves focus on a press that isn't prevented, which closes the picker; jsdom doesn't, so this does.
+    const press = (el: Element) => {
+      if (fireEvent.mouseDown(el)) act(() => textbox().blur());
+    };
+    const list = picker()!;
+    press(within(list).getByText(t("composer.documents")));
+    expect(picker()).not.toBeNull();
+    // The box that scrolls the list: its padding and its scrollbar.
+    press(list.parentElement!);
+    expect(picker()).not.toBeNull();
+    expect(document.activeElement).toBe(textbox());
+    // An option still picks.
+    fireEvent.mouseDown(option("Term Sheet v3.pdf"));
+    expect(chip("Term Sheet v3.pdf")).not.toBeNull();
+  });
+
   test("picking an agent keeps the prompt already written, without the @ text", () => {
     renderComposer();
     type(textbox(), "Check the payment terms @confo");
