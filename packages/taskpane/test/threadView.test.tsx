@@ -1,5 +1,5 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
-import { createFakeWordDocument, mutualNda, type FakeWordDocument } from "@counsel/office-gateway";
+import { createFakeWordDocument, mutualNda, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
 import type { AgentInfo, RunEvent } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -217,13 +217,19 @@ describe("ThreadView", () => {
     expect(liveRegion().textContent).toBe("");
   });
 
-  it("leaves a run's suggestions to the suggestions card slot", async () => {
+  it("a run's suggestions show in its card, after the answer", async () => {
     const { store, feed } = renderThreadView();
-    await settle(() => void store.getState().send({ prompt: "Conform", agent: conformer }));
-    await settle(() => feed().push([1, suggestionEvent(paymentSuggestion)], [2, completed]));
+    await settle(() => void store.getState().send({ prompt: "What is the term?" }));
+    await settle(() => feed("run-1").push([1, delta("The term is two years.")], [2, completed]));
+    expect(screen.queryByTestId("suggestions")).toBeNull();
 
-    expect(runBlocks()).toHaveLength(1);
-    expect(screen.queryByText(paymentSuggestion.title)).toBeNull();
+    await settle(() => void store.getState().send({ prompt: "Conform", agent: conformer }));
+    await settle(() => feed("run-2").push([1, delta("Two changes.")], [2, suggestionEvent(paymentSuggestion)]));
+    const run = runBlocks()[1]!;
+    const card = within(run).getByTestId("suggestions");
+    expect(within(card).getByText(paymentSuggestion.title)).toBeTruthy();
+    expect(within(run).getByTestId("answer").compareDocumentPosition(card)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    await settle(() => feed("run-2").push([3, completed]));
   });
 
   it("the thread takes keyboard focus, so it can be scrolled from the keyboard", () => {
@@ -463,6 +469,29 @@ describe("App", () => {
     expect(runBlocks()).toHaveLength(0);
     expect(screen.getByRole("button", { name: "Summarize key terms" })).toBeTruthy();
     expect(liveRegion().textContent).toBe("");
+  });
+
+  it("New thread is disabled while a suggestion is applying", async () => {
+    const doc = createFakeWordDocument(northwindMsa);
+    const writing = deferred();
+    const apply = doc.apply.bind(doc);
+    vi.spyOn(doc, "apply").mockImplementation(async (targets) => {
+      await writing.promise;
+      return apply(targets);
+    });
+    const { feed } = renderApp({ document: doc });
+    await settle();
+    await ask("Conform this document.");
+    await settle(() => feed().push([1, suggestionEvent(paymentSuggestion)], [2, completed]));
+    expect(newThread().disabled).toBe(false);
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+    expect(screen.getByTestId("suggestion").getAttribute("data-status")).toBe("applying");
+    expect(newThread().disabled).toBe(true);
+
+    await settle(() => writing.resolve());
+    expect(screen.getByTestId("suggestion").getAttribute("data-status")).toBe("applied");
+    expect(newThread().disabled).toBe(false);
   });
 
   it("the whole document goes with every run; there is no scope control", async () => {

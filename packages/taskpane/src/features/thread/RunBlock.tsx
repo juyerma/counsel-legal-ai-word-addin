@@ -1,13 +1,13 @@
 import { makeStyles, MessageBar, MessageBarBody } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import { motion } from "motion/react";
-import type { ReactNode } from "react";
 import type { SuggestionActions } from "../../thread/suggestionActions";
 import type { RunError, ThreadRun } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 import { enterFrom, enterVariants, staggerVariants } from "../../theme/motion";
 import { usePrefersReducedMotion } from "../../theme/reducedMotion";
 import { AgentChip } from "../composer/AgentChip";
+import { SuggestionsCard } from "../suggestions/SuggestionsCard";
 import { Answer } from "./Answer";
 import { StepsList } from "./StepsList";
 
@@ -35,11 +35,6 @@ const useStyles = makeStyles({
   },
   notice: { margin: 0, color: "var(--c-muted)", fontSize: "12px", lineHeight: "16px" },
 });
-
-type SuggestionsSlotProps = { run: ThreadRun; actions: SuggestionActions };
-
-/** The suggestions card's place in a run, after the answer. It shows nothing until the card exists. */
-const SuggestionsSlot: (props: SuggestionsSlotProps) => ReactNode = () => null;
 
 function RunErrorBar({ error }: { error: RunError }) {
   return (
@@ -93,7 +88,7 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
           />
         </motion.div>
       )}
-      <SuggestionsSlot run={run} actions={actions} />
+      {run.suggestions.length > 0 && <SuggestionsCard run={run} actions={actions} />}
       {run.status === "cancelled" && (
         <motion.p className={styles.notice} variants={part}>
           {t("run.cancelled")}
