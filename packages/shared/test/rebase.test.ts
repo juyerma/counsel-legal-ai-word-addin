@@ -25,3 +25,15 @@ test("reanchorOps gives up when a change is ambiguous or gone", () => {
   expect(reanchorOps("Pay in thirty days.", "thirty or thirty days", [{ start: 7, end: 13, insert: "sixty" }])).toBeUndefined();
   expect(reanchorOps("Pay in thirty days.", "Pay in sixty days.", [{ start: 7, end: 13, insert: "ninety" }])).toBeUndefined();
 });
+test("reanchorOps won't fall back to a lone punctuation mark", () => {
+  const ops = [{ start: 17, end: 18, insert: ";" }];
+  expect(reanchorOps("Pay within thirty, (30) days.", "Payment is due by June 1, 2027.", ops)).toBeUndefined();
+});
+test("reanchorOps won't fall back to part of a word", () => {
+  const ops = [{ start: 19, end: 21, insert: "45" }];
+  expect(reanchorOps("Pay within thirty (30) days.", "Payment is due by 2030.", ops)).toBeUndefined();
+});
+test("reanchorOps counts only whole-token matches when falling back", () => {
+  const ops = [{ start: 19, end: 21, insert: "45" }];
+  expect(reanchorOps("Pay within thirty (30) days.", "Pay in 30 days, due by 2030.", ops)).toEqual([{ start: 7, end: 9, insert: "45" }]);
+});

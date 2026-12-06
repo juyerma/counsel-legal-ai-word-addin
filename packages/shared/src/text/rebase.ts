@@ -1,4 +1,5 @@
 import type { TextOp } from "../contract/edits";
+import { tokenize } from "./tokens";
 
 const CONTEXT_LENGTH = 20;
 
@@ -39,8 +40,9 @@ export function rebaseOps(
 
 /**
  * Finds each op's text again in rewritten `live` text: first with up to 20 characters of `base`
- * context on each side, then by the deleted text alone; either must match exactly once. Returns the
- * ops against `live`, sorted, or `undefined` if any op can't be found or the results overlap.
+ * context on each side, which must match exactly once; then by the deleted text alone, which must
+ * contain a word and match exactly once on whole tokens of `live`. Returns the ops against `live`,
+ * sorted, or `undefined` if any op can't be found or the results overlap.
  */
 export function reanchorOps(base: string, live: string, ops: TextOp[]): TextOp[] | undefined {
   const anchored: TextOp[] = [];
@@ -64,11 +66,27 @@ function locate(base: string, live: string, op: TextOp): number | undefined {
   const right = base.slice(op.end, op.end + CONTEXT_LENGTH);
   const withContext = uniqueIndexOf(live, left + deleted + right);
   if (withContext !== undefined) return withContext + left.length;
-  return deleted === "" ? undefined : uniqueIndexOf(live, deleted);
+  return uniqueWholeTokenIndexOf(live, deleted);
 }
 
 /** Index of `needle` in `haystack` if it occurs exactly once (counting overlapping matches). */
 function uniqueIndexOf(haystack: string, needle: string): number | undefined {
   const first = haystack.indexOf(needle);
   return first !== -1 && first === haystack.lastIndexOf(needle) ? first : undefined;
+}
+
+/**
+ * Index of the only match of `needle` in `haystack` that starts and ends on token boundaries, or
+ * `undefined` if there isn't exactly one. A needle without a word token is too weak to search for.
+ */
+function uniqueWholeTokenIndexOf(haystack: string, needle: string): number | undefined {
+  if (!tokenize(needle).some((token) => token.word)) return undefined;
+  const boundaries = new Set([0, ...tokenize(haystack).map((token) => token.end)]);
+  let found: number | undefined;
+  for (let at = haystack.indexOf(needle); at !== -1; at = haystack.indexOf(needle, at + 1)) {
+    if (!boundaries.has(at) || !boundaries.has(at + needle.length)) continue;
+    if (found !== undefined) return undefined;
+    found = at;
+  }
+  return found;
 }
