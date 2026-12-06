@@ -45,7 +45,7 @@ export type FakeWordInit = {
   /** The document's `changeTrackingMode` (default `Off`). */
   trackingMode?: TrackingMode;
   /** Comments already in the document (the lawyer's), each on its whole paragraph. */
-  comments?: { pid: string; text: string }[];
+  comments?: { pid: string; text: string; replies?: string[] }[];
   /**
    * Makes this sync (counted from 1 over the fake's life, like `log.syncs`) throw a `GeneralException`. As in Word,
    * the commands queued before the failure are kept: the sync runs its commands up to its first `keepWrites` writes
@@ -100,8 +100,11 @@ export type FakeWordLog = {
   writes: number;
 };
 
-/** A comment in the document; `anchor` is the text of the range it was inserted on (as that range is now). */
-export type FakeComment = { id: string; pid: string; text: string; anchor: string };
+/**
+ * A comment in the document; `anchor` is the text of the range it was inserted on (as that range is now).
+ * `replies` (their texts) only when it has any.
+ */
+export type FakeComment = { id: string; pid: string; text: string; anchor: string; replies?: string[] };
 
 export type FakeWord = {
   run: typeof Word.run;
@@ -109,6 +112,8 @@ export type FakeWord = {
   /** The fake's own copy of a paragraph, with every write applied. Throws on an unknown pid. */
   paragraph(pid: string): FakeParagraph;
   comments(): FakeComment[];
+  /** Simulates the lawyer replying to a comment. Throws on an unknown comment id. */
+  reply(commentId: string, text: string): void;
 };
 
 type LoadArg = string | string[] | { select?: string | string[]; top?: number; skip?: number } | undefined;
@@ -142,7 +147,7 @@ type Anchor = { paragraph: FakeParagraph; start: number; end: number };
 /** Deleted text a tracked write left in `Paragraph.text`, before canonical offset `at`. */
 type Deletion = { at: number; text: string };
 
-type CommentModel = { id: string; text: string; anchor: Anchor };
+type CommentModel = { id: string; text: string; anchor: Anchor; replies: { id: string; text: string }[] };
 
 type TrackedChangeModel = NonNullable<FakeParagraph["trackedChanges"]>[number];
 
@@ -197,15 +202,28 @@ class World {
       ...(p.trackedChanges ? { trackedChanges: p.trackedChanges.map((c) => ({ ...c })) } : {}),
     }));
     this.trackingMode = init.trackingMode ?? "Off";
-    for (const { pid, text } of init.comments ?? []) {
+    for (const { pid, text, replies } of init.comments ?? []) {
       const p = this.paragraph(pid);
-      this.comments.push({ id: this.#nextCommentId(), text, anchor: this.anchor(p, 0, canonicalOf(p).length) });
+      const comment = {
+        id: this.#nextCommentId(),
+        text,
+        anchor: this.anchor(p, 0, canonicalOf(p).length),
+        replies: [],
+      };
+      this.comments.push(comment);
+      for (const reply of replies ?? []) this.reply(comment.id, reply);
     }
   }
 
   /** Ids are never reused, even once a comment is deleted. */
   #nextCommentId(): string {
     return `c${++this.#commentCount}`;
+  }
+
+  reply(commentId: string, text: string): void {
+    const comment = this.comments.find((c) => c.id === commentId);
+    if (!comment) throw new Error(`fake Word: no comment ${commentId}`);
+    comment.replies.push({ id: `${commentId}-r${comment.replies.length + 1}`, text });
   }
 
   paragraph(pid: string): FakeParagraph {
@@ -307,7 +325,7 @@ class World {
   }
 
   addComment(anchor: Anchor, text: string): CommentModel {
-    const comment = { id: this.#nextCommentId(), text, anchor };
+    const comment = { id: this.#nextCommentId(), text, anchor, replies: [] };
     this.comments.push(comment);
     this.log.writes++;
     return comment;
@@ -707,6 +725,7 @@ class FakeRange {
 class FakeCommentProxy {
   readonly #loaded = new Loaded("Comment");
   #model: CommentModel | undefined;
+  #replies: FakeCommentReplyCollection | undefined;
 
   constructor(private readonly ctx: Ctx) {}
 
@@ -729,11 +748,41 @@ class FakeCommentProxy {
     return this.#loaded.get("id");
   }
 
+  get replies(): FakeCommentReplyCollection {
+    return (this.#replies ??= new FakeCommentReplyCollection(this.ctx, () => {
+      if (!this.#model) throw new Error("fake Word: comment replies loaded before it was inserted");
+      return this.#model.replies;
+    }));
+  }
+
+  /** As in Word, deletes the comment and its replies. */
   delete(): void {
     this.ctx.queue(() => {
       if (!this.#model) throw new Error("fake Word: comment deleted before it was inserted");
       this.ctx.world.deleteComment(this.#model);
     }, true);
+  }
+}
+
+class FakeCommentReplyCollection {
+  #items: { id: string }[] | undefined;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly source: () => { id: string }[],
+  ) {}
+
+  load(arg: LoadArg): this {
+    const load = this.ctx.parseLoad("CommentReply", arg, COMMENT_FIELDS, true);
+    this.ctx.queue(() => {
+      this.#items = pageOf(this.source(), load).map(({ id }) => ({ id }));
+    });
+    return this;
+  }
+
+  get items(): { id: string }[] {
+    if (!this.#items) throw officeError("PropertyNotLoaded", "CommentReplyCollection.items is not loaded");
+    return this.#items;
   }
 }
 
@@ -1064,6 +1113,18 @@ export function createFakeWord(init: FakeWordInit): FakeWord {
     return result;
   };
   const comments = (): FakeComment[] =>
-    world.comments.map(({ id, text, anchor }) => ({ id, pid: anchor.paragraph.pid, text, anchor: anchorText(anchor) }));
-  return { run: run as unknown as typeof Word.run, log: world.log, paragraph: (pid) => world.paragraph(pid), comments };
+    world.comments.map(({ id, text, anchor, replies }) => ({
+      id,
+      pid: anchor.paragraph.pid,
+      text,
+      anchor: anchorText(anchor),
+      ...(replies.length > 0 ? { replies: replies.map((r) => r.text) } : {}),
+    }));
+  return {
+    run: run as unknown as typeof Word.run,
+    log: world.log,
+    paragraph: (pid) => world.paragraph(pid),
+    comments,
+    reply: (commentId, text) => world.reply(commentId, text),
+  };
 }

@@ -15,7 +15,9 @@ export type ChangeFingerprint = { type: "Added" | "Deleted"; text: string };
 
 /**
  * What an apply wrote to one paragraph: `preText` is the live text before writing and `postText` the canonical
- * text read back afterwards.
+ * text read back afterwards. `keyCounts` holds, for each fingerprint's key (`fingerprintKey`), how many tracked
+ * changes with that key the paragraph held right after the apply, so Reject this run can tell when one of them may
+ * be someone else's.
  */
 export type AppliedRecord = {
   suggestionId: string;
@@ -24,6 +26,7 @@ export type AppliedRecord = {
   commentIds: string[];
   preText: string;
   postText: string;
+  keyCounts: Record<string, number>;
 };
 
 /**
@@ -38,13 +41,18 @@ export type ApplyResult =
   | { suggestionId: string; status: "blocked"; reason: "locked" | "read_only" };
 
 /**
- * What Reject this run did, by suggestion id, in input order. `restored`: its changes were rejected and its
- * comments deleted, and the paragraph reads as before (or the lawyer has edited it since, so there is nothing to
- * compare). `unverified`: rejected, but the text read back isn't what it was before (the web doesn't always restore
- * it, probe). `leftAlone`: one of its changes is gone or changed (the paragraph too, or it is locked), so nothing of
- * it was touched.
+ * What Reject this run did, by suggestion id, in input order.
+ * - `restored`: its changes were rejected and its comments deleted, and the paragraph reads as before (or the
+ *   lawyer has edited it since, so there is nothing to compare).
+ * - `unverified`: rejected, but the text read back isn't what it was before (the web doesn't always restore it,
+ *   probe).
+ * - `leftAlone`: nothing of it was touched, because its paragraph is gone or locked, or because one of its changes
+ *   can't be told apart from someone else's: a change is gone, or the paragraph holds more or fewer changes with the
+ *   same type and text than right after the apply or than this call's records claim.
+ * - `commentsKept`: restored or unverified, but a comment the lawyer replied to was kept (deleting a comment deletes
+ *   its replies).
  */
-export type RejectReport = { restored: string[]; leftAlone: string[]; unverified: string[] };
+export type RejectReport = { restored: string[]; leftAlone: string[]; unverified: string[]; commentsKept: string[] };
 
 /** A pending suggestion to highlight: the ranges of its `ops` on `baseText`, or its `quote` when it has no ops. */
 export type HighlightTarget = { pid: string; baseText: string; ops: TextOp[]; quote: string };
@@ -54,8 +62,9 @@ export interface WordEditorPort {
   /** One result per target, in input order. */
   apply(targets: ApplyTarget[]): Promise<ApplyResult[]>;
   /**
-   * In each record's paragraph, rejects the first unused tracked change matching each fingerprint and deletes the
-   * record's comments. Never touches other tracked changes (the lawyer's or a co-author's) or the tracking mode.
+   * In each record's paragraph, rejects the tracked changes matching its fingerprints and deletes its comments that
+   * have no replies; a record whose changes can't be told apart from someone else's is left alone (see
+   * `RejectReport`). Never touches other tracked changes (the lawyer's or a co-author's) or the tracking mode.
    * Rejects with a `CounselError` when Word fails before anything was rejected.
    */
   rejectRun(records: AppliedRecord[]): Promise<RejectReport>;
@@ -111,6 +120,64 @@ export function planHighlight({ baseText, ops, quote }: HighlightTarget): Search
   return rangeOps?.flatMap((op) => (op.kind === "insertAtStart" ? [] : [{ search: op.search, nth: op.nth }]));
 }
 
+/** A tracked change's type and text as one key, as in `AppliedRecord.keyCounts`. */
+export function fingerprintKey({ type, text }: { type: string; text: string }): string {
+  return `${type}:${text}`;
+}
+
+/** For each key among `fingerprints`, how many of a paragraph's tracked `changes` have it. */
+export function keyCountsOf(
+  fingerprints: ChangeFingerprint[],
+  changes: readonly { type: string; text: string }[],
+): Record<string, number> {
+  const counts = new Map(fingerprints.map((f) => [fingerprintKey(f), 0]));
+  for (const change of changes) {
+    const key = fingerprintKey(change);
+    const n = counts.get(key);
+    if (n !== undefined) counts.set(key, n + 1);
+  }
+  return Object.fromEntries(counts);
+}
+
+/**
+ * The records (this call's for one paragraph, whose tracked changes are `changes`) Reject this run may touch. For
+ * every key among a record's fingerprints, the paragraph must hold exactly as many changes with that key as right
+ * after the record was applied, and as many as the records' fingerprints claim; otherwise one of them may be the
+ * lawyer's, or Counsel's may have been accepted. A record that fails leaves its changes in place, so every record
+ * sharing one of its keys is left alone too.
+ */
+export function unambiguousRecords(
+  changes: readonly { type: string; text: string }[],
+  records: AppliedRecord[],
+): AppliedRecord[] {
+  const current = new Map<string, number>();
+  for (const change of changes) current.set(fingerprintKey(change), (current.get(fingerprintKey(change)) ?? 0) + 1);
+  const claimed = new Map<string, number>();
+  for (const f of records.flatMap((r) => r.fingerprints)) {
+    claimed.set(fingerprintKey(f), (claimed.get(fingerprintKey(f)) ?? 0) + 1);
+  }
+  const keysOf = (record: AppliedRecord) => new Set(record.fingerprints.map(fingerprintKey));
+  const blocked = new Set<string>();
+  for (const record of records) {
+    const clear = [...keysOf(record)].every((key) => {
+      const n = current.get(key) ?? 0;
+      return n === record.keyCounts[key] && n === claimed.get(key);
+    });
+    if (!clear) for (const key of keysOf(record)) blocked.add(key);
+  }
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const record of records) {
+      const keys = [...keysOf(record)];
+      if (keys.some((key) => blocked.has(key)) && keys.some((key) => !blocked.has(key))) {
+        for (const key of keys) blocked.add(key);
+        grew = true;
+      }
+    }
+  }
+  return records.filter((record) => [...keysOf(record)].every((key) => !blocked.has(key)));
+}
+
 /**
  * The indexes into a paragraph's tracked `changes` (of any type) that `fingerprints` claim: for each, the first
  * change with its type and text that isn't in `used` or already claimed. `undefined` when one has no such change.
@@ -148,9 +215,22 @@ export function textBeforeRecords(live: string, records: AppliedRecord[]): strin
   return text;
 }
 
-/** Sorts each record's suggestion id into the report under its outcome (`outcomes[i]` for `records[i]`). */
-export function toRejectReport(records: AppliedRecord[], outcomes: (keyof RejectReport)[]): RejectReport {
-  const report: RejectReport = { restored: [], leftAlone: [], unverified: [] };
-  records.forEach((record, i) => report[outcomes[i] ?? "leftAlone"].push(record.suggestionId));
+export type RejectOutcome = "restored" | "unverified" | "leftAlone";
+
+/**
+ * Sorts each record's suggestion id into the report under its outcome (`outcomes[i]` for `records[i]`), and into
+ * `commentsKept` when `kept[i]` and it wasn't left alone.
+ */
+export function toRejectReport(
+  records: AppliedRecord[],
+  outcomes: RejectOutcome[],
+  kept: boolean[] = [],
+): RejectReport {
+  const report: RejectReport = { restored: [], leftAlone: [], unverified: [], commentsKept: [] };
+  records.forEach((record, i) => {
+    const outcome = outcomes[i] ?? "leftAlone";
+    report[outcome].push(record.suggestionId);
+    if (kept[i] === true && outcome !== "leftAlone") report.commentsKept.push(record.suggestionId);
+  });
   return report;
 }

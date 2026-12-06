@@ -2,14 +2,16 @@ import { applyOps, diffWords, rebaseOps, type SnapshotParagraph, type WordSnapsh
 import type { CitationOutcome, WordDocumentPort } from "../word/documentPort";
 import {
   claimChanges,
+  keyCountsOf,
   planHighlight,
   planTarget,
   textBeforeRecords,
   toRejectReport,
+  unambiguousRecords,
   type AppliedRecord,
   type ApplyResult,
   type ChangeFingerprint,
-  type RejectReport,
+  type RejectOutcome,
   type WordEditorPort,
 } from "../word/editor/editorPort";
 import type { RangeOp } from "../word/editor/rangePlan";
@@ -33,8 +35,8 @@ export type FakeDocument = { paragraphs: FakeParagraph[] };
 /**
  * An in-memory `WordDocumentPort` and `WordEditorPort` over a plain paragraph list; it never touches Office.js. Its
  * `apply` decides as Word's editor does (conflict, locked, not placed) and records the tracked changes and comments
- * it makes, for tests to inspect. `rejectRun` claims them by fingerprint as Word's editor does and always restores
- * the text (as on Mac); `highlight` records the texts it would highlight.
+ * it makes, for tests to inspect. `rejectRun` decides which records it may touch and keeps comments with replies as
+ * Word's editor does, and always restores the text (as on Mac); `highlight` records the texts it would highlight.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -52,8 +54,10 @@ export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   paragraphText(pid: string): string;
   /** The tracked changes `apply` made in the paragraph, in the order it made them. Throws on an unknown pid. */
   trackedChanges(pid: string): ChangeFingerprint[];
-  /** The comments `apply` inserted on the paragraph. Throws on an unknown pid. */
-  comments(pid: string): { id: string; text: string }[];
+  /** The comments `apply` inserted on the paragraph, with the lawyer's replies if any. Throws on an unknown pid. */
+  comments(pid: string): { id: string; text: string; replies?: string[] }[];
+  /** Simulates the lawyer replying to a comment. Throws on an unknown comment id. */
+  replyToComment(commentId: string, text: string): void;
   /** The texts `highlight` marked since `clearHighlights` last ran, in order. */
   highlights(): string[];
 }
@@ -109,7 +113,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
   let selection = new Set<string>();
   let lastSelected: FakeWordDocument["lastSelected"] = null;
   const changes = new Map<string, ChangeFingerprint[]>();
-  const comments = new Map<string, { id: string; text: string }[]>();
+  const comments = new Map<string, { id: string; text: string; replies?: string[] }[]>();
   let commentCount = 0;
   let highlighted: string[] = [];
 
@@ -148,7 +152,13 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     trackedChanges: (pid) => [...(changes.get(existing(pid).pid) ?? [])],
 
-    comments: (pid) => [...(comments.get(existing(pid).pid) ?? [])],
+    comments: (pid) => (comments.get(existing(pid).pid) ?? []).map((c) => ({ ...c })),
+
+    replyToComment(commentId, text) {
+      const comment = [...comments.values()].flat().find((c) => c.id === commentId);
+      if (!comment) throw new Error(`No comment with id ${commentId}`);
+      comment.replies = [...(comment.replies ?? []), text];
+    },
 
     highlights: () => [...highlighted],
 
@@ -166,7 +176,8 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
           const preText = p.text;
           p.text = applyOps(preText, plan.ops);
           const fingerprints = target.kind === "flag" ? [] : plan.rangeOps.flatMap(changesOf);
-          changes.set(pid, [...(changes.get(pid) ?? []), ...fingerprints]);
+          const after = [...(changes.get(pid) ?? []), ...fingerprints];
+          changes.set(pid, after);
           const commentIds: string[] = [];
           if (target.comment !== undefined) {
             const comment = { id: `c${++commentCount}`, text: target.comment };
@@ -178,49 +189,61 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
             status: "applied",
             verified: true,
             appliedOps: plan.ops,
-            record: { suggestionId, pid, fingerprints, commentIds, preText, postText: p.text },
+            record: {
+              suggestionId,
+              pid,
+              fingerprints,
+              commentIds,
+              preText,
+              postText: p.text,
+              keyCounts: keyCountsOf(fingerprints, after),
+            },
           };
         }),
       ),
 
     rejectRun: (records) =>
       call(() => {
-        const outcomes = records.map((): keyof RejectReport => "leftAlone");
+        const outcomes = records.map((): RejectOutcome => "leftAlone");
+        const kept = records.map(() => false);
         for (const pid of new Set(records.map((r) => r.pid))) {
           const p = find(pid);
           if (!p || p.lockedControl === true) continue;
           const list = changes.get(pid) ?? [];
+          const mine = records.filter((r) => r.pid === pid);
+          const clear = new Set(unambiguousRecords(list, mine));
           const used = new Set<number>();
-          // Each claimed record's index in `records`, with the indexes into `list` of the changes it claimed.
-          const claims = new Map<number, number[]>();
-          records.forEach((record, index) => {
-            if (record.pid !== pid) return;
-            const claimed = claimChanges(list, record.fingerprints, used);
-            if (claimed === undefined) return;
+          // The records it rejects, with the indexes into `list` of the changes each claimed.
+          const claims = new Map<AppliedRecord, number[]>();
+          for (const record of mine) {
+            const claimed = clear.has(record) ? claimChanges(list, record.fingerprints, used) : undefined;
+            if (claimed === undefined) continue;
             for (const k of claimed) used.add(k);
-            claims.set(index, claimed);
-          });
-          const claimed = [...claims.keys()].flatMap((index) => records[index] ?? []);
-          const before = textBeforeRecords(p.text, claimed);
+            claims.set(record, claimed);
+          }
+          const before = textBeforeRecords(p.text, [...claims.keys()]);
           if (before !== undefined) {
             p.text = before;
           } else {
-            const undone = undoOnEditedText(p.text, claimed);
+            const undone = undoOnEditedText(p.text, [...claims.keys()]);
             p.text = undone.text;
-            for (const index of claims.keys()) {
-              const record = records[index];
-              if (record && undone.stuck.includes(record)) claims.delete(index);
-            }
+            for (const record of undone.stuck) claims.delete(record);
           }
           const rejected = new Set([...claims.values()].flat());
-          const deleted = new Set([...claims.keys()].flatMap((index) => records[index]?.commentIds ?? []));
+          const ids = new Set([...claims.keys()].flatMap((record) => record.commentIds));
+          // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept.
+          const replied = (c: { id: string; replies?: string[] }) => ids.has(c.id) && (c.replies?.length ?? 0) > 0;
+          const keptComments = (comments.get(pid) ?? []).filter((c) => !ids.has(c.id) || replied(c));
           const keptChanges = list.filter((_, k) => !rejected.has(k));
-          const keptComments = (comments.get(pid) ?? []).filter((c) => !deleted.has(c.id));
           changes.set(pid, keptChanges);
           comments.set(pid, keptComments);
-          for (const index of claims.keys()) outcomes[index] = "restored";
+          for (const record of claims.keys()) {
+            const index = records.indexOf(record);
+            outcomes[index] = "restored";
+            kept[index] = keptComments.some((c) => record.commentIds.includes(c.id));
+          }
         }
-        return toRejectReport(records, outcomes);
+        return toRejectReport(records, outcomes, kept);
       }),
 
     highlight: (targets) =>

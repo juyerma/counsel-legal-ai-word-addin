@@ -8,15 +8,19 @@ import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
 import {
   claimChanges,
+  fingerprintKey,
+  keyCountsOf,
   planHighlight,
   planTarget,
   textBeforeRecords,
   toRejectReport,
+  unambiguousRecords,
   type AppliedRecord,
   type ApplyResult,
   type ApplyTarget,
   type ChangeFingerprint,
   type HighlightTarget,
+  type RejectOutcome,
   type RejectReport,
   type SearchRange,
   type WordEditorPort,
@@ -229,8 +233,9 @@ async function applyBatch(
     const commentIds = w.commentId === undefined ? [] : [w.commentId];
     const commentConfirmed = w.target.comment === undefined || w.commentId !== undefined;
     const verified = commentConfirmed && postText === applyOps(w.preText, w.ops);
-    const fingerprints = newChanges(w.before, fingerprintsOf(read.changes));
-    state.results[w.index] = appliedResult(w, verified, postText, fingerprints, commentIds);
+    const changes = fingerprintsOf(read.changes);
+    const fingerprints = newChanges(w.before, changes);
+    state.results[w.index] = appliedResult(w, verified, postText, { fingerprints, commentIds, changes });
   });
 }
 
@@ -326,11 +331,12 @@ async function recover(
           const read = reads[k];
           if (!read) return failure(w);
           read.check();
-          const fingerprints = w.target.kind === "flag" ? [] : newChanges(w.before, fingerprintsOf(read.changes));
+          const changes = fingerprintsOf(read.changes);
+          const fingerprints = w.target.kind === "flag" ? [] : newChanges(w.before, changes);
           const before = new Set(w.commentsBefore);
           const commentIds = (read.comments?.items ?? []).map((c) => c.id).filter((id) => !before.has(id));
           if (fingerprints.length === 0 && commentIds.length === 0) return failure(w);
-          return appliedResult(w, false, read.text(), fingerprints, commentIds);
+          return appliedResult(w, false, read.text(), { fingerprints, commentIds, changes });
         });
       },
       runDeps,
@@ -340,14 +346,15 @@ async function recover(
   }
 }
 
+/** `changes`: the paragraph's tracked changes read back after writing, for the record's `keyCounts`. */
 function appliedResult(
   w: Write,
   verified: boolean,
   postText: string,
-  fingerprints: ChangeFingerprint[],
-  commentIds: string[],
+  landed: { fingerprints: ChangeFingerprint[]; commentIds: string[]; changes: ChangeFingerprint[] },
 ): ApplyResult {
   const { target, preText, ops } = w;
+  const fingerprints = target.kind === "flag" ? [] : landed.fingerprints;
   return {
     suggestionId: target.suggestionId,
     status: "applied",
@@ -356,10 +363,11 @@ function appliedResult(
     record: {
       suggestionId: target.suggestionId,
       pid: target.pid,
-      fingerprints: target.kind === "flag" ? [] : fingerprints,
-      commentIds,
+      fingerprints,
+      commentIds: landed.commentIds,
       preText,
       postText,
+      keyCounts: keyCountsOf(fingerprints, landed.changes),
     },
   };
 }
@@ -391,23 +399,21 @@ function changesOf(changes: Word.TrackedChangeCollection): Change[] {
   return changes.items.map((change) => ({ type: String(change.type), text: change.text }));
 }
 
-function keyOf({ type, text }: Change): string {
-  return `${type}\u0000${text}`;
-}
-
 /** A record whose rejects and comment deletes were queued. */
 type QueuedReject = {
   /** Its position in the records. */
   index: number;
   record: AppliedRecord;
   changes: Word.TrackedChange[];
-  /** Its comments still in the paragraph. */
+  /** Its comments still in the paragraph that nobody replied to. */
   comments: Word.Comment[];
   commentIds: string[];
 };
 
 type RejectState = {
-  outcomes: (keyof RejectReport)[];
+  outcomes: RejectOutcome[];
+  /** Per record: a comment of it was kept because the lawyer replied to it. */
+  kept: boolean[];
   /** Each paragraph's canonical text and tracked changes before rejecting. */
   before: Map<string, { text: string; changes: Change[] }>;
   /** The records whose writes were queued, in queue order; set once the write sync is queued. */
@@ -420,7 +426,7 @@ async function rejectRecords(
   caps: Capabilities,
   runDeps: RunWordDeps,
 ): Promise<RejectReport> {
-  const state: RejectState = { outcomes: records.map(() => "leftAlone"), before: new Map() };
+  const state: RejectState = { outcomes: records.map(() => "leftAlone"), kept: [], before: new Map() };
   try {
     await runWord("reject", (ctx, sync) => rejectBatch(ctx, sync, records, caps, state), runDeps);
   } catch (e) {
@@ -433,7 +439,7 @@ async function rejectRecords(
       state.outcomes[q.index] = recovered.outcomes[k] ?? "leftAlone";
     });
   }
-  return toRejectReport(records, state.outcomes);
+  return toRejectReport(records, state.outcomes, state.kept);
 }
 
 /** Queues the reads Reject this run needs on each located paragraph; comments only for the pids in `commented`. */
@@ -472,24 +478,41 @@ async function rejectBatch(
     state.before.set(pid, { text: read.text(), changes: changesOf(read.changes) });
   }
 
-  // 2. Claim each record's changes. A record with a change that's gone, or in a locked paragraph, is left alone.
-  const queued: QueuedReject[] = [];
-  const used = new Map<string, Set<number>>();
-  records.forEach((record, index) => {
-    const read = reads.get(record.pid);
-    const before = state.before.get(record.pid);
-    if (!read || !before || (!read.control.isNullObject && read.control.cannotEdit)) return;
-    const taken = used.get(record.pid) ?? new Set<number>();
-    const claimed = claimChanges(before.changes, record.fingerprints, taken);
-    if (claimed === undefined) return;
-    for (const k of claimed) taken.add(k);
-    used.set(record.pid, taken);
-    const ids = new Set(record.commentIds);
-    const comments = (read.comments?.items ?? []).filter((c) => ids.has(c.id));
-    const changes = claimed.flatMap((k) => read.changes.items[k] ?? []);
-    queued.push({ index, record, changes, comments, commentIds: comments.map((c) => c.id) });
-  });
-  if (queued.length === 0) return;
+  // 2. Per paragraph, claim the changes of the records whose changes can be told apart from anyone else's; the
+  // rest, and every record in a locked paragraph, are left alone. Load the replies of their comments.
+  const candidates: (QueuedReject & { replies: Word.CommentReplyCollection[] })[] = [];
+  for (const [pid, read] of reads) {
+    const before = state.before.get(pid);
+    if (!before || (!read.control.isNullObject && read.control.cannotEdit)) continue;
+    const mine = records.filter((r) => r.pid === pid);
+    const clear = new Set(unambiguousRecords(before.changes, mine));
+    const used = new Set<number>();
+    for (const record of mine) {
+      const claimed = clear.has(record) ? claimChanges(before.changes, record.fingerprints, used) : undefined;
+      if (claimed === undefined) continue;
+      for (const k of claimed) used.add(k);
+      const ids = new Set(record.commentIds);
+      const comments = (read.comments?.items ?? []).filter((c) => ids.has(c.id));
+      candidates.push({
+        index: records.indexOf(record),
+        record,
+        changes: claimed.flatMap((k) => read.changes.items[k] ?? []),
+        comments,
+        commentIds: comments.map((c) => c.id),
+        replies: comments.map((c) => c.replies.load("id")),
+      });
+    }
+  }
+  if (candidates.length === 0) return;
+  if (candidates.some((c) => c.replies.length > 0)) await sync();
+  // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept.
+  const queued = candidates
+    .sort((x, y) => x.index - y.index)
+    .map(({ replies, ...q }): QueuedReject => {
+      const comments = q.comments.filter((_, k) => (replies[k]?.items.length ?? 0) === 0);
+      state.kept[q.index] = comments.length < q.comments.length;
+      return { ...q, comments, commentIds: comments.map((c) => c.id) };
+    });
 
   // 3. Record by record (so a failed sync cuts at most one record short), delete the comments, then reject the
   // changes: Word may drop a comment along with the insertion it sits on. Then read back.
@@ -515,7 +538,7 @@ async function rejectBatch(
  * One paragraph's rejected records. When it read exactly as they left it, it must now read as before them, or the
  * text wasn't restored; once the lawyer has edited it since, there is nothing to compare.
  */
-function verifyRejected(before: string | undefined, after: string, group: QueuedReject[]): keyof RejectReport {
+function verifyRejected(before: string | undefined, after: string, group: QueuedReject[]): RejectOutcome {
   const records = group.map((q) => q.record);
   const expected = before === undefined ? undefined : textBeforeRecords(before, records);
   return expected === undefined || after === expected ? "restored" : "unverified";
@@ -524,16 +547,16 @@ function verifyRejected(before: string | undefined, after: string, group: Queued
 /**
  * After the write sync failed, re-reads the queued records' paragraphs. Word kept the commands queued before the
  * failure, so the records up to some point landed. A record whose changes (counted against the paragraph's changes
- * before rejecting, in queue order) and comments are all gone was rejected, and is verified as usual when every
- * queued record of its paragraph was. Any other record is still in the document, at least in part: left alone.
- * `landed`: any of the queued changes or comments is gone.
+ * before rejecting, in queue order) and deleted comments are all gone was rejected, and is verified as usual when
+ * every queued record of its paragraph was. Any other record is still in the document, at least in part: left
+ * alone. `landed`: any of the queued changes or comments is gone.
  */
 async function recoverReject(
   queued: QueuedReject[],
   before: RejectState["before"],
   caps: Capabilities,
   runDeps: RunWordDeps,
-): Promise<{ outcomes: (keyof RejectReport)[]; landed: boolean }> {
+): Promise<{ outcomes: RejectOutcome[]; landed: boolean }> {
   return runWord(
     "reject_recover",
     async (ctx, sync) => {
@@ -546,7 +569,8 @@ async function recoverReject(
       for (const [pid, read] of reads) {
         read.check();
         const counts = new Map<string, number>();
-        const count = (change: Change, n: number) => counts.set(keyOf(change), (counts.get(keyOf(change)) ?? 0) + n);
+        const count = (change: Change, n: number) =>
+          counts.set(fingerprintKey(change), (counts.get(fingerprintKey(change)) ?? 0) + n);
         for (const change of before.get(pid)?.changes ?? []) count(change, 1);
         for (const change of changesOf(read.changes)) count(change, -1);
         gone.set(pid, counts);
@@ -558,8 +582,8 @@ async function recoverReject(
         if (!read || !counts) return false;
         let all = true;
         for (const fingerprint of q.record.fingerprints) {
-          const n = counts.get(keyOf(fingerprint)) ?? 0;
-          if (n > 0) counts.set(keyOf(fingerprint), n - 1);
+          const n = counts.get(fingerprintKey(fingerprint)) ?? 0;
+          if (n > 0) counts.set(fingerprintKey(fingerprint), n - 1);
           all &&= n > 0;
           landed ||= n > 0;
         }
@@ -570,7 +594,7 @@ async function recoverReject(
         }
         return all;
       });
-      const outcomes = queued.map((q, k): keyof RejectReport => {
+      const outcomes = queued.map((q, k): RejectOutcome => {
         if (!rejected[k]) return "leftAlone";
         const pid = q.record.pid;
         const whole = queued.every((other, j) => other.record.pid !== pid || rejected[j]);

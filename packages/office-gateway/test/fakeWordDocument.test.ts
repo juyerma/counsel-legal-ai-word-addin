@@ -158,7 +158,13 @@ test("the fake applies, records fingerprints and keeps the lawyer's later edits"
   expect(r).toMatchObject({
     status: "applied",
     verified: true,
-    record: { pid, preText: PAYMENT, postText: PAYMENT_45, commentIds: ["c1"] },
+    record: {
+      pid,
+      preText: PAYMENT,
+      postText: PAYMENT_45,
+      commentIds: ["c1"],
+      keyCounts: { "Deleted:thirty": 1, "Added:forty-five": 1, "Deleted:30": 1, "Added:45": 1 },
+    },
   });
   expect(doc.paragraphText(pid)).toBe(PAYMENT_45);
   expect(doc.trackedChanges(pid)).toEqual([
@@ -219,7 +225,15 @@ test("the fake decides conflict, blocked and not_placed as Word does, and a flag
       status: "applied",
       verified: true,
       appliedOps: [],
-      record: { suggestionId: "f1", pid: "a", fingerprints: [], commentIds: ["c1"], preText: PAYMENT, postText: PAYMENT },
+      record: {
+        suggestionId: "f1",
+        pid: "a",
+        fingerprints: [],
+        commentIds: ["c1"],
+        preText: PAYMENT,
+        postText: PAYMENT,
+        keyCounts: {},
+      },
     },
   ]);
   expect(doc.paragraphText("a")).toBe(PAYMENT);
@@ -239,12 +253,12 @@ test("the fake rejects a run: Counsel's changes and comment go, the lawyer's edi
   const record = recordOf((await doc.apply([payTo45({ comment: "Counsel: Net 45." })]))[0]);
   doc.replaceText(pid, `Promptly, ${PAYMENT_45}`);
 
-  expect(await doc.rejectRun([record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(await doc.rejectRun([record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [], commentsKept: [] });
   expect(doc.paragraphText(pid)).toBe(`Promptly, ${PAYMENT}`);
   expect(doc.trackedChanges(pid)).toEqual([]);
   expect(doc.comments(pid)).toEqual([]);
   // Its changes are gone, so rejecting again leaves it alone.
-  expect(await doc.rejectRun([record])).toEqual({ restored: [], leftAlone: ["s1"], unverified: [] });
+  expect(await doc.rejectRun([record])).toEqual({ restored: [], leftAlone: ["s1"], unverified: [], commentsKept: [] });
 });
 
 test("the fake undoes several records in a paragraph and leaves an overwritten one alone", async () => {
@@ -268,6 +282,7 @@ test("the fake undoes several records in a paragraph and leaves an overwritten o
     restored: ["s1", "s2", "f1"],
     leftAlone: ["s3"],
     unverified: [],
+    commentsKept: [],
   });
   expect(doc.paragraphText("a")).toBe(PAYMENT);
   expect(doc.trackedChanges("a")).toEqual([]);
@@ -283,4 +298,31 @@ test("the fake highlights pending targets and clears them", async () => {
   expect(doc.highlights()).toEqual(["thirty", "30", THIRTY_DAYS]);
   await doc.clearHighlights([target]);
   expect(doc.highlights()).toEqual([]);
+});
+
+test("the fake leaves alone records sharing an identical change and keeps a comment with replies", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: PAYMENT },
+      { pid: "b", text: PAYMENT },
+    ],
+  });
+  const at = PAYMENT.indexOf("receipt");
+  const results = await doc.apply([
+    payTo45({ pid: "a" }),
+    payTo45({ suggestionId: "s2", pid: "a", ops: [{ start: at, end: at + 7, insert: "45" }] }),
+    payTo45({ suggestionId: "s3", pid: "b", comment: "Counsel: Net 45." }),
+  ]);
+  const [, , withComment] = results.map(recordOf);
+  doc.replyToComment(withComment?.commentIds[0] ?? "", "Lawyer: agreed.");
+
+  expect(await doc.rejectRun(results.map(recordOf))).toEqual({
+    restored: ["s3"],
+    leftAlone: ["s1", "s2"],
+    unverified: [],
+    commentsKept: ["s3"],
+  });
+  expect(doc.trackedChanges("a")).toHaveLength(6);
+  expect(doc.paragraphText("b")).toBe(PAYMENT);
+  expect(doc.comments("b")).toEqual([{ id: "c1", text: "Counsel: Net 45.", replies: ["Lawyer: agreed."] }]);
 });

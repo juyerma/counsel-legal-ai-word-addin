@@ -221,6 +221,7 @@ test("a failed sync records a partly written edit so Reject this run can find it
       commentIds: [],
       preText: PAYMENT,
       postText: "Customer shall pay each invoice within thirty (45) days of receipt.",
+      keyCounts: { "Deleted:30": 1, "Added:45": 1 },
     },
   });
 });
@@ -321,6 +322,7 @@ test("a read-back that doesn't match the expected text is applied but not verifi
 const target = (pid: string): HighlightTarget => ({ pid, baseText: PAYMENT, ops, quote: "thirty (30) days" });
 
 const PROMPTLY = "Customer shall promptly pay each invoice within thirty (30) days of receipt.";
+const KEY_COUNTS = { "Deleted:thirty": 1, "Added:forty-five": 1, "Deleted:30": 1, "Added:45": 1 };
 const record = (over: Partial<AppliedRecord> = {}): AppliedRecord => ({
   suggestionId: "s1",
   pid: "p1",
@@ -328,6 +330,7 @@ const record = (over: Partial<AppliedRecord> = {}): AppliedRecord => ({
   commentIds: [],
   preText: PAYMENT,
   postText: PAYMENT_45,
+  keyCounts: KEY_COUNTS,
   ...over,
 });
 
@@ -342,9 +345,10 @@ test("rejects only the run's fingerprints and keeps the lawyer's tracked change"
   const editor = editorFor(fake, { metrics });
   const applyRecord = applied((await editor.apply([edit({ comment: "Counsel: Net 45." })]))[0]).record;
   expect(applyRecord.postText).toBe(PROMPTLY.replace("thirty (30)", "forty-five (45)"));
+  expect(applyRecord.keyCounts).toEqual(KEY_COUNTS);
 
   const report = await editor.rejectRun([applyRecord]);
-  expect(report).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(report).toEqual({ restored: ["s1"], leftAlone: [], unverified: [], commentsKept: [] });
   expect(fake.paragraph("p1").trackedChanges).toEqual([{ type: "Added", text: "promptly " }]);
   expect(fake.paragraph("p1")).toMatchObject({ text: PROMPTLY, canonical: PROMPTLY });
   expect(fake.comments().map((c) => c.text)).toEqual(["Lawyer: check with finance."]);
@@ -365,7 +369,12 @@ test("a fingerprint that no longer matches is left alone", async () => {
   p1.trackedChanges = p1.trackedChanges?.filter((c) => c.text !== "forty-five");
   const writes = fake.log.writes;
 
-  expect(await editor.rejectRun([applyRecord])).toEqual({ restored: [], leftAlone: ["s1"], unverified: [] });
+  expect(await editor.rejectRun([applyRecord])).toEqual({
+    restored: [],
+    leftAlone: ["s1"],
+    unverified: [],
+    commentsKept: [],
+  });
   // Nothing of it is touched: its other changes and its comment stay.
   expect(fake.log.writes).toBe(writes);
   expect(fake.paragraph("p1").canonical).toBe(PAYMENT_45);
@@ -378,7 +387,12 @@ test("text that isn't restored is reported unverified", async () => {
   const fake = createFakeWord({ paragraphs: [payment()], rejectRestoresText: false });
   const editor = editorFor(fake);
   const applyRecord = applied((await editor.apply([edit()]))[0]).record;
-  expect(await editor.rejectRun([applyRecord])).toEqual({ restored: [], leftAlone: [], unverified: ["s1"] });
+  expect(await editor.rejectRun([applyRecord])).toEqual({
+    restored: [],
+    leftAlone: [],
+    unverified: ["s1"],
+    commentsKept: [],
+  });
   expect(fake.paragraph("p1").trackedChanges).toEqual([]);
 });
 
@@ -388,7 +402,12 @@ test("the run's comments are deleted", async () => {
   const [r] = await editor.apply([edit({ comment: "Counsel: Net 45." })]);
   expect(applied(r).record.commentIds).toEqual(["c1"]);
 
-  expect(await editor.rejectRun([applied(r).record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(await editor.rejectRun([applied(r).record])).toEqual({
+    restored: ["s1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
   expect(fake.comments()).toEqual([]);
   // A deleted comment's id isn't handed out again.
   const [again] = await editor.apply([edit({ suggestionId: "s2", pid: "p2", comment: "Counsel: Net 45." })]);
@@ -400,7 +419,12 @@ test("a paragraph the lawyer edited since applying counts as restored once its c
   const fake = createFakeWord({
     paragraphs: [{ pid: "p1", text: `Promptly, ${PAYMENT_45}`, trackedChanges: FINGERPRINTS }],
   });
-  expect(await editorFor(fake).rejectRun([record()])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(await editorFor(fake).rejectRun([record()])).toEqual({
+    restored: ["s1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
   expect(fake.paragraph("p1").trackedChanges).toEqual([]);
 });
 
@@ -414,7 +438,7 @@ test("rejecting two suggestions in one paragraph restores the text before both",
   ]);
   // In any order; the report lists them in input order.
   const report = await editor.rejectRun(results.map((r) => applied(r).record).reverse());
-  expect(report).toEqual({ restored: ["s2", "s1"], leftAlone: [], unverified: [] });
+  expect(report).toEqual({ restored: ["s2", "s1"], leftAlone: [], unverified: [], commentsKept: [] });
   expect(fake.paragraph("p1")).toMatchObject({ text: PAYMENT, canonical: PAYMENT, trackedChanges: [] });
 });
 
@@ -425,7 +449,12 @@ test("a failed reject re-reads and reports what it rejected; the rest stays appl
   const editor = editorFor(fake, { metrics });
   const records = (await editor.apply([edit(), edit({ suggestionId: "s2", pid: "p2" })])).map((r) => applied(r).record);
 
-  expect(await editor.rejectRun(records)).toEqual({ restored: ["s1"], leftAlone: ["s2"], unverified: [] });
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["s1"],
+    leftAlone: ["s2"],
+    unverified: [],
+    commentsKept: [],
+  });
   expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
   expect(fake.paragraph("p2").canonical).toBe(PAYMENT_45);
   expect(fake.paragraph("p2").trackedChanges).toHaveLength(4);
@@ -442,7 +471,12 @@ test("a reject that fails partway through a suggestion reports it left alone", a
   const editor = editorFor(fake);
   const records = (await editor.apply([edit(), edit({ suggestionId: "s2", pid: "p2" })])).map((r) => applied(r).record);
 
-  expect(await editor.rejectRun(records)).toEqual({ restored: [], leftAlone: ["s1", "s2"], unverified: [] });
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: [],
+    leftAlone: ["s1", "s2"],
+    unverified: [],
+    commentsKept: [],
+  });
   expect(fake.paragraph("p1").trackedChanges).toHaveLength(2);
 });
 
@@ -453,6 +487,86 @@ test("a reject Word refuses outright rejects with its error and changes nothing"
   });
   await expect(editorFor(fake).rejectRun([record()])).rejects.toMatchObject({ officeCode: "AccessDenied" });
   expect(fake.paragraph("p1").trackedChanges).toEqual(FINGERPRINTS);
+});
+
+test("a change identical to one the lawyer made earlier is left alone, and the lawyer's survives", async () => {
+  // The lawyer's tracked "45" comes before Counsel's in the paragraph.
+  const fake = createFakeWord({
+    paragraphs: [{ pid: "p1", text: PAYMENT, trackedChanges: [{ type: "Added", text: "45" }] }],
+  });
+  const lawyers = fake.paragraph("p1").trackedChanges?.[0];
+  const editor = editorFor(fake);
+  const applyRecord = applied((await editor.apply([edit()]))[0]).record;
+  expect(applyRecord.keyCounts).toEqual({ ...KEY_COUNTS, "Added:45": 2 });
+  const writes = fake.log.writes;
+
+  expect(await editor.rejectRun([applyRecord])).toEqual({
+    restored: [],
+    leftAlone: ["s1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.log.writes).toBe(writes);
+  expect(fake.paragraph("p1").trackedChanges).toHaveLength(5);
+  expect(fake.paragraph("p1").trackedChanges).toContain(lawyers);
+});
+
+test("a record whose change was accepted while the lawyer holds an identical one is left alone", async () => {
+  const fake = createFakeWord({
+    paragraphs: [{ pid: "p1", text: PAYMENT, trackedChanges: [{ type: "Added", text: "45" }] }],
+  });
+  const p1 = fake.paragraph("p1");
+  const lawyers = p1.trackedChanges?.[0];
+  const editor = editorFor(fake);
+  const applyRecord = applied((await editor.apply([edit()]))[0]).record;
+  // The lawyer accepts Counsel's "45": the only tracked "45" left is the lawyer's.
+  p1.trackedChanges = p1.trackedChanges?.filter((c) => c === lawyers || c.text !== "45");
+
+  expect(await editor.rejectRun([applyRecord])).toEqual({
+    restored: [],
+    leftAlone: ["s1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1").trackedChanges).toHaveLength(4);
+  expect(fake.paragraph("p1").trackedChanges).toContain(lawyers);
+});
+
+test("records in one paragraph that share an identical change are left alone together", async () => {
+  // Both insert "45", so Reject can't tell whose is whose.
+  const fake = createFakeWord({ paragraphs: [payment()] });
+  const editor = editorFor(fake);
+  const at = PAYMENT.indexOf("receipt");
+  const records = (
+    await editor.apply([edit(), edit({ suggestionId: "s2", ops: [{ start: at, end: at + 7, insert: "45" }] })])
+  ).map((r) => applied(r).record);
+  expect(records.map((r) => r.keyCounts["Added:45"])).toEqual([1, 2]);
+
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: [],
+    leftAlone: ["s1", "s2"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1").trackedChanges).toHaveLength(6);
+});
+
+test("a comment the lawyer replied to is kept with its replies", async () => {
+  const fake = createFakeWord({ paragraphs: [payment()] });
+  const editor = editorFor(fake);
+  const applyRecord = applied((await editor.apply([edit({ comment: "Counsel: Net 45." })]))[0]).record;
+  fake.reply("c1", "Lawyer: agreed, but check with finance.");
+
+  expect(await editor.rejectRun([applyRecord])).toEqual({
+    restored: ["s1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: ["s1"],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.comments()).toMatchObject([
+    { id: "c1", text: "Counsel: Net 45.", replies: ["Lawyer: agreed, but check with finance."] },
+  ]);
 });
 
 test("rejecting is a user write; highlights run on the read lane", async () => {
