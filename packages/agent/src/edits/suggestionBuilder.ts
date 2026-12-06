@@ -7,6 +7,9 @@ export interface Rejected {
   rejected: string;
 }
 
+/** The code of a suggestion whose source quote isn't in the source it cites. */
+export const SOURCE_QUOTE_NOT_FOUND = "source_quote_not_found";
+
 interface Common {
   runId: string;
   /** 1-based, in emission order. */
@@ -22,7 +25,7 @@ function citation(input: Common): Suggestion["sourceQuote"] | Rejected | undefin
   const { source, sourceQuote } = input;
   if (sourceQuote === undefined) return undefined;
   if (source === undefined || sourceQuote.trim() === "" || !source.text.includes(sourceQuote)) {
-    return { rejected: "source_quote_not_found" };
+    return { rejected: SOURCE_QUOTE_NOT_FOUND };
   }
   return { docId: source.id, title: source.title, quote: sourceQuote };
 }

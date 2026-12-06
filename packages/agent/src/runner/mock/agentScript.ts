@@ -14,7 +14,12 @@ import {
   type MockScript,
   type MockTerm,
 } from "../../catalog/agentCatalog";
-import { buildEditSuggestion, buildFlagSuggestion, type Rejected } from "../../edits/suggestionBuilder";
+import {
+  buildEditSuggestion,
+  buildFlagSuggestion,
+  SOURCE_QUOTE_NOT_FOUND,
+  type Rejected,
+} from "../../edits/suggestionBuilder";
 import type { LibraryDocument } from "../../library/library";
 import type { QuestionSpec } from "../../runs/questions";
 import { validateCitation } from "../citations";
@@ -31,7 +36,7 @@ import {
 import { mulberry32, seedFromInstruction } from "./prng";
 
 type Step = Pick<AgentStepEvent, "stepId" | "kind" | "label">;
-type Vars = Record<"paragraphs" | "source" | "matter" | "count" | "terms", string>;
+type Vars = Record<"paragraphs" | "source" | "matter" | "count" | "terms" | "need", string>;
 type SourceNeed = AgentInfo["needs"][number];
 type Answers = Map<string, QuestionAnswer>;
 
@@ -40,7 +45,11 @@ const MAX_QUOTE_LENGTH = 255;
 /** A source question offers at most this many Library documents. */
 const MAX_SOURCE_OPTIONS = 6;
 const DEFAULT_SOURCE_QUESTION = "Which source should I use?";
+const DEFAULT_SOURCE_MISMATCH =
+  "{source} doesn't cover what this agent checks. Attach the right {need} from the Library and run again.";
 const NO_MATTER = "this matter";
+/** What `{need}` says when the agent has no need. */
+const ANY_SOURCE = "source";
 
 interface Match {
   paragraph: SnapshotParagraph;
@@ -54,7 +63,7 @@ interface Match {
 type Gathered = { sources: LibraryDocument[]; answers: Answers } | { missing: SourceNeed };
 
 const render = (template: string, vars: Vars): string =>
-  template.replace(/\{(paragraphs|source|matter|count|terms)\}/gu, (_match, key: keyof Vars) => vars[key]);
+  template.replace(/\{(paragraphs|source|matter|count|terms|need)\}/gu, (_match, key: keyof Vars) => vars[key]);
 
 const clip = (label: string): string =>
   label.length <= MAX_LABEL_LENGTH ? label : `${label.slice(0, MAX_LABEL_LENGTH - 1)}…`;
@@ -72,9 +81,19 @@ const meets = (need: SourceNeed, sources: readonly LibraryDocument[]): boolean =
 
 const requiredNeeds = (ctx: RunContext): SourceNeed[] => (ctx.agent?.needs ?? []).filter((need) => need.required);
 
-/** The Library documents that could meet `need`: the request matter's, then firm-wide; none without a `docType`. */
-const candidatesFor = (ctx: RunContext, need: SourceNeed): LibraryDocument[] =>
-  need.docType === undefined ? [] : ctx.library.ofType(need.docType, ctx.request.matterId).slice(0, MAX_SOURCE_OPTIONS);
+/**
+ * The Library documents that could meet `need`, none without a `docType`: those holding one of the script's source
+ * quotes first, so the first option is one the rules can cite, then the others; each part in Library order (the
+ * request matter's, then firm-wide, newest first).
+ */
+function candidatesFor(ctx: RunContext, script: MockScript, need: SourceNeed): LibraryDocument[] {
+  if (need.docType === undefined) return [];
+  const quotes = script.rules.flatMap(({ sourceQuote }) => (sourceQuote === undefined ? [] : [sourceQuote]));
+  const covers = (document: LibraryDocument): boolean => quotes.some((quote) => document.text.includes(quote));
+  const documents = ctx.library.ofType(need.docType, ctx.request.matterId);
+  const ordered = [...documents.filter(covers), ...documents.filter((document) => !covers(document))];
+  return ordered.slice(0, MAX_SOURCE_OPTIONS);
+}
 
 const questionSpec = (question: MockQuestion): QuestionSpec => ({
   questionId: question.id,
@@ -102,7 +121,7 @@ async function runStep(ctx: RunContext, step: Step, timing: MockTiming): Promise
 async function gatherSources(ctx: RunContext, script: MockScript, timing: MockTiming): Promise<Gathered | undefined> {
   const missing = requiredNeeds(ctx)
     .filter((need) => !meets(need, ctx.sources))
-    .map((need) => ({ need, candidates: candidatesFor(ctx, need) }));
+    .map((need) => ({ need, candidates: candidatesFor(ctx, script, need) }));
   const unanswerable = missing.find(({ candidates }) => candidates.length === 0);
   if (unanswerable !== undefined) return { missing: unanswerable.need };
 
@@ -197,25 +216,30 @@ function buildRule(
   return buildEditSuggestion({ ...common, find: match.text, replace: rule.replace, occurrence });
 }
 
-/** One suggestion per rule that matches, in rule order; rejections are logged by rule id and code only. */
+/**
+ * One suggestion per rule that matches, in rule order, and the codes of the matching rules rejected, also in rule
+ * order. Rejections are logged by rule id and code only.
+ */
 function buildSuggestions(
   ctx: RunContext,
   rules: MockRule[],
   sources: LibraryDocument[],
   context: string,
-): Suggestion[] {
+): { suggestions: Suggestion[]; rejected: string[] } {
   const suggestions: Suggestion[] = [];
+  const rejected: string[] = [];
   for (const rule of rules) {
     const match = firstMatch(ctx.snapshot.paragraphs, rule.match);
     if (match === undefined) continue;
     const result = buildRule(ctx, rule, match, { index: suggestions.length + 1, sources, context });
     if ("rejected" in result) {
       ctx.log.warn({ runId: ctx.runId, ruleId: rule.id, reason: result.rejected }, "mock rule rejected");
+      rejected.push(result.rejected);
     } else {
       suggestions.push(result);
     }
   }
-  return suggestions;
+  return { suggestions, rejected };
 }
 
 /** One citation per term that matches, in term order, with its answer line; rejections are logged by term id. */
@@ -237,6 +261,17 @@ function citeTerms(ctx: RunContext, terms: readonly MockTerm[]): { citations: Ci
   return { citations, lines };
 }
 
+/**
+ * The need `source` meets (else the agent's first), named to follow "the right": without its article, so "An NDA
+ * playbook" becomes "NDA playbook"; a label without one loses its capital.
+ */
+function needNoun(ctx: RunContext, source: LibraryDocument | undefined): string {
+  const needs = ctx.agent?.needs ?? [];
+  const need = needs.find(({ docType }) => docType === undefined || docType === source?.type) ?? needs[0];
+  if (need === undefined) return ANY_SOURCE;
+  return /^(?:an?|the)\s+(.+)$/iu.exec(need.label)?.[1] ?? lowerFirst(need.label);
+}
+
 /** The request's matter, else the first source's, else "this matter". */
 function matterName(ctx: RunContext, sources: readonly LibraryDocument[]): string {
   const nameOf = (id?: string): string | undefined => (id === undefined ? undefined : ctx.library.matter(id)?.name);
@@ -247,8 +282,10 @@ function matterName(ctx: RunContext, sources: readonly LibraryDocument[]): strin
  * Runs an agent's mock script. First one round of questions: which Library document to use for each required
  * source that isn't attached, and the script's own questions. With a required source still missing, it says what it
  * needs and completes. Otherwise its steps, a citation per matching term, the answer, then one suggestion per
- * matching rule the answers allow, spaced by `suggestionDelayMs`. Scenarios as for the general assistant: `slow`
- * delays the start, `error` fails after the script's first step.
+ * matching rule the answers allow, spaced by `suggestionDelayMs`. With neither, it says nothing needs changing,
+ * unless a matching rule was dropped because the source lacks its quote: then it says the source doesn't cover what
+ * the agent checks. Scenarios as for the general assistant: `slow` delays the start, `error` fails after the
+ * script's first step.
  */
 export async function runAgentScript(ctx: RunContext, script: MockScript, timing: MockTiming): Promise<void> {
   const scenario = scenarioOf(ctx);
@@ -276,7 +313,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     ...sources.map((document) => document.text),
   ].join("\n");
   const rules = script.rules.filter((rule) => applies(rule, script.questions, answers));
-  const suggestions = buildSuggestions(ctx, rules, sources, context);
+  const { suggestions, rejected } = buildSuggestions(ctx, rules, sources, context);
   const terms = citeTerms(ctx, script.terms);
   const vars: Vars = {
     paragraphs: String(ctx.snapshot.paragraphs.length),
@@ -284,6 +321,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     matter: matterName(ctx, sources),
     count: String(suggestions.length),
     terms: terms.lines.join("\n"),
+    need: needNoun(ctx, sources[0]),
   };
 
   for (const [index, template] of script.steps.entries()) {
@@ -297,7 +335,11 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
 
   for (const citation of terms.citations) ctx.emit(citation);
   const found = suggestions.length > 0 || terms.citations.length > 0;
-  if (!(await say(render(found ? script.answer : script.noFindings, vars)))) return;
+  // Nothing drafted because the source lacks the quotes of rules that matched: the document wasn't compared with
+  // anything, so saying it already matches would be wrong.
+  const uncovered = sources.length > 0 && rejected.includes(SOURCE_QUOTE_NOT_FOUND);
+  const nothing = uncovered ? (script.sourceMismatch ?? DEFAULT_SOURCE_MISMATCH) : script.noFindings;
+  if (!(await say(render(found ? script.answer : nothing, vars)))) return;
 
   for (const [index, suggestion] of suggestions.entries()) {
     if (index > 0) await sleep(timing.suggestionDelayMs, ctx.signal);

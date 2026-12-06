@@ -118,15 +118,33 @@ describe("NDA Review", () => {
     expect(h.logs).toEqual([]);
   });
 
-  it("without a playbook, asks which one to use", async () => {
+  it("without a playbook, asks which one to use, listing the Mutual NDA playbook first", async () => {
     const h = await run("nda-review", {
       snapshot: nda,
       answers: { "source-1": { optionId: "firm-mutual-nda-playbook" } },
     });
     const [question] = ofType(h.events, "question");
     expect(question).toMatchObject({ questionId: "source-1", prompt: "Which playbook should I use?", total: 1 });
-    expect(question?.options).toContainEqual({ id: "firm-mutual-nda-playbook", label: "Mutual NDA playbook" });
+    // The playbook that has the rules' quotes comes first; the newer MSA playbooks follow, newest first.
+    expect(question?.options).toEqual([
+      { id: "firm-mutual-nda-playbook", label: "Mutual NDA playbook" },
+      { id: "northwind-msa-playbook-buy", label: "Supply MSA playbook (buy-side)" },
+      { id: "firm-msa-playbook-sell", label: "Supply MSA playbook (sell-side)" },
+    ]);
     expect(suggestionsOf(h)).toHaveLength(3);
+  });
+
+  it("with the sell-side MSA playbook, says it doesn't cover the NDA rather than that the NDA matches", async () => {
+    const h = await run("nda-review", { snapshot: nda, sourceIds: ["firm-msa-playbook-sell"] });
+    expect(suggestionsOf(h)).toEqual([]);
+    expect(answerOf(h.events)).toBe(
+      "Supply MSA playbook (sell-side).docx doesn't cover what this agent checks. " +
+        "Attach the right NDA playbook from the Library and run again.",
+    );
+    expect(h.events.at(-1)).toEqual({
+      type: "run.completed",
+      stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
+    });
   });
 });
 
@@ -263,6 +281,15 @@ describe("Clause Benchmarking", () => {
       { runId: "run-1", ruleId: "termination-missing", reason: "source_quote_not_found" },
     ]);
     expect(answerOf(h.events)).toMatch(/ against Clause bank 2022\.docx\. /u);
+  });
+
+  it("with the 2022 clause bank for the customer, says the bank doesn't cover the clauses", async () => {
+    const h = await benchmark("firm-clause-bank-2022", { optionId: "customer" });
+    expect(suggestionsOf(h)).toEqual([]);
+    expect(answerOf(h.events)).toBe(
+      "Clause bank 2022.docx doesn't cover what this agent checks. " +
+        "Attach the right clause bank from the Library and run again.",
+    );
   });
 });
 

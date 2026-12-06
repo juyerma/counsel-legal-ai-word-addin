@@ -91,8 +91,10 @@ export const MockTerm = z
 export type MockTerm = z.infer<typeof MockTerm>;
 
 /**
- * `steps`, `answer` and `noFindings` may use `{paragraphs}`, `{source}`, `{matter}`, `{count}` and `{terms}`.
- * `needsSource` replaces the sentence a run streams when a required source is still missing after the questions.
+ * `steps`, `answer`, `noFindings` and `sourceMismatch` may use `{paragraphs}`, `{source}`, `{matter}`, `{count}`,
+ * `{terms}` and `{need}` (the label of the need the first source meets, without its article). `needsSource` replaces
+ * the sentence a run streams when a required source is still missing after the questions; `sourceMismatch` the one
+ * it streams instead of `noFindings` when a matching rule was dropped because the source lacks its quote.
  */
 export const MockScript = z
   .strictObject({
@@ -100,6 +102,7 @@ export const MockScript = z
     answer: z.string().min(1),
     noFindings: z.string().min(1),
     needsSource: z.string().min(1).optional(),
+    sourceMismatch: z.string().min(1).optional(),
     questions: z.array(MockQuestion).default([]),
     rules: z.array(MockRule).default([]),
     terms: z.array(MockTerm).default([]),

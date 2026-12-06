@@ -467,6 +467,36 @@ describe("MockRunner agent scripts", () => {
     expect(h.events.at(-1)).toMatchObject({ type: "run.completed", stats: { edits: 0, citations: 0 } });
   });
 
+  it("when the source has none of the matching rules' quotes, says so, or a script's sourceMismatch", async () => {
+    const capRule = {
+      id: "cap",
+      kind: "flag",
+      title: "Cap",
+      match: "(six \\(6\\) months)",
+      rationale: "Because.",
+      sourceQuote: "Liability cap: fees paid in the twelve (12) months preceding the claim.",
+    };
+    const script = { steps: ["Read"], answer: "Found some.", noFindings: "Nothing.", rules: [capRule] };
+    const v2 = [doc("northwind-term-sheet-v2")];
+    const uncovered = harness({ agent: scriptedAgent(script, [termSheetNeed]), sources: v2 });
+    await runMock(uncovered);
+    expect(ofType(uncovered.events, "suggestion")).toEqual([]);
+    expect(answerOf(uncovered.events)).toBe(
+      "Term Sheet v2.pdf doesn't cover what this agent checks. " +
+        "Attach the right term sheet from the Library and run again.",
+    );
+
+    const own = scriptedAgent({ ...script, sourceMismatch: "{source} isn't a {need} for this." }, [termSheetNeed]);
+    const custom = harness({ agent: own, sources: v2 });
+    await runMock(custom);
+    expect(answerOf(custom.events)).toBe("Term Sheet v2.pdf isn't a term sheet for this.");
+
+    // Nothing in the document matches: the no-findings answer.
+    const unmatched = harness({ agent: own, sources: v2, snapshot: snapshotOf([paragraph("p1", 0, "Lorem.")]) });
+    await runMock(unmatched);
+    expect(answerOf(unmatched.events)).toBe("Nothing.");
+  });
+
   it("a need without a docType is met by any source; with none attached it asks nothing", async () => {
     const anySource = scriptedAgent(
       { steps: ["Compared with {source}"], answer: "Found {count}.", noFindings: "Nothing." },
