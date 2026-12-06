@@ -15,14 +15,13 @@ type Span = { start: number; end: number; members: number[] };
 
 // Word's search can't match these literally (probe).
 const UNSEARCHABLE = /[\t\n\v\f\r\u0085\u2028\u2029]/;
-const WHITESPACE_ONLY = /^\s+$/u;
 const NBSP = "\u00a0";
 
 /**
- * Plans `ops` (sorted, disjoint, against `live`) as searches Word can run in the paragraph. An op deleting only
- * whitespace or any NBSP is widened to the nearest word before it (or after it, if none precedes) and a pure
- * insertion anchors on the nearest word before it, so no search is whitespace alone. Ops whose searches would
- * overlap are planned as one. Returns `undefined` when an op doesn't fit `live` or a search can't be run:
+ * Plans `ops` (sorted, disjoint, against `live`) as searches Word can run in the paragraph. An op deleting no word
+ * (only whitespace, NBSP or punctuation) is widened to the nearest word before it (or after it, if none precedes)
+ * and a pure insertion anchors on the nearest word before it, so no search is whitespace alone. Ops whose searches
+ * would overlap are planned as one. Returns `undefined` when an op doesn't fit `live` or a search can't be run:
  * longer than Word's limit once escaped, holding a tab or line break, or not one of Word's matches.
  */
 export function planRangeOps(live: string, ops: TextOp[]): RangeOp[] | undefined {
@@ -71,9 +70,8 @@ function fits(live: string, sorted: TextOp[]): boolean {
 function footprint(words: Token[], live: string, op: TextOp): { start: number; end: number } | undefined {
   if (op.start === op.end) {
     if (op.start === 0) return { start: 0, end: 0 };
-  } else {
-    const deleted = live.slice(op.start, op.end);
-    if (!WHITESPACE_ONLY.test(deleted) && !deleted.includes(NBSP)) return { start: op.start, end: op.end };
+  } else if (tokenize(live.slice(op.start, op.end)).some((token) => token.word)) {
+    return { start: op.start, end: op.end };
   }
   let before: Token | undefined;
   for (const word of words) {

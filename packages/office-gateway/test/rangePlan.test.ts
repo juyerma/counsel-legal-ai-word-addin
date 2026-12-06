@@ -1,4 +1,5 @@
 import { expect, test } from "vitest";
+import { diffWords } from "@counsel/shared";
 import { planRangeOps } from "../src/word/editor/rangePlan";
 
 test("picks the quoted occurrence", () => {
@@ -25,6 +26,33 @@ test("returns undefined for a search containing a tab", () =>
   expect(planRangeOps("Fee:\t$40,000", [{ start: 3, end: 12, insert: ": $42,000" }])).toBeUndefined());
 test("returns undefined past 255 characters", () =>
   expect(planRangeOps("x".repeat(300), [{ start: 0, end: 256, insert: "y" }])).toBeUndefined());
+
+test("plans each changed word at its own occurrence", () => {
+  const live = "within thirty (30) days, or thirty (30) days after notice";
+  expect(
+    planRangeOps(live, [
+      { start: 15, end: 17, insert: "60" },
+      { start: 28, end: 34, insert: "sixty" },
+    ]),
+  ).toEqual([
+    { kind: "replace", search: "30", nth: 0, insert: "60" },
+    { kind: "replace", search: "thirty", nth: 1, insert: "sixty" },
+  ]);
+});
+test("searches a deletion holding a word as-is, even with NBSP", () => {
+  const live = "within thirty\u00a0(30) days";
+  const planned = planRangeOps(live, diffWords(live, "within sixty (60) days"));
+  expect(planned).toBeDefined();
+  for (const rangeOp of planned ?? []) {
+    expect(rangeOp.kind === "insertAtStart" ? "" : rangeOp.search).not.toContain("within");
+  }
+  const heading = "Fees\u00a0and\u00a0Payment";
+  expect(planRangeOps(heading, diffWords(heading, "Charges"))).toEqual([
+    { kind: "replace", search: "Fees\u00a0and\u00a0Payment", nth: 0, insert: "Charges" }]);
+});
+test("widens punctuation-only deletions", () =>
+  expect(planRangeOps("thirty, days", [{ start: 6, end: 7, insert: "" }])).toEqual([
+    { kind: "replace", search: "thirty,", nth: 0, insert: "thirty" }]));
 
 test("merges ops whose search ranges would overlap", () => {
   expect(
