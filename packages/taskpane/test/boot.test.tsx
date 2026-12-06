@@ -166,6 +166,21 @@ describe("BootGate", () => {
     expect(await screen.findByText(t("boot.updateOffice"))).toBeTruthy();
     expect(screen.queryByRole("heading", { name: t("app.title") })).toBeNull();
   });
+
+  it("themes every state with the editorial tokens, dark when Office is dark", async () => {
+    installOffice("Excel", () => true);
+    testWindow.Office!.context.officeTheme = { isDarkTheme: true };
+    const config = configFetch(200);
+    render(<BootGate boot={() => bootHost(window)} loadConfig={() => loadServiceConfig(config.fetchImpl)} />);
+
+    const themed = () => document.querySelector<HTMLElement>("[data-theme]");
+    expect(themed()?.dataset.theme).toBe("light");
+    expect(themed()?.style.getPropertyValue("--c-bg")).toBe("#FAF9F7");
+
+    expect(await screen.findByText(t("boot.unsupportedHost"))).toBeTruthy();
+    expect(themed()?.dataset.theme).toBe("dark");
+    expect(themed()?.style.getPropertyValue("--c-bg")).toBe("#1B1A18");
+  });
 });
 
 describe("BootGate service lost", () => {

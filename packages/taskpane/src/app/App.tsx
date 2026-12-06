@@ -1,10 +1,10 @@
 import { makeStyles, tokens } from "@fluentui/react-components";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
 import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { AskPanel } from "../features/ask/AskPanel";
 import { createRunStore, type RunState, type RunStore } from "../run/runStore";
-import { Header } from "./Header";
+import { PaneHeader } from "./PaneHeader";
 
 const useStyles = makeStyles({
   root: {
@@ -53,13 +53,26 @@ function useServiceLost(store: RunStore | undefined, onServiceLost: (() => void)
   }, [store, onServiceLost]);
 }
 
+/** Whether a run is starting or streaming; false before the store exists. */
+function useRunActive(store: RunStore | undefined): boolean {
+  const subscribe = useCallback((onChange: () => void) => store?.subscribe(onChange) ?? (() => undefined), [store]);
+  return useSyncExternalStore(subscribe, () => {
+    const status = store?.getState().status;
+    return status === "starting" || status === "streaming";
+  });
+}
+
+// The pane holds a single run until threads exist, so New thread has nothing to start yet.
+const startNewThread = () => undefined;
+
 export function App({ host, api, scenario, onServiceLost }: AppProps) {
   const styles = useStyles();
   const store = useRunStore(host, api, scenario);
   useServiceLost(store, onServiceLost);
+  const runActive = useRunActive(store);
   return (
     <main className={styles.root} data-host-mode={host.mode}>
-      <Header caps={host.caps} api={api} />
+      <PaneHeader canStartNew={store !== undefined && !runActive} onNewThread={startNewThread} />
       {store !== undefined && <AskPanel store={store} doc={host.document} />}
     </main>
   );

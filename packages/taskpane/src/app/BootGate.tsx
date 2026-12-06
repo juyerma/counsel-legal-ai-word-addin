@@ -1,18 +1,10 @@
-import {
-  Button,
-  FluentProvider,
-  MessageBar,
-  MessageBarActions,
-  MessageBarBody,
-  Spinner,
-  webDarkTheme,
-  webLightTheme,
-} from "@fluentui/react-components";
+import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner } from "@fluentui/react-components";
 import { CounselError } from "@counsel/office-gateway";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createApiClient, type ApiClient } from "../api/apiClient";
 import { isOfficeNotLoaded, type HostContext, type ServiceConfig } from "../boot/boot";
 import { t } from "../strings/t";
+import { ThemeRoot } from "../theme/ThemeRoot";
 import { App } from "./App";
 
 export type BootGateProps = {
@@ -93,7 +85,7 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
   };
 
   return (
-    <FluentProvider theme={state.host?.theme === "dark" ? webDarkTheme : webLightTheme}>
+    <ThemeRoot theme={state.host?.theme ?? "light"}>
       {state.status === "ready" ? (
         <App
           host={state.host}
@@ -113,6 +105,6 @@ export function BootGate({ boot, loadConfig, scenario, reload = reloadWindow }: 
       ) : (
         <Spinner label={t("boot.loading")} />
       )}
-    </FluentProvider>
+    </ThemeRoot>
   );
 }

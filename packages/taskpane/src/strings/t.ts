@@ -9,7 +9,14 @@ export function hasString(key: string): key is StringKey {
   return Object.hasOwn(strings, key);
 }
 
-/** The English string for `key`, or the key itself when there is none. */
-export function t(key: string): string {
-  return hasString(key) ? strings[key] ?? key : key;
+/**
+ * The English string for `key`, or the key itself when there is none. Each `{name}` placeholder is replaced by
+ * `vars[name]`; a placeholder without a value stays as written.
+ */
+export function t(key: string, vars?: Record<string, string | number>): string {
+  const text = hasString(key) ? strings[key] ?? key : key;
+  if (vars === undefined) return text;
+  return text.replace(/\{(\w+)\}/g, (placeholder, name: string) =>
+    Object.hasOwn(vars, name) ? String(vars[name]) : placeholder,
+  );
 }

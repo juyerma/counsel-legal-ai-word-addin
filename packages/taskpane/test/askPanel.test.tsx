@@ -6,7 +6,7 @@ import {
   type Capabilities,
   type FakeWordDocument,
 } from "@counsel/office-gateway";
-import type { ProvidersResponse, RunEvent } from "@counsel/shared";
+import type { RunEvent } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
@@ -73,15 +73,7 @@ function createFeed() {
   };
 }
 
-const PROVIDERS: ProvidersResponse = {
-  default: "mock",
-  providers: [
-    { id: "mock", available: true, models: ["mock-1"] },
-    { id: "anthropic", available: false, models: [] },
-  ],
-};
-
-function renderApp(opts: { document?: FakeWordDocument; getProviders?: ApiClient["getProviders"] } = {}) {
+function renderApp(opts: { document?: FakeWordDocument } = {}) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
   const feed = (runId = "run-1") => {
     let f = feeds.get(runId);
@@ -96,7 +88,7 @@ function renderApp(opts: { document?: FakeWordDocument; getProviders?: ApiClient
     createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}` })),
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
-    getProviders: vi.fn<ApiClient["getProviders"]>(opts.getProviders ?? (() => Promise.resolve(PROVIDERS))),
+    getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
   } satisfies ApiClient;
   const doc = opts.document ?? createFakeWordDocument(mutualNda);
   const host: HostContext = { mode: "fake", caps, document: doc, queue: new WriteQueue(), theme: "light" };
@@ -349,27 +341,20 @@ describe("Ask panel", () => {
   });
 });
 
-describe("Header", () => {
-  it("shows the host and platform and lists only available providers", async () => {
-    renderApp();
+describe("PaneHeader in the app", () => {
+  it("shows the app title; New thread is disabled while a run is active", async () => {
+    const { feed } = renderApp();
     await settle();
+    const newThread = () => screen.getByRole<HTMLButtonElement>("button", { name: t("thread.new") });
 
     expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
-    expect(screen.getByText("Word · Mac")).toBeTruthy();
-    const providers = screen.getByRole("combobox", { name: t("header.provider") });
-    expect(providers.textContent).toBe(t("provider.mock"));
+    expect(newThread().disabled).toBe(false);
 
-    await settle(() => fireEvent.click(providers));
-    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual([t("provider.mock")]);
-  });
+    await ask();
+    expect(newThread().disabled).toBe(true);
 
-  it("a failed provider list leaves the pane working", async () => {
-    renderApp({ getProviders: () => Promise.reject(new Error("offline")) });
-    await settle();
-
-    expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
-    expect(screen.queryByRole("combobox", { name: t("header.provider") })).toBeNull();
-    expect(prompt()).toBeTruthy();
+    await settle(() => feed().push([1, completed]));
+    expect(newThread().disabled).toBe(false);
   });
 });
 
