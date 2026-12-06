@@ -300,6 +300,42 @@ describe("requests", () => {
     expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
   });
 
+  it("getAgents gets the agent catalog with the bearer token", async () => {
+    const catalog = {
+      agents: [
+        {
+          id: "term-sheet-conformer",
+          name: "Term Sheet Conformer",
+          category: "Transactional",
+          description: "Conforms a draft to the agreed terms",
+          about: "Conforms the open draft to the term sheet.",
+          hosts: ["word"],
+          produces: ["suggestions", "answer"],
+          needs: [{ kind: "source", label: "A term sheet", required: true }],
+          starterPrompt: "Conform this document to the attached term sheet.",
+          instructions: ["Change only terms the term sheet covers."],
+        },
+      ],
+    };
+    const { fetchImpl, calls } = mockFetch([() => Response.json(catalog)]);
+
+    const res = await client(fetchImpl).getAgents();
+
+    expect(res).toEqual(catalog);
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/agents");
+    expect(init.method ?? "GET").toBe("GET");
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("getAgents rejects a catalog that isn't one", async () => {
+    const { fetchImpl } = mockFetch([() => Response.json({ agents: [{ id: "x" }] })]);
+
+    const error = await rejection(client(fetchImpl).getAgents());
+
+    expect(error.kind).toBe("protocol");
+  });
+
   it("an ApiError response → api CounselError with message key and correlation id", async () => {
     const body = { code: "unauthenticated", message: "Missing or invalid token", correlationId: "req-7" };
     const { fetchImpl } = mockFetch([() => Response.json(body, { status: 401, headers: { "x-correlation-id": "req-7" } })]);

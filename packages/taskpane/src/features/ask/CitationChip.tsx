@@ -1,7 +1,7 @@
 import { Button, Caption1, makeStyles, tokens } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import { useId, useState } from "react";
-import type { RunCitation } from "../../run/runStore";
+import type { RunCitation } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 
 const useStyles = makeStyles({

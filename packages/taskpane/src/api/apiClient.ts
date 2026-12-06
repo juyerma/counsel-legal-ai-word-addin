@@ -1,5 +1,6 @@
 import { CounselError } from "@counsel/office-gateway";
 import {
+  AgentsResponse,
   ApiError,
   CreateRunResponse,
   ProvidersResponse,
@@ -20,6 +21,8 @@ export interface ApiClient {
   streamEvents(runId: string, opts: { lastEventId?: number; signal: AbortSignal }): AsyncIterable<StreamedEvent>;
   cancelRun(runId: string): Promise<void>;
   getProviders(): Promise<ProvidersResponse>;
+  /** The agent catalog. */
+  getAgents(): Promise<AgentsResponse>;
 }
 
 export type ApiClientOptions = {
@@ -236,5 +239,6 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       await send(runUrl(runId, "/cancel"), { method: "POST", headers: auth });
     },
     getProviders: () => sendJson(ProvidersResponse, `${baseUrl}/providers`, { headers: auth }),
+    getAgents: () => sendJson(AgentsResponse, `${baseUrl}/agents`, { headers: auth }),
   };
 }

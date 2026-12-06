@@ -28,7 +28,8 @@ npm run dev:fake
 ```
 
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
-with an in-memory mutual NDA, and the agent answers with its mock runner. Its scenarios are `happy` (the default),
+with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`), and the agent answers
+with its mock runner. Its scenarios are `happy` (the default),
 `slow` (a slow answer, to try Stop) and `error` (the run fails after its first step); add `&scenario=slow` or
 `&scenario=error` to the URL to try them (fake mode only).
 

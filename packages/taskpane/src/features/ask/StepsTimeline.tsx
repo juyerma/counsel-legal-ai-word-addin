@@ -1,6 +1,6 @@
 import { makeStyles, Spinner, Text, tokens } from "@fluentui/react-components";
 import { CheckmarkCircle16Filled, ErrorCircle16Filled } from "@fluentui/react-icons";
-import type { RunStep } from "../../run/runStore";
+import type { RunStep } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 
 const useStyles = makeStyles({

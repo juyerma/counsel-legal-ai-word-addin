@@ -1,0 +1,545 @@
+import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
+import type { RunEvent } from "@counsel/shared";
+import { describe, expect, it, vi } from "vitest";
+import type { RunStatus } from "../src/thread/threadStore";
+import {
+  cancelled,
+  citation,
+  completed,
+  conformer,
+  deferred,
+  delta,
+  liabilitySuggestion,
+  ordinalOf,
+  paymentSuggestion,
+  settle,
+  setupThread,
+  suggestionEvent,
+} from "./threadHarness";
+
+const RUN_ID = "run-1";
+
+const started: RunEvent = { type: "run.started", runId: RUN_ID, provider: "mock" };
+const failed = (code: "provider_error" | "budget_exceeded", correlationId: string): RunEvent => ({
+  type: "run.failed",
+  error: { code, message: "Server-side detail", correlationId },
+});
+
+type Ctx = ReturnType<typeof setupThread>;
+
+/** Sends a prompt and waits until its run is streaming; `done` settles when the run stops streaming. */
+async function startStreaming(ctx: Ctx, prompt = "What is the term?") {
+  const done = ctx.store.getState().send({ prompt });
+  await settle();
+  expect(ctx.run().status).toBe("streaming");
+  return { done };
+}
+
+const snapshotOf = (doc: FakeWordDocument) => doc.captureSnapshot();
+
+describe("thread store", () => {
+  it("happy run: starting → streaming → completed; answer concatenates deltas; citations collected", async () => {
+    const ctx = setupThread({ scenario: "happy" });
+    const { store, api, feed } = ctx;
+    const statuses: RunStatus[] = [];
+    store.subscribe((state) => {
+      const status = state.runs[0]?.status;
+      if (status !== undefined && status !== statuses.at(-1)) statuses.push(status);
+    });
+    expect(store.getState()).toMatchObject({ runs: [], active: false, serviceLost: false });
+
+    const done = store.getState().send({ prompt: "What is the term?" });
+    expect(ctx.run()).toMatchObject({ prompt: "What is the term?", status: "starting" });
+    expect(store.getState().active).toBe(true);
+    await settle();
+    feed().push(
+      [1, started],
+      [2, { type: "agent.step", stepId: "read", kind: "tool", label: "Reading clauses", status: "started" }],
+      [3, delta("The term is ")],
+      [4, citation("c1", "nw-13", "three (3) years")],
+      [5, delta("three years.")],
+      [6, { type: "agent.step", stepId: "read", kind: "tool", label: "Reading clauses", status: "done" }],
+      [7, completed],
+    );
+    await done;
+
+    expect(statuses).toEqual(["starting", "streaming", "completed"]);
+    expect(store.getState().active).toBe(false);
+    const run = ctx.run();
+    expect(run.runId).toBe(RUN_ID);
+    expect(run.answer).toBe("The term is three years.");
+    expect(run.citations).toEqual([{ citationId: "c1", pid: "nw-13", quote: "three (3) years" }]);
+    expect(run.steps).toEqual([{ stepId: "read", kind: "tool", label: "Reading clauses", status: "done" }]);
+    expect(run.suggestions).toEqual([]);
+    expect(run.error).toBeUndefined();
+    expect(api.createRun).toHaveBeenCalledWith(
+      {
+        prompt: "What is the term?",
+        sourceIds: [],
+        snapshot: await snapshotOf(ctx.document),
+        host: {
+          app: "word",
+          platform: "Mac",
+          build: "16.90",
+          capabilities: {
+            minimumMet: true,
+            getTextOptions: true,
+            highlight: true,
+            annotations: true,
+            positions: false,
+          },
+        },
+      },
+      { scenario: "happy" },
+    );
+  });
+
+  it("send captures the snapshot and posts it with the agent id", async () => {
+    const ctx = setupThread();
+    ctx.document.setSelection(["nw-payment"]);
+    const capture = vi.spyOn(ctx.document, "captureSnapshot");
+
+    void ctx.store.getState().send({ prompt: "Conform", agent: conformer });
+    await settle();
+
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(ctx.run().agent).toEqual(conformer);
+    expect(ctx.api.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: "Conform",
+        agentId: "term-sheet-conformer",
+        sourceIds: [],
+        snapshot: expect.objectContaining({ kind: "word", selectedPids: ["nw-payment"] }) as unknown,
+      }),
+      expect.anything(),
+    );
+    const sent = ctx.api.createRun.mock.calls[0]?.[0];
+    expect(sent?.snapshot.paragraphs).toHaveLength(northwindMsa.paragraphs.length);
+  });
+
+  it("suggestion events land in the run as pending items", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx, "Conform");
+
+    ctx.feed().push(
+      [1, suggestionEvent(paymentSuggestion)],
+      [2, suggestionEvent(liabilitySuggestion)],
+      // The same suggestion twice is kept once.
+      [3, suggestionEvent(paymentSuggestion)],
+      [4, completed],
+    );
+    await done;
+
+    expect(ctx.run().suggestions).toEqual([
+      { suggestion: paymentSuggestion, status: "pending" },
+      { suggestion: liabilitySuggestion, status: "pending" },
+    ]);
+  });
+
+  it("a follow-up keeps earlier runs; send throws while active", async () => {
+    const ctx = setupThread();
+    const { store, feed } = ctx;
+    const { done: first } = await startStreaming(ctx, "first");
+    expect(() => store.getState().send({ prompt: "too soon" })).toThrow("run already active");
+    feed("run-1").push([1, delta("one")], [2, suggestionEvent(paymentSuggestion)], [3, completed]);
+    await first;
+
+    const second = store.getState().send({ prompt: "second" });
+    expect(store.getState().runs.map((r) => [r.prompt, r.status])).toEqual([
+      ["first", "completed"],
+      ["second", "starting"],
+    ]);
+    const fresh = ctx.run();
+    expect(fresh).toMatchObject({ answer: "", citations: [], ordinals: {}, steps: [], suggestions: [] });
+    expect(fresh.runId).toBeUndefined();
+    expect(fresh.localId).not.toBe(ctx.run(0).localId);
+
+    await settle();
+    feed("run-2").push([1, delta("two")], [2, completed]);
+    await second;
+    expect(ctx.run(0)).toMatchObject({ runId: "run-1", answer: "one", status: "completed" });
+    expect(ctx.run(0).suggestions).toHaveLength(1);
+    expect(ctx.run(1)).toMatchObject({ runId: "run-2", answer: "two", status: "completed" });
+  });
+
+  it("send throws while the run is being created and while it streams", async () => {
+    const ctx = setupThread();
+    const { store, api, feed } = ctx;
+    const creating = deferred<{ runId: string }>();
+    api.createRun.mockImplementationOnce(() => creating.promise);
+
+    const done = store.getState().send({ prompt: "first" });
+    expect(() => store.getState().send({ prompt: "second" })).toThrow("run already active");
+
+    creating.resolve({ runId: RUN_ID });
+    await settle();
+    expect(ctx.run().status).toBe("streaming");
+    expect(() => store.getState().send({ prompt: "second" })).toThrow("run already active");
+
+    feed().push([1, completed]);
+    await done;
+    expect(api.createRun).toHaveBeenCalledTimes(1);
+    expect(store.getState().runs).toHaveLength(1);
+  });
+
+  it("newThread clears the runs, and does nothing while a run is active", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.store.getState().newThread();
+    expect(ctx.store.getState().runs).toHaveLength(1);
+
+    ctx.feed().push([1, completed]);
+    await done;
+    ctx.store.getState().newThread();
+    expect(ctx.store.getState()).toMatchObject({ runs: [], active: false });
+  });
+
+  it("patchSuggestion patches one item of one run", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+    ctx.feed().push([1, suggestionEvent(paymentSuggestion)], [2, suggestionEvent(liabilitySuggestion)], [3, completed]);
+    await done;
+
+    ctx.store.getState().patchSuggestion(ctx.run().localId, "r-s3", { status: "discarded" });
+
+    expect(ctx.run().suggestions.map((item) => item.status)).toEqual(["pending", "discarded"]);
+  });
+
+  it("appends answer deltas once per animation frame", async () => {
+    const ctx = setupThread();
+    const { feed, frames } = ctx;
+    const { done } = await startStreaming(ctx);
+
+    feed().push([1, delta("a")], [2, delta("b")]);
+    await settle();
+    expect(ctx.run().answer).toBe("");
+    expect(frames.pending).toBe(1);
+
+    frames.runFrame();
+    expect(ctx.run().answer).toBe("ab");
+
+    feed().push([3, delta("c")], [4, completed]);
+    await done;
+    // The terminal event flushes the buffer without waiting for a frame.
+    expect(ctx.run().answer).toBe("abc");
+  });
+
+  it("ignores events at or below the last event id", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, started], [2, delta("Hello")], [2, delta("Hello")], [1, delta("Hello")], [3, completed]);
+    await done;
+
+    expect(ctx.run().answer).toBe("Hello");
+  });
+
+  it("citation ordinals come from the snapshot", async () => {
+    const ctx = setupThread();
+    const paymentOrdinal = ordinalOf("nw-payment");
+    expect(paymentOrdinal).toBeGreaterThan(0);
+    const { done } = await startStreaming(ctx);
+    // The document changes after the capture: the chip still numbers the paragraph as the agent read it.
+    ctx.document.deleteParagraph("nw-01");
+
+    ctx.feed().push(
+      [1, citation("c1", "nw-payment", "Customer shall pay")],
+      [2, citation("c2", "nowhere", "Invented")],
+      [3, completed],
+    );
+    await done;
+
+    expect(ctx.run().ordinals).toEqual({ "nw-payment": paymentOrdinal });
+  });
+
+  it("cancel calls cancelRun; the status becomes cancelled when run.cancelled arrives", async () => {
+    const ctx = setupThread();
+    const { store, api, feed } = ctx;
+    const { done } = await startStreaming(ctx);
+
+    await store.getState().cancel();
+    expect(api.cancelRun).toHaveBeenCalledWith(RUN_ID);
+    expect(ctx.run().status).toBe("streaming");
+    expect(store.getState().active).toBe(true);
+
+    feed().push([1, delta("partial")], [2, cancelled]);
+    await done;
+    expect(ctx.run()).toMatchObject({ status: "cancelled", answer: "partial" });
+    expect(store.getState().active).toBe(false);
+  });
+
+  it("Stop during snapshot capture sends nothing and ends the run cancelled", async () => {
+    const ctx = setupThread();
+    const { store, api, document } = ctx;
+    const capturing = deferred<Awaited<ReturnType<FakeWordDocument["captureSnapshot"]>>>();
+    vi.spyOn(document, "captureSnapshot").mockImplementationOnce(() => capturing.promise);
+
+    const done = store.getState().send({ prompt: "first" });
+    await store.getState().cancel();
+    expect(ctx.run().status).toBe("starting");
+    capturing.resolve(await snapshotOf(createFakeWordDocument(northwindMsa)));
+    await done;
+
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(api.cancelRun).not.toHaveBeenCalled();
+    expect(api.streamEvents).not.toHaveBeenCalled();
+    expect(ctx.run().status).toBe("cancelled");
+    expect(ctx.run().runId).toBeUndefined();
+    expect(ctx.run().error).toBeUndefined();
+    expect(store.getState().active).toBe(false);
+  });
+
+  it("cancel after the snapshot is sent but before the run is created cancels it once it is", async () => {
+    const ctx = setupThread();
+    const { store, api, feed } = ctx;
+    const creating = deferred<{ runId: string }>();
+    api.createRun.mockImplementationOnce(() => creating.promise);
+
+    const done = store.getState().send({ prompt: "first" });
+    await settle();
+    expect(api.createRun).toHaveBeenCalledTimes(1);
+    await store.getState().cancel();
+    expect(api.cancelRun).not.toHaveBeenCalled();
+
+    creating.resolve({ runId: RUN_ID });
+    await settle();
+    expect(api.cancelRun).toHaveBeenCalledWith(RUN_ID);
+
+    feed().push([1, cancelled]);
+    await done;
+    expect(ctx.run().status).toBe("cancelled");
+  });
+
+  it("a failed cancel sets an error and the run keeps streaming", async () => {
+    const ctx = setupThread();
+    const { store, api, feed } = ctx;
+    const cancelling = deferred();
+    api.cancelRun.mockImplementationOnce(() => cancelling.promise);
+    const { done } = await startStreaming(ctx);
+
+    const cancel = store.getState().cancel();
+    cancelling.reject(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.server_error",
+        debug: { status: 500, code: "server_error", correlationId: "corr-cancel" },
+      }),
+    );
+    await cancel;
+    feed().push([1, delta("more")]);
+    await settle();
+
+    expect(ctx.run().status).toBe("streaming");
+    expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-cancel" });
+
+    feed().push([2, completed]);
+    await done;
+    expect(ctx.run()).toMatchObject({ status: "completed", answer: "more" });
+  });
+
+  it.each([
+    ["completed", completed],
+    ["cancelled", cancelled],
+  ] as const)("a failed cancel's error clears when the run ends %s", async (status, terminal) => {
+    const ctx = setupThread();
+    const { store, api, feed } = ctx;
+    api.cancelRun.mockRejectedValueOnce(
+      new CounselError({ kind: "api", userMessageKey: "run.failed.server_error", debug: { correlationId: "corr-x" } }),
+    );
+    const { done } = await startStreaming(ctx);
+    await store.getState().cancel();
+    expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-x" });
+
+    feed().push([1, terminal]);
+    await done;
+
+    expect(ctx.run().status).toBe(status);
+    expect(ctx.run().error).toBeUndefined();
+  });
+
+  it("run.failed provider_error sets error key run.failed.provider_error with correlationId", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, delta("Partial answer")], [2, failed("provider_error", "corr-1")]);
+    await done;
+
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      answer: "Partial answer",
+      error: { key: "run.failed.provider_error", correlationId: "corr-1" },
+    });
+    expect(ctx.store.getState().active).toBe(false);
+  });
+
+  it("run.failed with a code that has no string falls back to run.failed.generic", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, failed("budget_exceeded", "corr-2")]);
+    await done;
+
+    expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-2" });
+  });
+
+  it("a createRun failure fails the run with its correlation id", async () => {
+    const ctx = setupThread();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.rate_limited",
+        debug: { status: 429, code: "rate_limited", correlationId: "corr-3" },
+      }),
+    );
+
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+
+    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "run.failed.generic", correlationId: "corr-3" } });
+    expect(ctx.store.getState()).toMatchObject({ serviceLost: false, active: false });
+    expect(ctx.api.streamEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [413, "payload_too_large"],
+    [400, "protocol_error"],
+  ] as const)("a snapshot the service rejects (%i %s) fails the run with the generic message", async (status, code) => {
+    const ctx = setupThread();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: `run.failed.${code}`,
+        debug: { status, code, correlationId: "corr-big" },
+      }),
+    );
+
+    await ctx.store.getState().send({ prompt: "Review this" });
+
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      error: { key: "run.failed.generic", correlationId: "corr-big" },
+    });
+    expect(ctx.store.getState().serviceLost).toBe(false);
+  });
+
+  it.each([
+    [
+      "rejects the token (the agent restarted)",
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.unauthenticated",
+        debug: { status: 401, code: "unauthenticated", correlationId: "corr-401" },
+      }),
+    ],
+    ["can't reach the agent", new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" })],
+  ])("a createRun that %s fails the run as service lost", async (_, error) => {
+    const ctx = setupThread();
+    ctx.api.createRun.mockRejectedValueOnce(error);
+
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+
+    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "boot.serviceUnavailable" } });
+    expect(ctx.store.getState()).toMatchObject({ serviceLost: true, active: false });
+  });
+
+  it("a stream that fails for good (network, after its reconnects) fails the run as service lost", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, delta("Part")]);
+    ctx.feed().fail(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }));
+    await done;
+
+    expect(ctx.run()).toMatchObject({ status: "failed", answer: "Part", error: { key: "boot.serviceUnavailable" } });
+    expect(ctx.store.getState().serviceLost).toBe(true);
+  });
+
+  it("a new run clears service lost", async () => {
+    const ctx = setupThread();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+    );
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+    expect(ctx.store.getState().serviceLost).toBe(true);
+
+    void ctx.store.getState().send({ prompt: "Again?" });
+
+    expect(ctx.store.getState()).toMatchObject({ serviceLost: false, active: true });
+    expect(ctx.run().status).toBe("starting");
+    expect(ctx.run().error).toBeUndefined();
+  });
+
+  it("a stream that ends without a terminal event fails the run", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, delta("Part")]);
+    ctx.feed().end();
+    await done;
+
+    expect(ctx.run()).toMatchObject({ status: "failed", answer: "Part", error: { key: "run.failed.generic" } });
+  });
+
+  it("a failed snapshot capture fails the run with its message key and sends nothing", async () => {
+    const ctx = setupThread();
+    vi.spyOn(ctx.document, "captureSnapshot").mockRejectedValueOnce(
+      new CounselError({ kind: "office", userMessageKey: "office.generic", officeCode: "GeneralException" }),
+    );
+
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+
+    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "office.generic" } });
+    expect(ctx.api.createRun).not.toHaveBeenCalled();
+  });
+
+  it("dispose while the snapshot is being captured never creates the run", async () => {
+    const ctx = setupThread();
+    const capturing = deferred<Awaited<ReturnType<FakeWordDocument["captureSnapshot"]>>>();
+    vi.spyOn(ctx.document, "captureSnapshot").mockImplementationOnce(() => capturing.promise);
+
+    const done = ctx.store.getState().send({ prompt: "What is the term?" });
+    ctx.store.getState().dispose();
+    capturing.resolve(await snapshotOf(createFakeWordDocument(northwindMsa)));
+    await done;
+
+    expect(ctx.api.createRun).not.toHaveBeenCalled();
+  });
+
+  it("stops consuming the stream when the run ends", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+    expect(ctx.streamSignal().aborted).toBe(false);
+
+    ctx.feed().push([1, completed], [2, delta("late")]);
+    await done;
+
+    expect(ctx.streamSignal().aborted).toBe(true);
+    expect(ctx.run().answer).toBe("");
+  });
+
+  it("dispose while the run is being created never streams it", async () => {
+    const ctx = setupThread();
+    const creating = deferred<{ runId: string }>();
+    ctx.api.createRun.mockImplementationOnce(() => creating.promise);
+
+    const done = ctx.store.getState().send({ prompt: "What is the term?" });
+    await settle();
+    ctx.store.getState().dispose();
+    creating.resolve({ runId: RUN_ID });
+    await done;
+
+    expect(ctx.api.streamEvents).not.toHaveBeenCalled();
+    expect(ctx.run().runId).toBeUndefined();
+  });
+
+  it("dispose aborts the active stream", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.store.getState().dispose();
+    await done;
+
+    expect(ctx.streamSignal().aborted).toBe(true);
+    expect(ctx.run().error).toBeUndefined();
+  });
+});

@@ -55,6 +55,8 @@ describe("bootHost", () => {
 
     expect(host.mode).toBe("fake");
     expect(window.__counselFake).toBe(host.document);
+    expect(host.editor).toBe(host.document);
+    expect(window.__counselFake?.paragraphText("nw-payment")).toContain("thirty (30) days");
     expect(host.caps).toMatchObject({
       host: "word",
       minimumMet: true,

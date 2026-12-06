@@ -89,9 +89,17 @@ function renderApp(opts: { document?: FakeWordDocument } = {}) {
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
     getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
+    getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.reject(new Error("unused"))),
   } satisfies ApiClient;
   const doc = opts.document ?? createFakeWordDocument(mutualNda);
-  const host: HostContext = { mode: "fake", caps, document: doc, queue: new WriteQueue(), theme: "light" };
+  const host: HostContext = {
+    mode: "fake",
+    caps,
+    document: doc,
+    editor: doc,
+    queue: new WriteQueue(),
+    theme: "light",
+  };
   const view = render(
     <FluentProvider theme={webLightTheme}>
       <App host={host} api={api} />
@@ -355,6 +363,19 @@ describe("PaneHeader in the app", () => {
 
     await settle(() => feed().push([1, completed]));
     expect(newThread().disabled).toBe(false);
+  });
+
+  it("New thread empties the thread", async () => {
+    const { feed } = renderApp();
+    await settle();
+    await ask();
+    await settle(() => feed().push([1, delta("The term is two years.")], [2, completed]));
+    expect(screen.getByTestId("answer").textContent).toContain("The term is two years.");
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: t("thread.new") })));
+
+    expect(screen.queryByText("The term is two years.")).toBeNull();
+    expect(liveRegion().textContent).toBe("");
   });
 });
 

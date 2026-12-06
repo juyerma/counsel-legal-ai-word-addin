@@ -1,0 +1,246 @@
+import {
+  createFakeWordDocument,
+  northwindMsa,
+  WriteQueue,
+  type Capabilities,
+  type FakeWordDocument,
+} from "@counsel/office-gateway";
+import { compileQuotedEdit, type AgentInfo, type RunEvent, type Suggestion } from "@counsel/shared";
+import { vi } from "vitest";
+import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
+import type { HostContext } from "../src/boot/boot";
+import { createThreadStore } from "../src/thread/threadStore";
+
+export const caps: Capabilities = {
+  host: "word",
+  platform: "Mac",
+  build: "16.90",
+  minimumMet: true,
+  word: { getTextOptions: true, highlight: true, annotations: true, positions: false },
+};
+
+export const completed: RunEvent = {
+  type: "run.completed",
+  stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
+};
+export const cancelled: RunEvent = { type: "run.cancelled" };
+export const delta = (text: string): RunEvent => ({ type: "answer.delta", text });
+export const citation = (citationId: string, pid: string, quote: string): RunEvent => ({
+  type: "citation",
+  citationId,
+  pid,
+  quote,
+});
+export const suggestionEvent = (suggestion: Suggestion): RunEvent => ({ type: "suggestion", suggestion });
+
+/** Lets every pending promise chain run. */
+export const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+export function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (error: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** A run's event stream that the test feeds. Like the real client, it throws the abort reason once aborted. */
+export function createFeed() {
+  const queue: StreamedEvent[] = [];
+  let failure: Error | undefined;
+  let ended = false;
+  let wake: (() => void) | undefined;
+  const notify = () => {
+    wake?.();
+    wake = undefined;
+  };
+  return {
+    push(...events: [number, RunEvent][]) {
+      for (const [id, event] of events) queue.push({ id, event });
+      notify();
+    },
+    fail(error: Error) {
+      failure = error;
+      notify();
+    },
+    end() {
+      ended = true;
+      notify();
+    },
+    async *iterate(signal: AbortSignal): AsyncGenerator<StreamedEvent> {
+      signal.addEventListener("abort", notify);
+      try {
+        for (;;) {
+          signal.throwIfAborted();
+          const next = queue.shift();
+          if (next !== undefined) {
+            yield next;
+            continue;
+          }
+          if (failure !== undefined) throw failure;
+          if (ended) return;
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        }
+      } finally {
+        signal.removeEventListener("abort", notify);
+      }
+    },
+  };
+}
+
+/** Collects `raf` callbacks; `runFrame` plays them like the browser's next frame. */
+export function manualFrames() {
+  let pending: (() => void)[] = [];
+  return {
+    raf: (cb: () => void) => pending.push(cb),
+    get pending() {
+      return pending.length;
+    },
+    runFrame() {
+      const callbacks = pending;
+      pending = [];
+      for (const cb of callbacks) cb();
+    },
+  };
+}
+
+export const conformer: AgentInfo = {
+  id: "term-sheet-conformer",
+  name: "Term Sheet Conformer",
+  category: "Transactional",
+  description: "Conforms a draft to the agreed terms",
+  about: "Conforms the open draft to the term sheet.",
+  hosts: ["word"],
+  produces: ["suggestions", "answer"],
+  needs: [{ kind: "source", label: "A term sheet", required: true }],
+  starterPrompt: "Conform this document to the attached term sheet.",
+  instructions: [],
+};
+
+/** The pid's place in the Northwind MSA. */
+export function ordinalOf(pid: string): number {
+  const ordinal = northwindMsa.paragraphs.findIndex((p) => p.pid === pid);
+  if (ordinal === -1) throw new Error(`No Northwind paragraph ${pid}`);
+  return ordinal;
+}
+
+function northwindText(pid: string): string {
+  return northwindMsa.paragraphs[ordinalOf(pid)]?.text ?? "";
+}
+
+type SuggestionInit = { id: string; pid: string; title: string; rationale?: string };
+
+/** An edit replacing `find` with `replace` in a Northwind paragraph, as the agent would compile it. */
+export function editSuggestion(init: SuggestionInit & { find: string; replace: string }): Suggestion {
+  const baseText = northwindText(init.pid);
+  const compiled = compileQuotedEdit(baseText, { find: init.find, replace: init.replace });
+  if (!compiled.ok) throw new Error(`Can't compile ${init.id}: ${compiled.reason}`);
+  return {
+    id: init.id,
+    runId: "run-1",
+    kind: "edit",
+    title: init.title,
+    ...(init.rationale === undefined ? {} : { rationale: init.rationale }),
+    risk: "low",
+    riskTags: [],
+    pid: init.pid,
+    ordinal: ordinalOf(init.pid),
+    quote: init.find,
+    baseText,
+    ops: compiled.ops,
+  };
+}
+
+export function flagSuggestion(init: SuggestionInit & { quote: string }): Suggestion {
+  return {
+    id: init.id,
+    runId: "run-1",
+    kind: "flag",
+    title: init.title,
+    ...(init.rationale === undefined ? {} : { rationale: init.rationale }),
+    risk: "medium",
+    riskTags: [],
+    pid: init.pid,
+    ordinal: ordinalOf(init.pid),
+    quote: init.quote,
+    baseText: northwindText(init.pid),
+    ops: [],
+  };
+}
+
+/** The Term Sheet Conformer's three suggestions on the Northwind MSA, in document order. */
+export const paymentSuggestion = editSuggestion({
+  id: "r-s1",
+  pid: "nw-payment",
+  title: "Payment terms to Net 45",
+  rationale: "Term Sheet v3 sets payment at Net 45.",
+  find: "thirty (30)",
+  replace: "forty-five (45)",
+});
+export const renewalFlag = flagSuggestion({
+  id: "r-s2",
+  pid: "nw-renewal",
+  title: "Renewal isn't in the term sheet",
+  rationale: "Term Sheet v3 doesn't address renewal.",
+  quote: "renews automatically for successive one-year periods",
+});
+export const liabilitySuggestion = editSuggestion({
+  id: "r-s3",
+  pid: "nw-liability",
+  title: "Cap liability at 12 months' fees",
+  rationale: "Term Sheet v3 caps liability at twelve months' fees.",
+  find: "six (6)",
+  replace: "twelve (12)",
+});
+
+/**
+ * A thread store over a fake API whose runs the test feeds (`feed(runId)`), and the real fake Word document as both
+ * the document and the editor (the Northwind MSA unless `document` is given).
+ */
+export function setupThread(opts: { scenario?: string; document?: FakeWordDocument } = {}) {
+  const feeds = new Map<string, ReturnType<typeof createFeed>>();
+  const feed = (runId = "run-1") => {
+    let f = feeds.get(runId);
+    if (f === undefined) {
+      f = createFeed();
+      feeds.set(runId, f);
+    }
+    return f;
+  };
+  let runs = 0;
+  const api = {
+    createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}` })),
+    streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
+    cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
+    getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
+    getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents: [conformer] })),
+  } satisfies ApiClient;
+  const document = opts.document ?? createFakeWordDocument(northwindMsa);
+  const host: HostContext = {
+    mode: "fake",
+    caps,
+    document,
+    editor: document,
+    queue: new WriteQueue(),
+    theme: "light",
+  };
+  const frames = manualFrames();
+  const store = createThreadStore({ api, host, scenario: opts.scenario, raf: frames.raf });
+  /** The AbortSignal the store passed to `streamEvents` for its nth run. */
+  const streamSignal = (n = 0) => {
+    const call = api.streamEvents.mock.calls[n];
+    if (call === undefined) throw new Error(`streamEvents was not called ${n + 1} times`);
+    return call[1].signal;
+  };
+  /** The nth run (the last by default). */
+  const run = (n = -1) => {
+    const found = store.getState().runs.at(n);
+    if (found === undefined) throw new Error(`No run ${n}`);
+    return found;
+  };
+  return { api, feed, document, host, frames, store, streamSignal, run };
+}

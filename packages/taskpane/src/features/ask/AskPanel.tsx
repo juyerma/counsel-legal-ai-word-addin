@@ -1,8 +1,8 @@
 import { Button, makeStyles, MessageBar, MessageBarBody, Text, Textarea, tokens } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import { useEffect, useState, type KeyboardEvent } from "react";
-import { useStore } from "zustand";
-import type { RunError, RunStatus, RunStore } from "../../run/runStore";
+import { useStore, type StoreApi } from "zustand";
+import type { RunError, RunStatus, ThreadRun, ThreadState } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 import { AnswerView } from "./AnswerView";
 import { StepsTimeline } from "./StepsTimeline";
@@ -11,8 +11,6 @@ const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", gap: tokens.spacingVerticalM },
   actions: { display: "flex", gap: tokens.spacingHorizontalS },
 });
-
-const isActive = (status: RunStatus) => status === "starting" || status === "streaming";
 
 /** What the live region says: `ask.ready` once a run completes, so it is announced once per run. */
 function statusKey(status: RunStatus): string | undefined {
@@ -28,7 +26,7 @@ function statusKey(status: RunStatus): string | undefined {
 const isImeKey = (event: globalThis.KeyboardEvent) => event.isComposing || event.keyCode === 229;
 
 /** Esc stops the active run from anywhere in the pane. */
-function useEscapeToCancel(store: RunStore, active: boolean) {
+function useEscapeToCancel(store: StoreApi<ThreadState>, active: boolean) {
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
@@ -51,27 +49,28 @@ function RunErrorBar({ error }: { error: RunError }) {
 }
 
 export type AskPanelProps = {
-  store: RunStore;
+  store: StoreApi<ThreadState>;
   doc: Pick<WordDocumentPort, "selectCitation">;
 };
 
+const NO_STEPS: ThreadRun["steps"] = [];
+const NO_CITATIONS: ThreadRun["citations"] = [];
+const NO_ORDINALS: ThreadRun["ordinals"] = {};
+
+/** Asks about the document and shows the thread's last run. */
 export function AskPanel({ store, doc }: AskPanelProps) {
   const styles = useStyles();
-  const status = useStore(store, (s) => s.status);
-  const steps = useStore(store, (s) => s.steps);
-  const answer = useStore(store, (s) => s.answer);
-  const citations = useStore(store, (s) => s.citations);
-  const ordinals = useStore(store, (s) => s.ordinals);
-  const error = useStore(store, (s) => s.error);
+  const run = useStore(store, (s) => s.runs.at(-1));
+  const active = useStore(store, (s) => s.active);
+  const status: RunStatus = run?.status ?? "idle";
   const [prompt, setPrompt] = useState("");
-  const active = isActive(status);
   useEscapeToCancel(store, active);
 
   // The whole document goes with every run, and a selection travels in the snapshot: there is no scope to choose.
   const submit = () => {
     const text = prompt.trim();
-    if (text === "" || isActive(store.getState().status)) return;
-    void store.getState().start({ prompt: text });
+    if (text === "" || store.getState().active) return;
+    void store.getState().send({ prompt: text });
   };
 
   const onPromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -97,15 +96,15 @@ export function AskPanel({ store, doc }: AskPanelProps) {
         </Button>
         {active && <Button onClick={() => void store.getState().cancel()}>{t("ask.cancel")}</Button>}
       </div>
-      {error !== undefined && <RunErrorBar error={error} />}
+      {run?.error !== undefined && <RunErrorBar error={run.error} />}
       <Text role="status" aria-live="polite">
         {announcement === undefined ? "" : t(announcement)}
       </Text>
-      <StepsTimeline steps={steps} />
+      <StepsTimeline steps={run?.steps ?? NO_STEPS} />
       <AnswerView
-        answer={answer}
-        citations={citations}
-        ordinals={ordinals}
+        answer={run?.answer ?? ""}
+        citations={run?.citations ?? NO_CITATIONS}
+        ordinals={run?.ordinals ?? NO_ORDINALS}
         streaming={status === "streaming"}
         doc={doc}
       />

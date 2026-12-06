@@ -10,6 +10,7 @@
   "thread.new": "New thread",
   "suggestions.count.one": "{n} suggestion",
   "suggestions.count.other": "{n} suggestions",
+  "suggestions.rejectFailed": "Counsel couldn't reject this run. Your document wasn't changed.",
   "ask.placeholder": "Ask about this document",
   "ask.submit": "Ask",
   "ask.cancel": "Stop",

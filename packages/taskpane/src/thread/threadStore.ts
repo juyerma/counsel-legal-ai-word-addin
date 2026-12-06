@@ -1,10 +1,18 @@
-import { CounselError, type Capabilities } from "@counsel/office-gateway";
-import type { AgentStepEvent, CitationEvent, HostInfo, RunEvent } from "@counsel/shared";
+import { CounselError, type AppliedRecord, type Capabilities } from "@counsel/office-gateway";
+import type {
+  AgentInfo,
+  AgentStepEvent,
+  CitationEvent,
+  HostInfo,
+  RunEvent,
+  Suggestion,
+  TextOp,
+} from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { correlationIdOf, isServiceLost, type ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
+import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
 import { hasString } from "../strings/t";
-import { createFrameBatcher, type FrameBatcher, type Raf } from "./frameBatcher";
 
 export type RunStatus = "idle" | "starting" | "streaming" | "completed" | "failed" | "cancelled";
 export type RunStep = Pick<AgentStepEvent, "stepId" | "kind" | "label" | "status">;
@@ -12,45 +20,92 @@ export type RunCitation = Pick<CitationEvent, "citationId" | "pid" | "quote">;
 /** `key` is a string key for `t`. */
 export type RunError = { key: string; correlationId?: string };
 
-export type RunState = {
+export type SuggestionStatus =
+  | "pending"
+  | "applying"
+  | "applied"
+  | "discarded"
+  | "conflict"
+  | "failed"
+  | "blocked"
+  | "rejected";
+
+/**
+ * A suggestion and where it stands. `verified`, `record` and `appliedOps` come from the apply that wrote it;
+ * `messageKey` (a string key for `t`) explains a `failed`, `blocked` or unverified `rejected` item.
+ */
+export type SuggestionItem = {
+  suggestion: Suggestion;
+  status: SuggestionStatus;
+  verified?: boolean;
+  record?: AppliedRecord;
+  appliedOps?: TextOp[];
+  messageKey?: string;
+};
+
+/** What the last Reject this run couldn't do cleanly, as numbers of suggestions. */
+export type RejectNotice = { leftAlone: number; unverified: number; commentsKept: number };
+
+export type ThreadRun = {
+  /** The pane's id for the run, known before the service creates it. */
+  localId: string;
   runId?: string;
+  prompt: string;
+  agent?: AgentInfo;
   status: RunStatus;
   steps: RunStep[];
   answer: string;
   citations: RunCitation[];
   /** pid → ordinal in the run's snapshot, for the cited paragraphs. */
   ordinals: Record<string, number>;
+  /** In the order they arrived. */
+  suggestions: SuggestionItem[];
   error?: RunError;
   /**
-   * The run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
+   * Set by Reject this run when some suggestions were left alone, rejected without the text reading as before, or
+   * kept a comment the lawyer replied to; unset when it rejected everything cleanly.
+   */
+  rejectNotice?: RejectNotice;
+  /** An action on the run's suggestions failed as a whole; the next one that succeeds clears it. */
+  actionError?: RunError;
+};
+
+export type ThreadState = {
+  /** Oldest first. */
+  runs: ThreadRun[];
+  /**
+   * The last run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
    * restarted): asking again needs a fresh service config.
    */
   serviceLost: boolean;
-  lastEventId: number;
+  /** The last run is starting or streaming. */
+  active: boolean;
   /**
-   * Captures the whole document and starts a run on it. Throws while a run is `starting` or `streaming`. The
-   * promise settles once the run stops streaming and never rejects: failures land in `status` and `error`.
+   * Captures the whole document and starts a run on it after the thread's earlier runs. Throws while a run is
+   * active. The promise settles once the run stops streaming and never rejects: failures land in the run's `status`
+   * and `error`.
    */
-  start(input: { prompt: string; agentId?: string }): Promise<void>;
+  send(input: { prompt: string; agent?: AgentInfo }): Promise<void>;
   /**
-   * Asks the agent to cancel the active run; `status` becomes `cancelled` when `run.cancelled` arrives. During the
-   * snapshot capture nothing has been sent yet, so the run ends `cancelled` without creating it. If the request
-   * fails, `error` is set (until the run completes or is cancelled) and the run carries on. Never rejects.
+   * Asks the agent to cancel the active run; its `status` becomes `cancelled` when `run.cancelled` arrives. During
+   * the snapshot capture nothing has been sent yet, so the run ends `cancelled` without creating it. If the request
+   * fails, the run's `error` is set (until it completes or is cancelled) and it carries on. Never rejects.
    */
   cancel(): Promise<void>;
-  /** Stops consuming the active run's events (on unmount). The run's state is left as it was. */
+  /** Empties the thread. Does nothing while a run is active. */
+  newThread(): void;
+  /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
   dispose(): void;
+  patchSuggestion(runLocalId: string, id: string, patch: Partial<SuggestionItem>): void;
 };
 
-export type RunStoreDeps = {
+export type ThreadStoreDeps = {
   api: ApiClient;
   host: HostContext;
   /** Mock runner scenario, sent as `x-mock-scenario`. */
   scenario?: string;
   raf?: Raf;
 };
-
-export type RunStore = StoreApi<RunState>;
 
 const GENERIC_ERROR_KEY = "run.failed.generic";
 const SERVICE_LOST_KEY = "boot.serviceUnavailable";
@@ -65,11 +120,13 @@ const thrownError = (error: unknown): RunError => ({
   correlationId: correlationIdOf(error),
 });
 
-/** How a run that threw `error` ends. */
-const thrownFailure = (error: unknown): Partial<RunState> =>
+type RunPatch = Partial<ThreadRun>;
+
+/** How a run that threw `error` ends, and whether the service is gone. */
+const thrownFailure = (error: unknown): { patch: RunPatch; serviceLost: boolean } =>
   isServiceLost(error)
-    ? { status: "failed", serviceLost: true, error: { key: SERVICE_LOST_KEY } }
-    : { status: "failed", error: thrownError(error) };
+    ? { patch: { status: "failed", error: { key: SERVICE_LOST_KEY } }, serviceLost: true }
+    : { patch: { status: "failed", error: thrownError(error) }, serviceLost: false };
 
 function hostInfo(caps: Capabilities): HostInfo {
   return {
@@ -80,8 +137,9 @@ function hostInfo(caps: Capabilities): HostInfo {
   };
 }
 
-/** One run's private bookkeeping; `start` replaces it. */
+/** The active run's private bookkeeping; `send` replaces it. */
 type Session = {
+  readonly localId: string;
   runId?: string;
   lastEventId: number;
   readonly controller: AbortController;
@@ -101,25 +159,38 @@ type Session = {
   ended: boolean;
 };
 
+/** `runs` with `fn(run)` merged into the run `localId`. */
+export function mapRun(runs: ThreadRun[], localId: string, fn: (run: ThreadRun) => RunPatch): ThreadRun[] {
+  return runs.map((run) => (run.localId === localId ? { ...run, ...fn(run) } : run));
+}
+
 /**
- * The task pane's run engine: captures the whole document, starts a run on it and consumes the run's events. The
- * agent reads only that snapshot, so citation ordinals come from it too.
+ * The task pane's thread: its runs, oldest first. Each run captures the whole document, starts on it and consumes
+ * its events; only the last can be active. The agent reads only that snapshot, so citation ordinals come from it
+ * too.
  */
-export function createRunStore(deps: RunStoreDeps): RunStore {
+export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> {
   const { api, host, scenario, raf } = deps;
   let session: Session | undefined;
+  let runCount = 0;
 
-  return createStore<RunState>()((set, get) => {
-    /** Applies `patch` only while `s` is the live session. */
-    const update = (s: Session, patch: Partial<RunState>) => {
-      if (session === s && !s.ended) set(patch);
+  return createStore<ThreadState>()((set, get) => {
+    /** Merges `fn(run)` into the session's run only while `s` is the live session. */
+    const update = (s: Session, fn: (run: ThreadRun) => RunPatch) => {
+      if (session === s && !s.ended) set({ runs: mapRun(get().runs, s.localId, fn) });
     };
 
     /** Flushes buffered answer text, applies the final `patch` and stops consuming events. */
-    const end = (s: Session, patch: Partial<RunState>) => {
+    const end = (s: Session, patch: RunPatch, serviceLost = false) => {
       if (s.ended) return;
       s.batcher.flush();
-      update(s, patch);
+      if (session === s) {
+        set({
+          runs: mapRun(get().runs, s.localId, () => patch),
+          active: false,
+          ...(serviceLost ? { serviceLost: true } : {}),
+        });
+      }
       s.ended = true;
       s.controller.abort();
     };
@@ -131,7 +202,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           () => {
             s.cancelled = true;
           },
-          (error: unknown) => update(s, { error: thrownError(error) }),
+          (error: unknown) => update(s, () => ({ error: thrownError(error) })),
         )
         .finally(() => {
           s.cancelling = undefined;
@@ -147,13 +218,11 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           return;
         case "agent.step": {
           const step: RunStep = { stepId: event.stepId, kind: event.kind, label: event.label, status: event.status };
-          const { steps } = get();
-          const known = steps.some((existing) => existing.stepId === step.stepId);
-          update(s, {
-            steps: known
+          update(s, ({ steps }) => ({
+            steps: steps.some((existing) => existing.stepId === step.stepId)
               ? steps.map((existing) => (existing.stepId === step.stepId ? step : existing))
               : [...steps, step],
-          });
+          }));
           return;
         }
         case "answer.delta":
@@ -161,10 +230,19 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           return;
         case "citation": {
           const ordinal = s.snapshotOrdinals.get(event.pid);
-          update(s, {
-            citations: [...get().citations, { citationId: event.citationId, pid: event.pid, quote: event.quote }],
-            ...(ordinal === undefined ? {} : { ordinals: { ...get().ordinals, [event.pid]: ordinal } }),
-          });
+          update(s, (run) => ({
+            citations: [...run.citations, { citationId: event.citationId, pid: event.pid, quote: event.quote }],
+            ...(ordinal === undefined ? {} : { ordinals: { ...run.ordinals, [event.pid]: ordinal } }),
+          }));
+          return;
+        }
+        case "suggestion": {
+          const { suggestion } = event;
+          update(s, ({ suggestions }) =>
+            suggestions.some((item) => item.suggestion.id === suggestion.id)
+              ? {}
+              : { suggestions: [...suggestions, { suggestion, status: "pending" }] },
+          );
           return;
         }
         // A failed cancel's error is stale once the run completes or is cancelled.
@@ -183,7 +261,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       }
     };
 
-    const run = async (s: Session, input: { prompt: string; agentId?: string }): Promise<void> => {
+    const run = async (s: Session, input: { prompt: string; agent?: AgentInfo }): Promise<void> => {
       try {
         const snapshot = await host.document.captureSnapshot();
         if (s.ended) return;
@@ -197,7 +275,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         // rejected request: the generic message, and nothing was written.
         const { runId } = await api.createRun(
           {
-            ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+            ...(input.agent === undefined ? {} : { agentId: input.agent.id }),
             prompt: input.prompt,
             sourceIds: [],
             snapshot,
@@ -207,7 +285,7 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         );
         if (s.ended) return;
         s.runId = runId;
-        update(s, { runId, status: "streaming" });
+        update(s, () => ({ runId, status: "streaming" }));
         if (s.cancelOnCreate) void requestCancel(s, runId);
 
         const events = api.streamEvents(runId, { lastEventId: s.lastEventId, signal: s.controller.signal });
@@ -215,50 +293,48 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           if (s.ended) break;
           if (id <= s.lastEventId) continue;
           s.lastEventId = id;
-          update(s, { lastEventId: id });
           handle(s, event);
           if (s.ended) break;
         }
         // The client only stops early by throwing, so this is a protocol fault.
         end(s, { status: "failed", error: { key: failedEventKey("protocol_error") } });
       } catch (error) {
-        end(s, thrownFailure(error));
+        const failure = thrownFailure(error);
+        end(s, failure.patch, failure.serviceLost);
       }
     };
 
     return {
-      status: "idle",
-      steps: [],
-      answer: "",
-      citations: [],
-      ordinals: {},
+      runs: [],
       serviceLost: false,
-      lastEventId: 0,
+      active: false,
 
-      start(input) {
-        const { status } = get();
-        if (status === "starting" || status === "streaming") throw new Error("run already active");
+      send(input) {
+        if (get().active) throw new Error("run already active");
+        const localId = `local-${++runCount}`;
         const s: Session = {
+          localId,
           lastEventId: 0,
           controller: new AbortController(),
-          batcher: createFrameBatcher((text) => update(s, { answer: get().answer + text }), raf),
+          batcher: createFrameBatcher((text) => update(s, ({ answer }) => ({ answer: answer + text })), raf),
           snapshotOrdinals: new Map(),
           cancelOnCreate: false,
           cancelled: false,
           ended: false,
         };
         session = s;
-        set({
-          runId: undefined,
+        const created: ThreadRun = {
+          localId,
+          prompt: input.prompt,
+          ...(input.agent === undefined ? {} : { agent: input.agent }),
           status: "starting",
           steps: [],
           answer: "",
           citations: [],
           ordinals: {},
-          error: undefined,
-          serviceLost: false,
-          lastEventId: 0,
-        });
+          suggestions: [],
+        };
+        set({ runs: [...get().runs, created], active: true, serviceLost: false });
         return run(s, input);
       },
 
@@ -273,11 +349,24 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         return requestCancel(s, s.runId);
       },
 
+      newThread() {
+        if (get().active) return;
+        set({ runs: [], serviceLost: false });
+      },
+
       dispose() {
         const s = session;
         if (s === undefined || s.ended) return;
         s.ended = true;
         s.controller.abort();
+      },
+
+      patchSuggestion(runLocalId, id, patch) {
+        set({
+          runs: mapRun(get().runs, runLocalId, ({ suggestions }) => ({
+            suggestions: suggestions.map((item) => (item.suggestion.id === id ? { ...item, ...patch } : item)),
+          })),
+        });
       },
     };
   });

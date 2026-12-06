@@ -2,14 +2,16 @@ import {
   CounselError,
   createFakeWordDocument,
   createOfficeWordDocument,
+  createOfficeWordEditor,
   detectCapabilities,
-  mutualNda,
+  northwindMsa,
   readOfficeHost,
   WriteQueue,
   type Capabilities,
   type CapabilityEnv,
   type FakeWordDocument,
   type WordDocumentPort,
+  type WordEditorPort,
 } from "@counsel/office-gateway";
 import { z } from "zod";
 
@@ -17,6 +19,9 @@ export type HostContext = {
   mode: "office" | "fake";
   caps: Capabilities;
   document: WordDocumentPort;
+  /** Writes suggestions into the document; the same object as `document` in fake mode. */
+  editor: WordEditorPort;
+  /** The document's single writer, shared by `document` and `editor`. */
   queue: WriteQueue;
   /** Office's theme when known; the components choose their Fluent theme from it. */
   theme: "light" | "dark";
@@ -56,12 +61,13 @@ export function isOfficeNotLoaded(error: unknown): boolean {
 export async function bootHost(win: Window): Promise<HostContext> {
   const office = (win as Window & { Office?: typeof Office }).Office;
   if (new URLSearchParams(win.location.search).get("fake") === "1") {
-    const fakeDocument = createFakeWordDocument(mutualNda);
+    const fakeDocument = createFakeWordDocument(northwindMsa);
     win.__counselFake = fakeDocument;
     return {
       mode: "fake",
       caps: detectCapabilities(FAKE_ENV),
       document: fakeDocument,
+      editor: fakeDocument,
       queue: new WriteQueue(),
       theme: "light",
     };
@@ -78,7 +84,14 @@ export async function bootHost(win: Window): Promise<HostContext> {
   const { env, theme } = await readOfficeHost(office);
   const caps = detectCapabilities(env);
   const queue = new WriteQueue();
-  return { mode: "office", caps, document: createOfficeWordDocument({ caps, queue }), queue, theme };
+  return {
+    mode: "office",
+    caps,
+    document: createOfficeWordDocument({ caps, queue }),
+    editor: createOfficeWordEditor({ caps, queue }),
+    queue,
+    theme,
+  };
 }
 
 const ServiceConfigSchema = z.object({ apiBase: z.string().min(1), devToken: z.string().min(1) });

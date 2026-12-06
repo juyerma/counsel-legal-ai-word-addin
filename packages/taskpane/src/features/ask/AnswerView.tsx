@@ -1,6 +1,6 @@
 import { makeStyles, Text, tokens } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
-import type { RunCitation } from "../../run/runStore";
+import type { RunCitation } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 import { CitationChip } from "./CitationChip";
 

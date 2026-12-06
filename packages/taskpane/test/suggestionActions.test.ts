@@ -1,0 +1,493 @@
+import { CounselError, type ApplyResult, type HighlightTarget, type RejectReport } from "@counsel/office-gateway";
+import type { Suggestion } from "@counsel/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { copyText } from "../src/platform/clipboard";
+import { hasString } from "../src/strings/t";
+import { highlightModeFor, type HighlightMode } from "../src/thread/highlightPolicy";
+import { createSuggestionActions, type SuggestionActions } from "../src/thread/suggestionActions";
+import {
+  completed,
+  conformer,
+  deferred,
+  liabilitySuggestion,
+  paymentSuggestion,
+  renewalFlag,
+  settle,
+  setupThread,
+  suggestionEvent,
+} from "./threadHarness";
+
+const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
+const PAYMENT_NET_45 = "Customer shall pay each invoice within forty-five (45) days of receipt.";
+
+/** Longer than the highlight debounce (150 ms). */
+const flushDebounce = () => new Promise<void>((resolve) => setTimeout(resolve, 200));
+
+let created: SuggestionActions[] = [];
+
+afterEach(() => {
+  for (const actions of created) actions.dispose();
+  created = [];
+  vi.restoreAllMocks();
+});
+
+/**
+ * A thread whose one run (the conformer's) streamed `suggestions` and completed, with actions over it. The actions
+ * exist before the run completes, as in the pane.
+ */
+async function setup(
+  opts: { suggestions?: Suggestion[]; highlightMode?: HighlightMode; complete?: boolean } = {},
+) {
+  const ctx = setupThread();
+  const { store, document: fake, host } = ctx;
+  const copySpy = vi.fn((text: string) => Promise.resolve(void text));
+  const editorApplySpy = vi.spyOn(fake, "apply");
+  const highlightSpy = vi.spyOn(fake, "highlight");
+  const clearSpy = vi.spyOn(fake, "clearHighlights");
+  const actions = createSuggestionActions({
+    store,
+    host,
+    copyText: copySpy,
+    ...(opts.highlightMode === undefined ? {} : { highlightMode: opts.highlightMode }),
+  });
+  created.push(actions);
+
+  const done = store.getState().send({ prompt: "Conform", agent: conformer });
+  await settle();
+  const suggestions = opts.suggestions ?? [paymentSuggestion, renewalFlag, liabilitySuggestion];
+  ctx.feed().push(...suggestions.map((s, i): [number, ReturnType<typeof suggestionEvent>] => [i + 1, suggestionEvent(s)]));
+  if (opts.complete !== false) {
+    ctx.feed().push([suggestions.length + 1, completed]);
+    await done;
+  } else {
+    await settle();
+  }
+
+  const id = ctx.run().localId;
+  const item = (suggestionId: string) => {
+    const found = ctx.run().suggestions.find((s) => s.suggestion.id === suggestionId);
+    if (found === undefined) throw new Error(`No suggestion ${suggestionId}`);
+    return found;
+  };
+  return {
+    ...ctx,
+    fake,
+    actions,
+    id,
+    copySpy,
+    editorApplySpy,
+    highlightSpy,
+    clearSpy,
+    item,
+    status: (suggestionId: string) => item(suggestionId).status,
+    statuses: () => ctx.run().suggestions.map((s) => s.status),
+    lastHighlightedPids: () => (highlightSpy.mock.calls.at(-1)?.[0] ?? []).map((t: HighlightTarget) => t.pid),
+  };
+}
+
+describe("suggestion actions", () => {
+  it("discard then undo returns to pending", async () => {
+    const { actions, id, status } = await setup();
+
+    actions.discard(id, "r-s1");
+    expect(status("r-s1")).toBe("discarded");
+
+    actions.undoDiscard(id, "r-s1");
+    expect(status("r-s1")).toBe("pending");
+  });
+
+  it("discard works on a conflict; undo only on a discarded suggestion", async () => {
+    const { actions, id, status, store } = await setup();
+    store.getState().patchSuggestion(id, "r-s1", { status: "conflict" });
+    store.getState().patchSuggestion(id, "r-s3", { status: "applied" });
+
+    actions.discard(id, "r-s1");
+    actions.discard(id, "r-s3");
+    actions.undoDiscard(id, "r-s2");
+
+    expect(status("r-s1")).toBe("discarded");
+    expect(status("r-s3")).toBe("applied");
+    expect(status("r-s2")).toBe("pending");
+  });
+
+  it("applyAll applies pending edits and flags and skips discarded ones", async () => {
+    const { actions, id, statuses, fake } = await setup();
+
+    actions.discard(id, "r-s2");
+    await actions.applyAll(id);
+
+    expect(statuses()).toEqual(["applied", "discarded", "applied"]);
+    expect(fake.paragraphText("nw-payment")).toContain("forty-five (45)");
+    expect(fake.paragraphText("nw-liability")).toContain("twelve (12)");
+    expect(fake.comments("nw-renewal")).toEqual([]);
+  });
+
+  it("applyAll sends every pending suggestion in document order", async () => {
+    const { actions, id, editorApplySpy, item } = await setup({
+      suggestions: [liabilitySuggestion, paymentSuggestion, renewalFlag],
+    });
+
+    await actions.applyAll(id);
+
+    expect(editorApplySpy).toHaveBeenCalledTimes(1);
+    // The renewal clause (4.2) comes before payment (5.2) and liability (9.1).
+    expect(editorApplySpy.mock.calls[0]?.[0].map((t) => t.suggestionId)).toEqual(["r-s2", "r-s1", "r-s3"]);
+    expect(item("r-s1")).toMatchObject({ status: "applied", verified: true });
+    expect(item("r-s1").record?.pid).toBe("nw-payment");
+    expect(item("r-s1").appliedOps).toEqual(paymentSuggestion.ops);
+  });
+
+  it("ignores apply for suggestions already applying", async () => {
+    const { actions, id, editorApplySpy, statuses, fake } = await setup();
+
+    const first = actions.applyAll(id);
+    expect(statuses()).toEqual(["applying", "applying", "applying"]);
+    const second = actions.applyAll(id);
+    const third = actions.apply(id, ["r-s1"]);
+    await Promise.all([first, second, third]);
+
+    expect(editorApplySpy).toHaveBeenCalledTimes(1);
+    expect(statuses()).toEqual(["applied", "applied", "applied"]);
+    expect(fake.trackedChanges("nw-payment")).toHaveLength(4);
+  });
+
+  it("apply ignores suggestions that are applied, discarded or unknown", async () => {
+    const { actions, id, editorApplySpy } = await setup();
+    await actions.apply(id, ["r-s1"]);
+    actions.discard(id, "r-s2");
+    editorApplySpy.mockClear();
+
+    await actions.apply(id, ["r-s1", "r-s2", "nope"]);
+    await actions.apply("no-such-run", ["r-s3"]);
+
+    expect(editorApplySpy).not.toHaveBeenCalled();
+  });
+
+  it("a lawyer edit elsewhere in the paragraph is rebased and applied", async () => {
+    const { actions, id, status, fake } = await setup();
+    fake.replaceText("nw-payment", "Customer must pay each invoice within thirty (30) days of receipt.");
+
+    await actions.apply(id, ["r-s1"]);
+
+    expect(status("r-s1")).toBe("applied");
+    expect(fake.paragraphText("nw-payment")).toBe(
+      "Customer must pay each invoice within forty-five (45) days of receipt.",
+    );
+  });
+
+  it("an overlapping lawyer edit is a conflict; reanchor applies to the current text", async () => {
+    const { actions, id, status, fake, editorApplySpy } = await setup();
+    // Touches the op.
+    fake.replaceText("nw-payment", "Customer shall pay each invoice within  thirty (30) days of receipt.");
+
+    await actions.apply(id, ["r-s1"]);
+    expect(status("r-s1")).toBe("conflict");
+    expect(fake.paragraphText("nw-payment")).toBe(
+      "Customer shall pay each invoice within  thirty (30) days of receipt.",
+    );
+    expect(editorApplySpy.mock.calls[0]?.[0][0]).toMatchObject({ kind: "edit", mode: "rebase" });
+
+    await actions.apply(id, ["r-s1"], { reanchor: true });
+    expect(status("r-s1")).toBe("applied");
+    expect(editorApplySpy.mock.calls[1]?.[0][0]).toMatchObject({ kind: "edit", mode: "reanchor" });
+    expect(fake.paragraphText("nw-payment")).toBe(
+      "Customer shall pay each invoice within  forty-five (45) days of receipt.",
+    );
+  });
+
+  it("edits carry the Counsel comment only with withComment; flags always do", async () => {
+    const noRationale = { ...liabilitySuggestion, rationale: undefined };
+    const { actions, id, fake } = await setup({ suggestions: [paymentSuggestion, renewalFlag, noRationale] });
+
+    await actions.apply(id, ["r-s1"], { withComment: true });
+    await actions.apply(id, ["r-s2"]);
+    await actions.apply(id, ["r-s3"]);
+
+    expect(fake.comments("nw-payment").map((c) => c.text)).toEqual(["Counsel: Term Sheet v3 sets payment at Net 45."]);
+    expect(fake.comments("nw-renewal").map((c) => c.text)).toEqual([
+      "Counsel: Term Sheet v3 doesn't address renewal.",
+    ]);
+    expect(fake.comments("nw-liability")).toEqual([]);
+
+    const flagWithoutRationale = { ...renewalFlag, id: "r-s4", rationale: undefined };
+    const other = await setup({ suggestions: [flagWithoutRationale] });
+    await other.actions.apply(other.id, ["r-s4"]);
+    expect(other.fake.comments("nw-renewal").map((c) => c.text)).toEqual([
+      "Counsel: Renewal isn't in the term sheet",
+    ]);
+  });
+
+  it("failed and blocked results carry their message keys", async () => {
+    const { actions, id, item, editorApplySpy } = await setup();
+    editorApplySpy.mockResolvedValueOnce([
+      { suggestionId: "r-s1", status: "failed", reason: "not_placed" },
+      { suggestionId: "r-s2", status: "blocked", reason: "locked" },
+      { suggestionId: "r-s3", status: "blocked", reason: "read_only" },
+    ] satisfies ApplyResult[]);
+
+    await actions.applyAll(id);
+
+    expect(item("r-s1")).toMatchObject({ status: "failed", messageKey: "suggestion.failed.not_placed" });
+    expect(item("r-s2")).toMatchObject({ status: "blocked", messageKey: "suggestion.blocked.locked" });
+    expect(item("r-s3")).toMatchObject({ status: "blocked", messageKey: "suggestion.blocked.read_only" });
+  });
+
+  it("a missing result or a throwing editor fails the items with office_error, never leaving them applying", async () => {
+    const { actions, id, item, editorApplySpy } = await setup();
+    editorApplySpy.mockResolvedValueOnce([{ suggestionId: "r-s1", status: "conflict" }]);
+    await actions.apply(id, ["r-s1", "r-s2"]);
+    expect(item("r-s1").status).toBe("conflict");
+    expect(item("r-s2")).toMatchObject({ status: "failed", messageKey: "suggestion.failed.office_error" });
+
+    editorApplySpy.mockRejectedValueOnce(new Error("GeneralException"));
+    await actions.apply(id, ["r-s1", "r-s3"]);
+    expect(item("r-s1")).toMatchObject({ status: "failed", messageKey: "suggestion.failed.office_error" });
+    expect(item("r-s3")).toMatchObject({ status: "failed", messageKey: "suggestion.failed.office_error" });
+  });
+
+  it("rejectRun marks applied items rejected and keeps others", async () => {
+    const { actions, id, statuses, fake, run } = await setup();
+    actions.discard(id, "r-s2");
+    await actions.applyAll(id);
+    expect(fake.paragraphText("nw-payment")).toBe(PAYMENT_NET_45);
+
+    await actions.rejectRun(id);
+
+    expect(statuses()).toEqual(["rejected", "discarded", "rejected"]);
+    expect(fake.paragraphText("nw-payment")).toBe(PAYMENT);
+    expect(fake.trackedChanges("nw-payment")).toEqual([]);
+    expect(run().rejectNotice).toBeUndefined();
+  });
+
+  it("rejectRun: unverified items are rejected with a notice; left-alone items stay applied", async () => {
+    const { actions, id, item, fake, run } = await setup();
+    await actions.applyAll(id);
+    const rejectSpy = vi.spyOn(fake, "rejectRun").mockResolvedValueOnce({
+      restored: ["r-s1"],
+      unverified: ["r-s2"],
+      leftAlone: ["r-s3"],
+      commentsKept: ["r-s2"],
+    } satisfies RejectReport);
+
+    await actions.rejectRun(id);
+
+    expect(rejectSpy.mock.calls[0]?.[0].map((r) => r.suggestionId)).toEqual(["r-s1", "r-s2", "r-s3"]);
+    expect(item("r-s1")).toMatchObject({ status: "rejected", messageKey: undefined });
+    expect(item("r-s2")).toMatchObject({ status: "rejected", messageKey: "suggestion.rejectUnverified" });
+    expect(item("r-s3").status).toBe("applied");
+    expect(run().rejectNotice).toEqual({ leftAlone: 1, unverified: 1, commentsKept: 1 });
+  });
+
+  it("a rejectRun that Word fails leaves the items and sets the run's action error until an action succeeds", async () => {
+    const { actions, id, statuses, fake, run } = await setup();
+    await actions.applyAll(id);
+    vi.spyOn(fake, "rejectRun").mockRejectedValueOnce(
+      new CounselError({ kind: "office", userMessageKey: "office.generic", officeCode: "GeneralException" }),
+    );
+
+    await actions.rejectRun(id);
+    expect(statuses()).toEqual(["applied", "applied", "applied"]);
+    expect(run().actionError).toEqual({ key: "suggestions.rejectFailed" });
+    expect(hasString("suggestions.rejectFailed")).toBe(true);
+
+    await actions.rejectRun(id);
+    expect(statuses()).toEqual(["rejected", "rejected", "rejected"]);
+    expect(run().actionError).toBeUndefined();
+  });
+
+  it("rejectRun is ignored while a reject for the run is in flight, and with nothing applied", async () => {
+    const { actions, id, fake } = await setup();
+    const rejectSpy = vi.spyOn(fake, "rejectRun");
+    await actions.rejectRun(id);
+    expect(rejectSpy).not.toHaveBeenCalled();
+
+    await actions.applyAll(id);
+    await Promise.all([actions.rejectRun(id), actions.rejectRun(id)]);
+    expect(rejectSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it("show selects the quote, or the inserted text of an applied edit", async () => {
+    const { actions, id, fake } = await setup();
+
+    await actions.show(id, "r-s1");
+    expect(fake.lastSelected).toEqual({ pid: "nw-payment", quote: "thirty (30)" });
+
+    await actions.apply(id, ["r-s1", "r-s2"]);
+    await actions.show(id, "r-s1");
+    expect(fake.lastSelected).toEqual({ pid: "nw-payment", quote: "forty-five" });
+
+    await actions.show(id, "r-s2");
+    expect(fake.lastSelected).toEqual({ pid: "nw-renewal", quote: renewalFlag.quote });
+  });
+
+  it("copy puts the changed paragraph on the clipboard", async () => {
+    const { actions, id, copySpy } = await setup();
+
+    await actions.copy(id, "r-s1");
+    expect(copySpy).toHaveBeenCalledWith(PAYMENT_NET_45);
+
+    await actions.copy(id, "r-s2");
+    expect(copySpy).toHaveBeenLastCalledWith("Term Sheet v3 doesn't address renewal.");
+  });
+});
+
+describe("highlights", () => {
+  it("highlights pending targets after the run completes and after a discard", async () => {
+    const ctx = await setup({ complete: false });
+    await flushDebounce();
+    // Nothing is highlighted while the run streams.
+    expect(ctx.highlightSpy).not.toHaveBeenCalled();
+
+    ctx.feed().push([4, completed]);
+    await flushDebounce();
+    expect(ctx.highlightSpy).toHaveBeenLastCalledWith(
+      expect.arrayContaining([expect.objectContaining({ pid: "nw-payment" })]),
+    );
+    expect(ctx.lastHighlightedPids()).toEqual(["nw-payment", "nw-renewal", "nw-liability"]);
+    expect(ctx.fake.highlights()).toEqual(["thirty", "30", renewalFlag.quote, "six", "6"]);
+
+    ctx.actions.discard(ctx.id, "r-s1");
+    await flushDebounce();
+    expect(ctx.clearSpy).toHaveBeenCalled();
+    expect(ctx.lastHighlightedPids()).not.toContain("nw-payment");
+    expect(ctx.fake.highlights()).toEqual([renewalFlag.quote, "six", "6"]);
+  });
+
+  it("debounces bursts of changes into one refresh", async () => {
+    const ctx = await setup();
+    await flushDebounce();
+    ctx.highlightSpy.mockClear();
+
+    ctx.actions.discard(ctx.id, "r-s1");
+    ctx.actions.discard(ctx.id, "r-s2");
+    ctx.actions.undoDiscard(ctx.id, "r-s1");
+    await flushDebounce();
+
+    expect(ctx.highlightSpy).toHaveBeenCalledTimes(1);
+    expect(ctx.lastHighlightedPids()).toEqual(["nw-payment", "nw-liability"]);
+  });
+
+  it("never refreshes while an apply is in flight; refreshes after it", async () => {
+    const ctx = await setup();
+    await flushDebounce();
+    ctx.highlightSpy.mockClear();
+    ctx.clearSpy.mockClear();
+    const applying = deferred<ApplyResult[]>();
+    ctx.editorApplySpy.mockImplementationOnce(() => applying.promise);
+
+    const apply = ctx.actions.apply(ctx.id, ["r-s1"]);
+    ctx.actions.discard(ctx.id, "r-s2");
+    await flushDebounce();
+    expect(ctx.clearSpy).not.toHaveBeenCalled();
+    expect(ctx.highlightSpy).not.toHaveBeenCalled();
+
+    applying.resolve([{ suggestionId: "r-s1", status: "conflict" }]);
+    await apply;
+    await flushDebounce();
+    expect(ctx.clearSpy).toHaveBeenCalledTimes(1);
+    expect(ctx.lastHighlightedPids()).toEqual(["nw-liability"]);
+  });
+
+  it("highlight failures never block an action", async () => {
+    const ctx = await setup({ complete: false });
+    ctx.highlightSpy.mockRejectedValue(new Error("GeneralException"));
+    ctx.clearSpy.mockRejectedValue(new Error("GeneralException"));
+    ctx.feed().push([4, completed]);
+    await flushDebounce();
+    expect(ctx.highlightSpy).toHaveBeenCalled();
+
+    ctx.actions.discard(ctx.id, "r-s2");
+    await flushDebounce();
+    await ctx.actions.applyAll(ctx.id);
+    await flushDebounce();
+
+    expect(ctx.statuses()).toEqual(["applied", "discarded", "applied"]);
+    expect(ctx.clearSpy).toHaveBeenCalled();
+  });
+
+  it("focused mode highlights only the focused pending suggestion", async () => {
+    const ctx = await setup({ highlightMode: "focused" });
+    await flushDebounce();
+    expect(ctx.highlightSpy).not.toHaveBeenCalled();
+
+    ctx.actions.focus(ctx.id, "r-s3");
+    await flushDebounce();
+    expect(ctx.lastHighlightedPids()).toEqual(["nw-liability"]);
+
+    ctx.actions.focus(ctx.id, "r-s1");
+    await flushDebounce();
+    expect(ctx.lastHighlightedPids()).toEqual(["nw-payment"]);
+
+    ctx.actions.discard(ctx.id, "r-s1");
+    await flushDebounce();
+    expect(ctx.fake.highlights()).toEqual([]);
+  });
+
+  it("highlightModeFor highlights every pending suggestion until the Word check says otherwise", () => {
+    expect(highlightModeFor("Mac")).toBe("all");
+    expect(highlightModeFor("OfficeOnline")).toBe("all");
+  });
+});
+
+describe("copyText", () => {
+  const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+  const originalExec = Object.getOwnPropertyDescriptor(document, "execCommand");
+
+  afterEach(() => {
+    if (original) Object.defineProperty(navigator, "clipboard", original);
+    else Reflect.deleteProperty(navigator, "clipboard");
+    if (originalExec) Object.defineProperty(document, "execCommand", originalExec);
+    else Reflect.deleteProperty(document, "execCommand");
+  });
+
+  const stubClipboard = (writeText: (text: string) => Promise<void>) =>
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+
+  /** Stubs `execCommand`, recording the text selected when it runs. */
+  function stubExecCommand(result: boolean) {
+    const copied: string[] = [];
+    const exec = vi.fn((command: string) => {
+      const active = document.activeElement;
+      if (command === "copy" && active instanceof HTMLTextAreaElement) {
+        copied.push(active.value.slice(active.selectionStart, active.selectionEnd));
+      }
+      return result;
+    });
+    Object.defineProperty(document, "execCommand", { value: exec, configurable: true });
+    return { exec, copied };
+  }
+
+  it("uses the async clipboard", async () => {
+    const writeText = vi.fn(() => Promise.resolve());
+    stubClipboard(writeText);
+    const { exec } = stubExecCommand(true);
+
+    await copyText("Net 45");
+
+    expect(writeText).toHaveBeenCalledWith("Net 45");
+    expect(exec).not.toHaveBeenCalled();
+  });
+
+  it("falls back to a hidden textarea when the async clipboard fails, and restores focus", async () => {
+    stubClipboard(() => Promise.reject(new DOMException("Denied", "NotAllowedError")));
+    const { copied } = stubExecCommand(true);
+    const button = document.createElement("button");
+    document.body.append(button);
+    button.focus();
+
+    await copyText("Net 45");
+
+    expect(copied).toEqual(["Net 45"]);
+    expect(document.querySelector("textarea")).toBeNull();
+    expect(document.activeElement).toBe(button);
+    button.remove();
+  });
+
+  it("rejects when neither way copies", async () => {
+    Reflect.deleteProperty(navigator, "clipboard");
+    stubExecCommand(false);
+
+    await expect(copyText("Net 45")).rejects.toThrow();
+    expect(document.querySelector("textarea")).toBeNull();
+  });
+});
