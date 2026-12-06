@@ -1,6 +1,7 @@
 import path from "node:path";
+import { Writable } from "node:stream";
 import { ApiError, CreateRunResponse, RunEvent, SseParser } from "@counsel/shared";
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyServerOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { loadAgentCatalog } from "../src/catalog/agentCatalog";
@@ -8,6 +9,7 @@ import { loadConfig, packageDir, type AgentConfig } from "../src/config";
 import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext } from "../src/runner/types";
+import type { QuestionSpec } from "../src/runs/questions";
 import { paragraph, snapshotOf, startRequest as makeStartRequest } from "./helpers/snapshots";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
@@ -36,13 +38,17 @@ afterEach(async () => {
   script = () => Promise.resolve();
 });
 
-async function start(overrides: Partial<AgentConfig> = {}): Promise<FastifyInstance> {
+async function start(
+  overrides: Partial<AgentConfig> = {},
+  logger?: FastifyServerOptions["logger"],
+): Promise<FastifyInstance> {
   const started = buildApp({
     config: loadConfig({}, { heartbeatMs: 60_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
     runners: createRunnerRegistry({ mock: runner }),
     catalog,
     library,
+    logger,
   });
   app = started;
   await started.listen({ port: 0, host: "127.0.0.1" });
@@ -50,6 +56,18 @@ async function start(overrides: Partial<AgentConfig> = {}): Promise<FastifyInsta
   if (address === null || typeof address === "string") throw new Error("not listening");
   base = `http://127.0.0.1:${address.port}`;
   return started;
+}
+
+/** A logger stream that keeps every line written to it. */
+function captureLogs(): { stream: Writable; text: () => string } {
+  let text = "";
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      text += chunk.toString();
+      done();
+    },
+  });
+  return { stream, text: () => text };
 }
 
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
@@ -429,6 +447,141 @@ describe("POST /v1/runs/:id/cancel", () => {
     expect((await cancel(runId)).status).toBe(202);
     const events = await (await openEvents(runId)).rest();
     expect(events.map((r) => r.event.type)).toEqual(["run.started", "run.cancelled"]);
+  });
+});
+
+describe("POST /v1/runs/:id/answers", () => {
+  const termSheet: QuestionSpec = {
+    questionId: "source-1",
+    prompt: "Which term sheet should I use?",
+    options: [
+      { id: "v3", label: "Term Sheet v3" },
+      { id: "v2", label: "Term Sheet v2" },
+    ],
+    allowFreeText: false,
+  };
+  const answer = (runId: string, body: unknown): Promise<Response> => post(`/v1/runs/${runId}/answers`, body);
+
+  /** Starts a run whose runner asks `questions`, then streams the answers it got as JSON. */
+  async function askingRun(questions: QuestionSpec[]): Promise<{ runId: string; stream: EventStream }> {
+    script = async (ctx) => {
+      const answers = await ctx.ask(questions);
+      ctx.emit({ type: "answer.delta", text: JSON.stringify([...answers]) });
+    };
+    const runId = await createRun();
+    return { runId, stream: await openEvents(runId) };
+  }
+
+  it("POST answers resumes the run", async () => {
+    await start();
+    const { runId, stream } = await askingRun([termSheet]);
+    const asked = [await stream.next(), await stream.next(), await stream.next()].map((received) => received?.event);
+    expect(asked).toEqual([
+      { type: "run.started", runId, provider: "mock" },
+      {
+        type: "agent.step",
+        stepId: "ask-1",
+        kind: "thinking",
+        label: "Asking 1 clarifying question",
+        status: "started",
+      },
+      { type: "question", index: 1, total: 1, ...termSheet },
+    ]);
+
+    const res = await answer(runId, { questionId: "source-1", optionId: "v3" });
+    expect(res.status).toBe(202);
+    expect(await res.json()).toEqual({});
+    expect((await stream.rest()).map((received) => received.event)).toEqual([
+      { type: "agent.step", stepId: "ask-1", kind: "thinking", label: "Asking 1 clarifying question", status: "done" },
+      { type: "answer.delta", text: JSON.stringify([["source-1", { optionId: "v3" }]]) },
+      { type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } },
+    ]);
+  });
+
+  it("answering a finished run is 409 run_finished", async () => {
+    await start();
+    const { runId, stream } = await askingRun([termSheet]);
+    await stream.until("question");
+    expect((await cancel(runId)).status).toBe(202);
+    await expectApiError(await answer(runId, { questionId: "source-1", optionId: "v3" }), 409, "run_finished");
+  });
+
+  it("answering a question that isn't open is 409", async () => {
+    await start();
+    const { runId, stream } = await askingRun([termSheet, { ...termSheet, questionId: "source-2" }]);
+    await stream.until("question");
+    await stream.until("question");
+    expect((await answer(runId, { questionId: "source-1", optionId: "v3" })).status).toBe(202);
+    const again = await expectApiError(
+      await answer(runId, { questionId: "source-1", optionId: "v2" }),
+      409,
+      "protocol_error",
+    );
+    expect(again.message).toBe("This question isn't open");
+    const unknown = await expectApiError(
+      await answer(runId, { questionId: "nope", skipped: true }),
+      409,
+      "protocol_error",
+    );
+    expect(unknown.message).toBe("This question isn't open");
+  });
+
+  it("an answer the question doesn't allow, or an invalid body, is 400 and leaves the question open", async () => {
+    await start();
+    const { runId, stream } = await askingRun([termSheet]);
+    await stream.until("question");
+    await expectApiError(await answer(runId, { questionId: "source-1", optionId: "v4" }), 400, "protocol_error");
+    await expectApiError(await answer(runId, { questionId: "source-1", text: "Use v4" }), 400, "protocol_error");
+    await expectApiError(
+      await answer(runId, { questionId: "source-1", optionId: "v3", skipped: true }),
+      400,
+      "protocol_error",
+    );
+    await expectApiError(await answer(runId, { optionId: "v3" }), 400, "protocol_error");
+    await expectApiError(await post(`/v1/runs/${runId}/answers`), 400, "protocol_error");
+    expect((await answer(runId, { questionId: "source-1", skipped: true })).status).toBe(202);
+    await stream.until("run.completed");
+  });
+
+  it("stopping a run while it waits for answers cancels it", async () => {
+    const logs = captureLogs();
+    await start({}, { stream: logs.stream });
+    const rejected = deferred<{ error: unknown; reason: unknown }>();
+    script = async (ctx) => {
+      try {
+        await ctx.ask([termSheet]);
+      } catch (error) {
+        rejected.resolve({ error, reason: ctx.signal.reason });
+        throw error;
+      }
+    };
+    const runId = await createRun();
+    const stream = await openEvents(runId);
+    await stream.until("question");
+
+    expect((await cancel(runId)).status).toBe(202);
+    expect((await stream.rest()).map((received) => received.event)).toEqual([{ type: "run.cancelled" }]);
+    const { error, reason } = await rejected.promise;
+    expect(error).toBe(reason);
+    expect(logs.text()).toContain("run cancelled");
+    expect(logs.text()).not.toContain("runner failed");
+  });
+
+  it("an unknown run is 404", async () => {
+    await start();
+    const id = "00000000-0000-4000-8000-000000000000";
+    await expectApiError(await answer(id, { questionId: "source-1", skipped: true }), 404, "run_not_found");
+  });
+
+  it("logs question ids, never prompts, options or answers", async () => {
+    const logs = captureLogs();
+    await start({}, { stream: logs.stream });
+    const { runId, stream } = await askingRun([{ ...termSheet, allowFreeText: true }]);
+    await stream.until("question");
+    expect((await answer(runId, { questionId: "source-1", text: "Use the side letter" })).status).toBe(202);
+    await stream.until("run.completed");
+    expect(logs.text()).toContain("source-1");
+    expect(logs.text()).not.toMatch(/term sheet|side letter/i);
   });
 });
 

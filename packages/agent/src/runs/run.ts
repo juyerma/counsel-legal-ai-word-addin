@@ -1,4 +1,5 @@
 import type { ApiErrorCode, ProviderId, RunEvent } from "@counsel/shared";
+import { createQuestionBridge, type QuestionBridge } from "./questions";
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
 
@@ -25,9 +26,10 @@ const terminalStatus: Partial<Record<RunEvent["type"], RunStatus>> = {
 export const isTerminalEvent = (event: RunEvent): boolean => terminalStatus[event.type] !== undefined;
 
 /**
- * One run: an append-only event log (ids start at 1), live listeners and pane presence. After the terminal event,
- * later events are dropped, the signal is aborted and the run holds no timers. The run doesn't keep its request:
- * the snapshot lives only as long as the runner needs it.
+ * One run: an append-only event log (ids start at 1), live listeners, pane presence and its clarifying questions.
+ * After the terminal event, later events are dropped, the signal is aborted, the questions are closed with the
+ * signal's reason and the run holds no timers. The run doesn't keep its request: the snapshot lives only as long as
+ * the runner needs it.
  */
 export class Run {
   readonly id: string;
@@ -35,6 +37,7 @@ export class Run {
   readonly scenario: string | undefined;
   readonly events: LoggedEvent[] = [];
   readonly startedAt = performance.now();
+  readonly questions: QuestionBridge = createQuestionBridge((event) => this.emit(event));
 
   private runStatus: RunStatus = "running";
   private readonly controller = new AbortController();
@@ -79,6 +82,7 @@ export class Run {
       clearTimeout(this.disconnectTimer);
       this.disconnectTimer = undefined;
       this.controller.abort();
+      this.questions.close(this.signal.reason as Error);
       this.onTerminal(this);
     }
   }

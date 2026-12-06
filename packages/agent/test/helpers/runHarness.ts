@@ -1,10 +1,11 @@
 import path from "node:path";
-import { RunEvent, type WordSnapshot } from "@counsel/shared";
+import { RunEvent, type AnswerRequest, type WordSnapshot } from "@counsel/shared";
 import type { AgentDefinition } from "../../src/catalog/agentCatalog";
 import { packageDir } from "../../src/config";
 import { loadLibrary, type LibraryDocument } from "../../src/library/library";
 import { createMockRunner, type MockRunnerOptions } from "../../src/runner/mock/mockRunner";
 import type { RunContext } from "../../src/runner/types";
+import { createQuestionBridge, type AnswerOutcome } from "../../src/runs/questions";
 import { createSnapshotIndex } from "../../src/runs/snapshotIndex";
 import { startRequest } from "./snapshots";
 
@@ -20,9 +21,14 @@ export interface Harness {
   events: RunEvent[];
   logs: LogEntry[];
   abort(): void;
+  /** Answers an open question, as `POST /v1/runs/:id/answers` does. */
+  answer(request: AnswerRequest): AnswerOutcome;
 }
 
-/** A RunContext whose emitted events are parsed with the contract and collected, with its log lines. */
+/**
+ * A RunContext whose emitted events are parsed with the contract and collected, with its log lines. `ctx.ask` runs
+ * on a real question bridge, closed on abort; its questions stay open until the test answers them.
+ */
 export function harness(
   opts: {
     snapshot?: WordSnapshot;
@@ -50,6 +56,10 @@ export function harness(
     events.push(RunEvent.parse(event));
     opts.onEvent?.(event, abort);
   };
+  const questions = createQuestionBridge(emit);
+  controller.signal.addEventListener("abort", () => questions.close(controller.signal.reason as Error), {
+    once: true,
+  });
   const ctx: RunContext = {
     runId,
     request,
@@ -60,10 +70,11 @@ export function harness(
     scenario: opts.scenario,
     emit,
     fail: (code, message) => emit({ type: "run.failed", error: { code, message, correlationId: runId } }),
+    ask: (asked) => questions.open(asked),
     signal: controller.signal,
     log: { warn: (details, message) => logs.push({ details, message }) },
   };
-  return { ctx, events, logs, abort };
+  return { ctx, events, logs, abort, answer: (request) => questions.answer(request) };
 }
 
 export const NO_DELAYS: MockRunnerOptions = { deltaDelayMs: 0, stepDelayMs: 0, suggestionDelayMs: 0 };

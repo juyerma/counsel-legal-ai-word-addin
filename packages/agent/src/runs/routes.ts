@@ -1,4 +1,5 @@
 import {
+  AnswerRequest,
   encodeSseEvent,
   SSE_HEARTBEAT,
   StartRunRequest,
@@ -37,6 +38,8 @@ async function drive(run: Run, runner: AgentRunner, ctx: RunContext, log: Fastif
     await runner.run(ctx);
     if (!run.terminal) run.emit({ type: "run.completed", stats: countStats(run) });
   } catch (error) {
+    // A runner waiting on the run (`ctx.ask`) rejects with the signal's reason once the run ends: not a failure.
+    if (run.signal.aborted && error === run.signal.reason) return;
     log.error({ runId: run.id, errName: error instanceof Error ? error.name : typeof error }, "runner failed");
     run.fail("server_error", "Unexpected error");
   }
@@ -149,6 +152,7 @@ export function registerRunRoutes(
       scenario,
       emit: (event) => run.emit(event),
       fail: (code, message) => run.fail(code, message),
+      ask: (questions) => run.questions.open(questions),
       signal: run.signal,
       log: app.log,
     };
@@ -176,5 +180,18 @@ export function registerRunRoutes(
       run.cancel();
     }
     return reply.code(202).send();
+  });
+
+  app.post<RunParams>("/v1/runs/:id/answers", (request, reply) => {
+    const run = store.get(request.params.id);
+    if (run === undefined) return sendApiError(reply, 404, "run_not_found", "Run not found");
+    const parsed = AnswerRequest.safeParse(request.body);
+    if (!parsed.success) return sendApiError(reply, 400, "protocol_error", "Invalid answer");
+    if (run.terminal) return sendApiError(reply, 409, "run_finished", "The run has finished");
+    const outcome = run.questions.answer(parsed.data);
+    if (outcome === "unknown_question") return sendApiError(reply, 409, "protocol_error", "This question isn't open");
+    if (outcome === "bad_answer") return sendApiError(reply, 400, "protocol_error", "Invalid answer");
+    request.log.info({ runId: run.id, questionId: parsed.data.questionId }, "question answered");
+    return reply.code(202).send({});
   });
 }
