@@ -1,40 +1,42 @@
 import fs from "node:fs";
 import path from "node:path";
-import { LibraryDocumentType } from "@counsel/shared";
+import { LibraryDocSummary, Matter, type LibraryDocumentType, type LibrarySearchResult } from "@counsel/shared";
 import { parse } from "yaml";
 import { z } from "zod";
+import { searchDocuments } from "./search";
 
-export interface LibraryDocument {
-  id: string;
-  title: string;
-  fileName: string;
-  matter: string;
-  type: LibraryDocumentType;
-  /** The Markdown body after the front matter. */
-  text: string;
-}
+/** `text` is the body after the front matter as plain paragraphs, separated by a blank line. */
+export type LibraryDocument = LibraryDocSummary & { text: string };
 
-export interface Matter {
-  id: string;
-  name: string;
+export interface LibraryQuery {
+  q: string;
+  matter?: string;
+  type?: LibraryDocumentType;
+  limit?: number;
 }
 
 export interface Library {
   get(id: string): LibraryDocument | undefined;
-  /** The matter's first document of `type`, in file-name order. */
-  firstOfType(matter: string, type: LibraryDocumentType): LibraryDocument | undefined;
   matter(id: string): Matter | undefined;
+  /** In matters.yaml order. */
+  matters(): Matter[];
+  /** By matter (in matters.yaml order, firm-wide documents last), then title. */
+  list(filter?: { matter?: string; type?: LibraryDocumentType }): LibraryDocument[];
+  /** The documents of `type`, newest first; with a matter, only its own, followed by the firm-wide ones. */
+  ofType(type: LibraryDocumentType, matter?: string): LibraryDocument[];
+  search(query: LibraryQuery): LibrarySearchResult[];
 }
 
-const Matters = z.array(z.strictObject({ id: z.string().min(1), name: z.string().min(1) }));
+/** The folder of firm-wide documents, which name no matter. */
+const FIRM_FOLDER = "firm";
 
-// Extra keys (e.g. `date`) are allowed and ignored.
-const FrontMatter = z.object({
+const Matters = z.array(z.strictObject(Matter.shape));
+
+// Strict, so a misspelt key (say, `Date`) fails startup instead of being dropped.
+const FrontMatter = z.strictObject({
+  ...LibraryDocSummary.shape,
   id: z.string().min(1),
-  title: z.string().min(1),
-  fileName: z.string().min(1),
-  matter: z.string().min(1),
-  type: LibraryDocumentType,
+  matter: z.string().min(1).optional(),
 });
 
 const FRONT_MATTER = /^---\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/;
@@ -67,13 +69,41 @@ function readDocument(file: string, name: string): LibraryDocument {
   if (!result.success) {
     throw new Error(`The front matter of library file ${name} is invalid:\n${z.prettifyError(result.error)}`);
   }
-  const { id, title, fileName, matter, type } = result.data;
-  return { id, title, fileName, matter, type, text: source.slice(fence[0].length).trim() };
+  return { ...result.data, text: plainText(source.slice(fence[0].length)) };
+}
+
+/**
+ * Drops Markdown markers (heading `#`s, `*`, `_`, backticks) and joins wrapped lines, leaving one blank line between
+ * paragraphs.
+ */
+function plainText(body: string): string {
+  return body
+    .split(/\r?\n(?:[ \t]*\r?\n)+/)
+    .map((paragraph) =>
+      paragraph
+        .split(/\r?\n/)
+        .map((line) => line.trim().replace(/^#+(?:\s+|$)/, ""))
+        .join(" ")
+        .replace(/[*_`]/g, "")
+        .trim(),
+    )
+    .filter((paragraph) => paragraph !== "")
+    .join("\n\n");
+}
+
+/** Same date: by title. Undated documents come last. */
+function newestFirst(a: LibraryDocument, b: LibraryDocument): number {
+  const [x, y] = [a.date ?? "", b.date ?? ""];
+  if (x === y) return a.title.localeCompare(b.title);
+  return x < y ? 1 : -1;
 }
 
 const visible = (entry: fs.Dirent): boolean => !entry.name.startsWith(".");
 
-/** Loads `<dir>/matters.yaml` and the Markdown documents in `<dir>/<matter>/*.md`. */
+/**
+ * Loads `<dir>/matters.yaml`, each matter's Markdown documents in `<dir>/<matter>/*.md` and the firm-wide ones in
+ * `<dir>/firm/*.md`.
+ */
 export function loadLibrary(dir: string): Library {
   const matters = readMatters(path.join(dir, "matters.yaml"));
 
@@ -85,6 +115,7 @@ export function loadLibrary(dir: string): Library {
     .map((entry) => entry.name)
     .sort();
   for (const folder of folders) {
+    const firm = folder === FIRM_FOLDER;
     const files = fs
       .readdirSync(path.join(dir, folder), { withFileTypes: true })
       .filter((entry) => entry.isFile() && visible(entry) && entry.name.endsWith(".md"))
@@ -92,11 +123,17 @@ export function loadLibrary(dir: string): Library {
       .sort();
     for (const file of files) {
       const name = `${folder}/${file}`;
-      if (!matters.has(folder)) {
+      if (!firm && !matters.has(folder)) {
         throw new Error(`Library file ${name} is in "${folder}", which matters.yaml doesn't list.`);
       }
       const document = readDocument(path.join(dir, folder, file), name);
-      if (document.matter !== folder) {
+      if (firm && document.matter !== undefined) {
+        throw new Error(`Library file ${name} is firm-wide but says its matter is "${document.matter}".`);
+      }
+      if (!firm && document.matter === undefined) {
+        throw new Error(`Library file ${name} names no matter but it is in "${folder}".`);
+      }
+      if (!firm && document.matter !== folder) {
         throw new Error(`Library file ${name} says its matter is "${document.matter}" but it is in "${folder}".`);
       }
       const previous = fileOf.get(document.id);
@@ -108,10 +145,28 @@ export function loadLibrary(dir: string): Library {
     }
   }
 
+  const position = new Map([...matters.keys()].map((id, index) => [id, index]));
+  const rank = (document: LibraryDocument): number =>
+    document.matter === undefined ? position.size : (position.get(document.matter) ?? position.size);
+  const sorted = [...documents.values()].sort((a, b) => rank(a) - rank(b) || a.title.localeCompare(b.title));
+
   return {
     get: (id) => documents.get(id),
-    firstOfType: (matter, type) =>
-      [...documents.values()].find((document) => document.matter === matter && document.type === type),
     matter: (id) => matters.get(id),
+    matters: () => [...matters.values()],
+    list: ({ matter, type } = {}) =>
+      sorted.filter(
+        (document) =>
+          (matter === undefined || document.matter === matter) && (type === undefined || document.type === type),
+      ),
+    ofType: (type, matter) => {
+      const ofThatType = sorted.filter((document) => document.type === type);
+      if (matter === undefined) return ofThatType.sort(newestFirst);
+      return [
+        ...ofThatType.filter((document) => document.matter === matter).sort(newestFirst),
+        ...ofThatType.filter((document) => document.matter === undefined).sort(newestFirst),
+      ];
+    },
+    search: (query) => searchDocuments(sorted, query),
   };
 }

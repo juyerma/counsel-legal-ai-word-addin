@@ -5,6 +5,7 @@ import type { AgentConfig } from "./config";
 import { sendApiError } from "./http/apiError";
 import type { Library } from "./library/library";
 import { registerAgentRoutes } from "./routes/agents";
+import { registerLibraryRoutes } from "./routes/library";
 import { registerProviderRoutes } from "./routes/providers";
 import { registerRunRoutes } from "./runs/routes";
 import type { RunnerRegistry } from "./runner/types";
@@ -80,6 +81,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.get("/v1/health", () => ({ ok: true }));
   registerProviderRoutes(app, deps);
   registerAgentRoutes(app, deps);
+  registerLibraryRoutes(app, deps);
   registerRunRoutes(app, deps);
 
   return app;

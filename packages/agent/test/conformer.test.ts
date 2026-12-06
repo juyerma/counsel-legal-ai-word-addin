@@ -197,7 +197,7 @@ describe("the mock Term Sheet Conformer", () => {
 
   it("fails when the agent needs a source and the Library has none to fall back on", async () => {
     const h = harness({ agent: shippedConformer(), runId: "run-none" });
-    h.ctx.library = { ...library, firstOfType: () => undefined };
+    h.ctx.library = { ...library, ofType: () => [] };
     await runMock(h);
     expect(h.events).toEqual([
       {

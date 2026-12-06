@@ -40,7 +40,7 @@ function resolveSources(ctx: RunContext): { documents: LibraryDocument[]; fallba
   if (ctx.sources.length > 0) return { documents: ctx.sources };
   const needsSource = ctx.agent?.needs.some((need) => need.kind === "source" && need.required) ?? false;
   if (!needsSource) return { documents: [] };
-  const fallback = ctx.library.firstOfType(DEFAULT_MATTER, "termSheet");
+  const fallback = ctx.library.ofType("termSheet", DEFAULT_MATTER)[0];
   return fallback === undefined ? undefined : { documents: [fallback], fallback };
 }
 

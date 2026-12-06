@@ -1,5 +1,13 @@
 import path from "node:path";
-import { AgentsResponse, ApiError, ProvidersResponse } from "@counsel/shared";
+import { Writable } from "node:stream";
+import {
+  AgentsResponse,
+  ApiError,
+  LibraryDoc,
+  LibrarySearchResponse,
+  MattersResponse,
+  ProvidersResponse,
+} from "@counsel/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app";
@@ -165,5 +173,88 @@ describe("GET /v1/agents", () => {
     expect(res.statusCode).toBe(200);
     expect(AgentsResponse.parse(res.json()).agents[0]?.name).toBe("Term Sheet Conformer");
     expect(res.body).not.toContain("rules");
+  });
+});
+
+describe("Library routes", () => {
+  it("GET /v1/library/matters lists the matters", async () => {
+    const res = await makeApp().inject({ method: "GET", url: "/v1/library/matters", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(MattersResponse.parse(res.json()).matters[0]).toEqual({ id: "northwind", name: "Northwind · Supply MSA" });
+  });
+
+  it("GET /v1/library/search returns results with snippets", async () => {
+    const res = await makeApp().inject({
+      method: "GET",
+      url: "/v1/library/search?q=NET%2045&matter=northwind&type=termSheet&limit=5",
+      headers: auth,
+    });
+    expect(res.statusCode).toBe(200);
+    const [result, ...rest] = LibrarySearchResponse.parse(res.json()).results;
+    expect(rest).toEqual([]);
+    expect(result).toMatchObject({ id: "northwind-term-sheet-v3", matter: "northwind", type: "termSheet" });
+    const { text, marks } = result!.snippet;
+    expect(marks.map(([s, e]) => text.slice(s, e))).toEqual(["Net", "45"]);
+    expect(res.json()).not.toHaveProperty("results.0.text");
+  });
+
+  it("GET /v1/library/search without a query lists the documents", async () => {
+    const res = await makeApp().inject({ method: "GET", url: "/v1/library/search", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(LibrarySearchResponse.parse(res.json()).results.map((result) => result.id)).toContain(
+      "northwind-term-sheet-v3",
+    );
+  });
+
+  it.each([
+    ["an unknown type", "type=memo"],
+    ["an empty type", "type="],
+    ["a limit of 0", "limit=0"],
+    ["a limit over 50", "limit=51"],
+    ["a fractional limit", "limit=2.5"],
+    ["a limit that isn't a number", "limit=ten"],
+    ["a query over 200 characters", `q=${"a".repeat(201)}`],
+    ["a repeated query", "q=net&q=45"],
+  ])("GET /v1/library/search with %s is 400", async (_name, params) => {
+    const res = await makeApp().inject({ method: "GET", url: `/v1/library/search?${params}`, headers: auth });
+    expectApiError(res, 400, "protocol_error");
+  });
+
+  it("GET /v1/library/search doesn't log the query", async () => {
+    let logs = "";
+    const stream = new Writable({
+      write(chunk: Buffer, _encoding, done) {
+        logs += chunk.toString();
+        done();
+      },
+    });
+    app = buildApp({
+      config: loadConfig({}),
+      token: TOKEN,
+      runners: createRunnerRegistry({ mock: runner }),
+      catalog,
+      library,
+      logger: { stream },
+    });
+    const res = await app.inject({ method: "GET", url: "/v1/library/search?q=confidential%20merger", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(logs).toContain("/v1/library/search");
+    expect(logs).not.toMatch(/confidential|merger/);
+  });
+
+  it("GET /v1/library/docs/:id returns the text; an unknown id is 404", async () => {
+    const a = makeApp();
+    const res = await a.inject({ method: "GET", url: "/v1/library/docs/northwind-term-sheet-v3", headers: auth });
+    expect(res.statusCode).toBe(200);
+    const document = LibraryDoc.parse(res.json());
+    expect(document).toMatchObject({
+      id: "northwind-term-sheet-v3",
+      fileName: "Term Sheet v3.pdf",
+      matter: "northwind",
+    });
+    expect(document.text).toContain("Payment terms: Net 45 from receipt of invoice.");
+
+    const missing = await a.inject({ method: "GET", url: "/v1/library/docs/unknown", headers: auth });
+    expect(expectApiError(missing, 404, "protocol_error").message).toBe("Unknown document");
   });
 });
