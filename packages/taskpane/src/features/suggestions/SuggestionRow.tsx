@@ -207,8 +207,9 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
   };
   const show = async () => {
     try {
-      await actions.show(runLocalId, id);
-      setNotice(undefined);
+      const outcome = await actions.show(runLocalId, id);
+      // As a citation chip does when its text changed: Word shows the whole paragraph, or nothing if it's gone.
+      setNotice(outcome === "selected" ? undefined : { key: "citation.changed", status });
     } catch {
       setNotice({ key: "office.generic", status });
     }

@@ -1,4 +1,10 @@
-import type { ApplyResult, ApplyTarget, HighlightTarget, RejectReport } from "@counsel/office-gateway";
+import type {
+  ApplyResult,
+  ApplyTarget,
+  CitationOutcome,
+  HighlightTarget,
+  RejectReport,
+} from "@counsel/office-gateway";
 import { applyOps, type Suggestion } from "@counsel/shared";
 import type { StoreApi } from "zustand/vanilla";
 import type { HostContext } from "../boot/boot";
@@ -34,8 +40,12 @@ export type SuggestionActions = {
    * mid-write and couldn't be re-read). Ignored while a reject of the run is in flight.
    */
   rejectRun(runLocalId: string): Promise<void>;
-  /** Selects the suggestion's target in Word: an applied edit's inserted text, else its quote. Rejects when Word fails. */
-  show(runLocalId: string, id: string): Promise<void>;
+  /**
+   * Selects the suggestion's target in Word: an applied edit's inserted text, else its quote. When that text is gone
+   * it selects the whole paragraph (`textChanged`), or nothing when the paragraph is gone too (`missing`). Rejects
+   * when Word fails.
+   */
+  show(runLocalId: string, id: string): Promise<CitationOutcome>;
   /** Copies an edit's paragraph as it would read once applied, or a flag's rationale. Rejects when copying fails. */
   copy(runLocalId: string, id: string): Promise<void>;
   /** The suggestion the lawyer focused in the pane, if any; in `focused` highlight mode only its target is highlighted. */
@@ -301,13 +311,13 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
 
     async show(runLocalId, id) {
       const item = itemOf(runLocalId, id);
-      if (item === undefined) return;
+      if (item === undefined) return "missing";
       const { suggestion } = item;
       const inserted =
         item.status === "applied" && suggestion.kind === "edit"
           ? item.appliedOps?.find((op) => op.insert.trim() !== "")?.insert
           : undefined;
-      await host.document.selectCitation(suggestion.pid, inserted ?? suggestion.quote);
+      return host.document.selectCitation(suggestion.pid, inserted ?? suggestion.quote);
     },
 
     async copy(runLocalId, id) {

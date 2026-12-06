@@ -357,6 +357,16 @@ describe("suggestion actions", () => {
     expect(fake.lastSelected).toEqual({ pid: "nw-renewal", quote: renewalFlag.quote });
   });
 
+  it("show says when the target's text changed or its paragraph is gone", async () => {
+    const { actions, id, fake } = await setup();
+    expect(await actions.show(id, "r-s1")).toBe("selected");
+
+    fake.replaceText("nw-payment", "Customer shall pay each invoice within sixty (60) days of receipt.");
+    expect(await actions.show(id, "r-s1")).toBe("textChanged");
+    fake.deleteParagraph("nw-renewal");
+    expect(await actions.show(id, "r-s2")).toBe("missing");
+  });
+
   it("copy puts the changed paragraph on the clipboard", async () => {
     const { actions, id, copySpy } = await setup();
 

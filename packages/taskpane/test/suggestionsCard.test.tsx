@@ -42,7 +42,7 @@ function mockActions() {
     apply: vi.fn<SuggestionActions["apply"]>(() => Promise.resolve()),
     applyAll: vi.fn<SuggestionActions["applyAll"]>(() => Promise.resolve()),
     rejectRun: vi.fn<SuggestionActions["rejectRun"]>(() => Promise.resolve()),
-    show: vi.fn<SuggestionActions["show"]>(() => Promise.resolve()),
+    show: vi.fn<SuggestionActions["show"]>(() => Promise.resolve("selected")),
     copy: vi.fn<SuggestionActions["copy"]>(() => Promise.resolve()),
     focus: vi.fn<SuggestionActions["focus"]>(),
     dispose: vi.fn<SuggestionActions["dispose"]>(),
@@ -291,6 +291,21 @@ describe("Show and Copy", () => {
     actions.show.mockRejectedValueOnce(new Error("GeneralException"));
     await settle(() => fireEvent.click(within(row("s1")).getByRole("button", { name: "Show" })));
     expect(within(row("s1")).getByText(t("office.generic"))).toBeTruthy();
+  });
+
+  test("a Show whose text changed or is gone says so, as a citation does", async () => {
+    const { actions } = renderCard([applied(edit("s1")), item(edit("s2"))]);
+    actions.show.mockResolvedValueOnce("textChanged");
+    await settle(() => fireEvent.click(within(row("s1")).getByRole("button", { name: "Show" })));
+    const notice = within(row("s1")).getByText(t("citation.changed"));
+    expect(notice.closest("[aria-live='polite']")).not.toBeNull();
+
+    await settle(() => fireEvent.click(within(row("s1")).getByRole("button", { name: "Show" })));
+    expect(within(row("s1")).queryByText(t("citation.changed"))).toBeNull();
+
+    actions.show.mockResolvedValueOnce("missing");
+    await settle(() => fireEvent.click(within(row("s2")).getByTitle(t("suggestion.showInWord"))));
+    expect(within(row("s2")).getByText(t("citation.changed"))).toBeTruthy();
   });
 
   test("Copy confirms briefly, and says so when copying fails", async () => {
