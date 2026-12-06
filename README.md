@@ -98,9 +98,11 @@ Library's **This matter** filter and goes with each run.
 **Clarifying questions.** An agent can stop to ask you something. A question card rises above the composer, one
 question at a time ("1 of 2"): pick an option (↑, ↓ and Enter work too), type an answer where the question allows
 one, or **Skip**. Esc in the card skips the question and never stops the run; the close button skips them all. Your
-answers stay listed in the run. An agent that needs a source you haven't attached asks which Library document to
-use, offering the matter's documents and the firm's (every matter's when there's no matter), newest first. Skip that
-question, or have no document of that kind, and the run ends saying what it needs.
+answers stay listed in the run. Counsel never answers for you: a skipped question chooses nothing. An agent that
+needs a source you haven't attached asks which Library document to use, offering first the documents that back its
+checks, then the others; within each, the matter's documents and the firm's (every matter's when there's no matter),
+newest first. Skip that question, or have no document of that kind, and the run ends saying what it needs. Pick a
+document that backs none of its checks and it says so rather than that the draft already matches.
 
 ## Try the Term Sheet Conformer
 
@@ -138,12 +140,14 @@ send its starter prompt.
   (<https://localhost:3000/word.html?fake=1&doc=nda>, or `test-docs/harbor-lane-nda.docx` in Word). In the Library
   tab, search "nda playbook" and **Add** Mutual NDA playbook, then type `@nda` and pick NDA Review. Expect three
   suggestions: survival to five years, termination notice to 30 days, and a flag on New York law, which the
-  playbook accepts only as a fallback. Without a playbook attached, it asks which one to use.
+  playbook accepts only as a fallback. Without a playbook attached, it asks which one to use, listing Mutual NDA
+  playbook first.
 - **Document Review** reads the document on its own terms and needs no source. On the Northwind MSA it defines
   "Parties" and flags two gaps: an undefined "confidential information" and no notices or assignment clause.
 - **Clause Benchmarking** compares the key clauses with the firm's clause bank. It asks which clause bank to use
   (pick **Clause bank (2026)**; the 2022 one is superseded) and which side the firm acts for, and its suggestions
-  follow your answers. Skip the clause bank question and it says it needs one.
+  follow your answers. Skip the clause bank question and it says it needs one; skip the side question and it leaves
+  out the liability cap.
 - **Key Terms Summary** lists the document's key terms, each with a citation chip that selects its paragraph. It
   changes nothing.
 
