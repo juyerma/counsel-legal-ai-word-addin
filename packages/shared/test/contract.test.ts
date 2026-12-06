@@ -1,5 +1,14 @@
 import { describe, expect, test } from "vitest";
-import { EditOp, RunEvent, StartRunRequest, Suggestion } from "../src/contract";
+import {
+  AgentInfo,
+  AnswerRequest,
+  EditOp,
+  LibraryDocSummary,
+  LibrarySnippet,
+  RunEvent,
+  StartRunRequest,
+  Suggestion,
+} from "../src/contract";
 
 const host = { app: "word", platform: "Mac", build: "16.0", capabilities: {} };
 const paragraph = { pid: "p1", ordinal: 0, text: "Pay within thirty (30) days.", inTable: false,
@@ -44,6 +53,46 @@ test("the pane tool protocol is gone: no tool.call event and no mode on run.star
     runId: "r",
     provider: "mock",
   });
+});
+
+test("AnswerRequest needs exactly one of optionId, text or skipped", () => {
+  expect(AnswerRequest.safeParse({ questionId: "q1", optionId: "a" }).success).toBe(true);
+  expect(AnswerRequest.safeParse({ questionId: "q1", text: "Use the 2026 bank" }).success).toBe(true);
+  expect(AnswerRequest.safeParse({ questionId: "q1", skipped: true }).success).toBe(true);
+  expect(AnswerRequest.safeParse({ questionId: "q1" }).success).toBe(false);
+  expect(AnswerRequest.safeParse({ questionId: "q1", optionId: "a", text: "b" }).success).toBe(false);
+  expect(AnswerRequest.safeParse({ questionId: "q1", optionId: "a", skipped: true }).success).toBe(false);
+  expect(AnswerRequest.safeParse({ questionId: "q1", skipped: false }).success).toBe(false);
+});
+test("a question's index can't exceed its total", () => {
+  const q = { type: "question", questionId: "q1", prompt: "Which?", options: [], allowFreeText: true };
+  expect(RunEvent.safeParse({ ...q, index: 2, total: 2 }).success).toBe(true);
+  expect(RunEvent.safeParse({ ...q, index: 3, total: 2 }).success).toBe(false);
+});
+test("snippet marks must be sorted, disjoint, non-empty and inside the text", () => {
+  expect(LibrarySnippet.safeParse({ text: "Net 45 days", marks: [[0, 3], [4, 6]] }).success).toBe(true);
+  expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[4, 6], [0, 3]] }).success).toBe(false);
+  expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[0, 4], [3, 6]] }).success).toBe(false);
+  expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[4, 9]] }).success).toBe(false);
+  expect(LibrarySnippet.safeParse({ text: "Net 45", marks: [[2, 2]] }).success).toBe(false);
+});
+test("a Library document's date is YYYY-MM-DD", () => {
+  const doc = { id: "ts-v3", title: "Term Sheet v3", fileName: "Term Sheet v3.docx", type: "termSheet" };
+  expect(LibraryDocSummary.safeParse({ ...doc, matter: "northwind", date: "2026-03-14" }).success).toBe(true);
+  expect(LibraryDocSummary.safeParse({ ...doc, date: "14/03/2026" }).success).toBe(false);
+});
+test("a run may name a matter", () => {
+  const req = { prompt: "Conform this", snapshot: { kind: "word", paragraphs: [paragraph], selectedPids: [] }, host };
+  expect(StartRunRequest.parse({ ...req, matterId: "northwind" }).matterId).toBe("northwind");
+  expect(StartRunRequest.safeParse({ ...req, matterId: "" }).success).toBe(false);
+});
+test("an agent need may name a document type and a question", () => {
+  const need = { kind: "source", label: "A term sheet", required: true, docType: "termSheet",
+    question: "Which term sheet should I use?" };
+  const agent = { id: "term-sheet-conformer", name: "Term sheet conformer", category: "Drafting", description: "d",
+    about: "a", hosts: ["word"], produces: ["suggestions"], needs: [need], starterPrompt: "s", instructions: [] };
+  expect(AgentInfo.parse(agent).needs[0]).toEqual(need);
+  expect(AgentInfo.safeParse({ ...agent, needs: [{ ...need, docType: "memo" }] }).success).toBe(false);
 });
 
 describe("EditOp variants", () => {

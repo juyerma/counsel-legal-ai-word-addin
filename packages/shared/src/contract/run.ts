@@ -12,6 +12,7 @@ export type HostInfo = z.infer<typeof HostInfo>;
 
 export const StartRunRequest = z.object({
   agentId: z.string().min(1).max(100).optional(),
+  matterId: z.string().min(1).max(100).optional(),
   prompt: z.string().min(1).max(4000),
   sourceIds: z.array(z.string()).max(10).default([]),
   snapshot: WordSnapshot,

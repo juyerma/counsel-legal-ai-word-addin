@@ -1,10 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { LibraryDocumentType } from "@counsel/shared";
 import { parse } from "yaml";
 import { z } from "zod";
-
-export const LibraryDocumentType = z.enum(["precedent", "playbook", "clauseBank", "termSheet", "other"]);
-export type LibraryDocumentType = z.infer<typeof LibraryDocumentType>;
 
 export interface LibraryDocument {
   id: string;

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { LibraryDocumentType } from "./library";
 
 export const AgentHost = z.enum(["word", "outlook-read", "outlook-compose"]);
 export type AgentHost = z.infer<typeof AgentHost>;
@@ -14,7 +15,15 @@ export const AgentInfo = z.object({
   about: z.string(),
   hosts: z.array(AgentHost).min(1),
   produces: z.array(AgentOutput).min(1),
-  needs: z.array(z.object({ kind: z.literal("source"), label: z.string(), required: z.boolean() })),
+  needs: z.array(
+    z.object({
+      kind: z.literal("source"),
+      label: z.string(),
+      required: z.boolean(),
+      docType: LibraryDocumentType.optional(),
+      question: z.string().min(1).max(200).optional(),
+    }),
+  ),
   starterPrompt: z.string(),
   instructions: z.array(z.string()),
 });

@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { ApiError } from "./errors";
 import { ProviderId } from "./providers";
+import { QuestionEvent } from "./questions";
 import { Suggestion } from "./suggestions";
 
 const Count = z.number().int().min(0);
@@ -74,6 +75,7 @@ export const RunEvent = z.discriminatedUnion("type", [
   CitationEvent,
   WarningEvent,
   SuggestionEvent,
+  QuestionEvent,
   RunCompletedEvent,
   RunFailedEvent,
   RunCancelledEvent,
