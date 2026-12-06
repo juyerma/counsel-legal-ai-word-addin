@@ -54,7 +54,10 @@ async function openPane(page: Page): Promise<void> {
   await page.goto("/word.html?fake=1");
 }
 
-/** Picks the Term Sheet Conformer from the @ menu, sends its starter prompt and waits for its 3 suggestions. */
+/**
+ * Picks the Term Sheet Conformer from the @ menu, sends its starter prompt, answers which term sheet to use with
+ * Term Sheet v3 and waits for its 3 suggestions.
+ */
 async function conform(page: Page): Promise<void> {
   const box = page.getByRole("textbox", { name: "Ask Counsel anything" });
   // Read-only until the agent list loads.
@@ -64,6 +67,7 @@ async function conform(page: Page): Promise<void> {
   await box.press("Enter");
   await expect(box).toHaveValue(STARTER_PROMPT);
   await box.press("Enter");
+  await page.getByRole("option", { name: "Term Sheet v3" }).click();
   await expect(page.getByTestId("suggestion")).toHaveCount(3);
 }
 

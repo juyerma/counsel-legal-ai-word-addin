@@ -56,7 +56,13 @@ describe("loadAgentCatalog", () => {
       "Conform this document to the attached term sheet.",
     );
     expect(catalog.get("term-sheet-conformer")?.needs).toEqual([
-      { kind: "source", label: "A term sheet or deal email", required: true },
+      {
+        kind: "source",
+        label: "A term sheet or deal email",
+        required: true,
+        docType: "termSheet",
+        question: "Which term sheet should I use?",
+      },
     ]);
     expect(catalog.get("unknown")).toBeUndefined();
   });
@@ -79,6 +85,99 @@ describe("loadAgentCatalog", () => {
         rationale: "Because.",
       },
     ]);
+  });
+
+  it("loads questions and terms, with rules, questions and terms optional", () => {
+    write(
+      "asks.yaml",
+      agentYaml("asks", [
+        "mock:",
+        "  steps: [Read the document]",
+        '  answer: "Terms:\\n{terms}"',
+        "  noFindings: Nothing found.",
+        "  needsSource: Attach a playbook first.",
+        "  questions:",
+        "    - id: side",
+        "      prompt: Which side?",
+        "      default: buyer",
+        "      options: [{ id: buyer, label: The buyer }, { id: seller, label: The seller }]",
+        "  terms:",
+        "    - { id: fees, label: Fees, match: '(a monthly fee of \\$[\\d,]+)' }",
+      ]),
+    );
+    write("bare.yaml", agentYaml("bare", ["mock:", "  steps: [Read]", "  answer: Found.", "  noFindings: Nothing."]));
+    const catalog = loadAgentCatalog(tmp);
+    expect(catalog.get("asks")?.mock).toEqual({
+      steps: ["Read the document"],
+      answer: "Terms:\n{terms}",
+      noFindings: "Nothing found.",
+      needsSource: "Attach a playbook first.",
+      questions: [
+        {
+          id: "side",
+          prompt: "Which side?",
+          default: "buyer",
+          allowFreeText: false,
+          options: [
+            { id: "buyer", label: "The buyer" },
+            { id: "seller", label: "The seller" },
+          ],
+        },
+      ],
+      rules: [],
+      terms: [{ id: "fees", label: "Fees", match: "(a monthly fee of \\$[\\d,]+)" }],
+    });
+    expect(catalog.get("bare")?.mock).toMatchObject({ rules: [], questions: [], terms: [] });
+  });
+
+  const sideQuestion = [
+    "  questions:",
+    "    - id: side",
+    "      prompt: Which side?",
+    "      options: [{ id: buyer, label: The buyer }, { id: seller, label: The seller }]",
+  ];
+  const gatedFlag = (when: string): string[] => [
+    "  rules:",
+    "    - id: r1",
+    "      kind: flag",
+    "      title: A rule",
+    "      match: x",
+    "      rationale: Because.",
+    `      when: ${when}`,
+  ];
+  const term = (id: string, match: string): string => `    - { id: ${id}, label: A term, match: '${match}' }`;
+
+  it.each([
+    [
+      "a when naming an unknown question",
+      [...sideQuestion, ...gatedFlag("{ question: sides, options: [buyer] }")],
+      /unknown question "sides"/,
+    ],
+    [
+      "a when naming an unknown option",
+      [...sideQuestion, ...gatedFlag("{ question: side, options: [buyer, broker] }")],
+      /no option "broker"/,
+    ],
+    [
+      "a default that isn't an option",
+      [...sideQuestion, "      default: broker"],
+      /default "broker" isn't one of its options/,
+    ],
+    ["a duplicate question id", [...sideQuestion, ...sideQuestion.slice(1)], /Duplicate question id "side"/],
+    [
+      "a question id starting with source-",
+      sideQuestion.map((line) => line.replace("id: side", "id: source-1")),
+      /reserved for source questions/,
+    ],
+    ["a duplicate term id", ["  terms:", term("t", "a"), term("t", "b")], /Duplicate term id "t"/],
+    ["an invalid term regex", ["  terms:", term("t", "(")], /Unterminated group\s+→ at mock\.terms\[0\]\.match/],
+  ])("%s fails loading with the file name", (_name, lines, message) => {
+    write(
+      "bad.yaml",
+      agentYaml("bad", ["mock:", "  steps: [Read]", "  answer: Found.", "  noFindings: Nothing.", ...lines]),
+    );
+    expect(() => loadAgentCatalog(tmp)).toThrow(/bad\.yaml/);
+    expect(() => loadAgentCatalog(tmp)).toThrow(message);
   });
 
   it("a malformed agent file fails with its name", () => {

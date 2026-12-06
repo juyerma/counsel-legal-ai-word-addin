@@ -1,5 +1,5 @@
 import path from "node:path";
-import { RunEvent, type AnswerRequest, type WordSnapshot } from "@counsel/shared";
+import { RunEvent, type AnswerRequest, type QuestionAnswer, type WordSnapshot } from "@counsel/shared";
 import type { AgentDefinition } from "../../src/catalog/agentCatalog";
 import { packageDir } from "../../src/config";
 import { loadLibrary, type LibraryDocument } from "../../src/library/library";
@@ -27,7 +27,8 @@ export interface Harness {
 
 /**
  * A RunContext whose emitted events are parsed with the contract and collected, with its log lines. `ctx.ask` runs
- * on a real question bridge, closed on abort; its questions stay open until the test answers them.
+ * on a real question bridge, closed on abort. `answers` answers the questions it names as they are asked; any other
+ * question stays open until the test answers it.
  */
 export function harness(
   opts: {
@@ -35,8 +36,10 @@ export function harness(
     prompt?: string;
     scenario?: string;
     runId?: string;
+    matterId?: string;
     agent?: AgentDefinition;
     sources?: LibraryDocument[];
+    answers?: Record<string, QuestionAnswer>;
     onEvent?: (event: RunEvent, abort: () => void) => void;
   } = {},
 ): Harness {
@@ -50,11 +53,17 @@ export function harness(
     ...(opts.prompt === undefined ? {} : { prompt: opts.prompt }),
     ...(opts.snapshot === undefined ? {} : { snapshot: opts.snapshot }),
     ...(opts.agent === undefined ? {} : { agentId: opts.agent.id }),
+    ...(opts.matterId === undefined ? {} : { matterId: opts.matterId }),
     sourceIds: sources.map((source) => source.id),
   });
   const emit = (event: RunEvent): void => {
     events.push(RunEvent.parse(event));
     opts.onEvent?.(event, abort);
+    const answer = event.type === "question" ? opts.answers?.[event.questionId] : undefined;
+    if (event.type !== "question" || answer === undefined) return;
+    // The bridge opens the round before it emits the round's questions, so they can be answered right away.
+    const outcome = questions.answer({ questionId: event.questionId, ...answer });
+    if (outcome !== "ok") throw new Error(`The harness's answer to ${event.questionId} was refused: ${outcome}.`);
   };
   const questions = createQuestionBridge(emit);
   controller.signal.addEventListener("abort", () => questions.close(controller.signal.reason as Error), {

@@ -6,9 +6,6 @@ import { ProviderId } from "@counsel/shared";
 export const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 export const repoRoot = path.resolve(packageDir, "../..");
 
-/** The Library matter runs fall back on (its term sheet when an agent needs a source and none is attached). */
-export const DEFAULT_MATTER = "northwind";
-
 export interface AgentConfig {
   host: "127.0.0.1";
   port: number;

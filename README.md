@@ -73,15 +73,16 @@ agent accepts it. If the agent stops or restarts, the pane says so above the com
 
 ## Try the Term Sheet Conformer
 
-The Term Sheet Conformer conforms a draft to an agreed term sheet. With none attached, it uses the Northwind
-matter's Term Sheet v3 from the Library.
+The Term Sheet Conformer conforms a draft to an agreed term sheet. With none attached, it asks which term sheet
+from the Library to use.
 
 - In a browser: run `npm run dev:fake` and open <https://localhost:3000/word.html?fake=1>.
 - In Word: run `npm run fixtures:docx`, open the sample it writes, `test-docs/northwind-supply-msa.docx` (not
   committed), and open Counsel as above.
 
 In the composer, type `@term`, press Enter to pick **Term Sheet Conformer** (its starter prompt fills in), then
-press Enter to send. Expect its steps, a short answer and three suggestions:
+press Enter to send. It asks which term sheet to use: pick **Term Sheet v3**. Expect its steps, a short answer and
+three suggestions:
 
 - **Payment terms to Net 45**: in 5.2, "thirty (30)" becomes "forty-five (45)".
 - **Renewal isn't in the term sheet**: a flag on 4.2; its **Add comment** button adds a comment.

@@ -1,8 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
-import { AgentInfo } from "@counsel/shared";
+import { AgentInfo, QuestionOption } from "@counsel/shared";
 import { parse } from "yaml";
 import { z } from "zod";
+
+/** Source questions are `source-1`, `source-2`, …; a script question may not take one of their ids. */
+export const SOURCE_QUESTION_PREFIX = "source-";
 
 function regexError(source: string): string | undefined {
   try {
@@ -13,9 +16,51 @@ function regexError(source: string): string | undefined {
   }
 }
 
+function checkRegex(match: string, ctx: z.RefinementCtx): void {
+  const error = regexError(match);
+  if (error !== undefined) ctx.addIssue({ code: "custom", path: ["match"], message: error });
+}
+
+function checkUniqueIds(items: { id: string }[], key: string, noun: string, ctx: z.RefinementCtx): void {
+  const seen = new Set<string>();
+  items.forEach((item, index) => {
+    if (seen.has(item.id)) {
+      ctx.addIssue({ code: "custom", path: [key, index, "id"], message: `Duplicate ${noun} id "${item.id}".` });
+    }
+    seen.add(item.id);
+  });
+}
+
+/** A question the script asks in the same round as its source questions. A skipped one counts as its `default`. */
+export const MockQuestion = z
+  .strictObject({
+    id: z
+      .string()
+      .min(1)
+      .max(100)
+      .refine((id) => !id.startsWith(SOURCE_QUESTION_PREFIX), {
+        message: `Question ids starting with "${SOURCE_QUESTION_PREFIX}" are reserved for source questions.`,
+      }),
+    prompt: z.string().min(1).max(500),
+    options: z.array(z.strictObject(QuestionOption.shape)).min(1).max(8),
+    allowFreeText: z.boolean().default(false),
+    default: z.string().min(1).optional(),
+  })
+  .superRefine((question, ctx) => {
+    checkUniqueIds(question.options, "options", "option", ctx);
+    if (question.default !== undefined && !question.options.some((option) => option.id === question.default)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["default"],
+        message: `The default "${question.default}" isn't one of its options.`,
+      });
+    }
+  });
+export type MockQuestion = z.infer<typeof MockQuestion>;
+
 /**
  * `match` is a JS regex source compiled with flag "u". Capture group 1, if present, is the text to change;
- * otherwise the whole match is.
+ * otherwise the whole match is. With `when`, the rule runs only if that question's answer is one of `options`.
  */
 export const MockRule = z
   .strictObject({
@@ -26,31 +71,64 @@ export const MockRule = z
     replace: z.string().optional(),
     rationale: z.string(),
     sourceQuote: z.string().optional(),
+    when: z.strictObject({ question: z.string().min(1), options: z.array(z.string().min(1)).min(1) }).optional(),
   })
   .superRefine((rule, ctx) => {
-    const error = regexError(rule.match);
-    if (error !== undefined) ctx.addIssue({ code: "custom", path: ["match"], message: error });
+    checkRegex(rule.match, ctx);
     if (rule.kind === "edit" && rule.replace === undefined) {
       ctx.addIssue({ code: "custom", path: ["replace"], message: "An edit rule needs `replace`." });
     }
   });
 export type MockRule = z.infer<typeof MockRule>;
 
-/** `steps`, `answer` and `noFindings` may use `{paragraphs}`, `{source}`, `{matter}` and `{count}`. */
+/**
+ * A term the script cites. `match` is a JS regex source compiled with flags "du"; its first match in document order
+ * is quoted: capture group 1 if it took part, else the whole match.
+ */
+export const MockTerm = z
+  .strictObject({ id: z.string().min(1), label: z.string().min(1), match: z.string().min(1) })
+  .superRefine((term, ctx) => checkRegex(term.match, ctx));
+export type MockTerm = z.infer<typeof MockTerm>;
+
+/**
+ * `steps`, `answer` and `noFindings` may use `{paragraphs}`, `{source}`, `{matter}`, `{count}` and `{terms}`.
+ * `needsSource` replaces the sentence a run streams when a required source is still missing after the questions.
+ */
 export const MockScript = z
   .strictObject({
     steps: z.array(z.string().min(1)).min(1),
     answer: z.string().min(1),
     noFindings: z.string().min(1),
-    rules: z.array(MockRule),
+    needsSource: z.string().min(1).optional(),
+    questions: z.array(MockQuestion).default([]),
+    rules: z.array(MockRule).default([]),
+    terms: z.array(MockTerm).default([]),
   })
   .superRefine((script, ctx) => {
-    const seen = new Set<string>();
-    script.rules.forEach((rule, index) => {
-      if (seen.has(rule.id)) {
-        ctx.addIssue({ code: "custom", path: ["rules", index, "id"], message: `Duplicate rule id "${rule.id}".` });
+    checkUniqueIds(script.questions, "questions", "question", ctx);
+    checkUniqueIds(script.rules, "rules", "rule", ctx);
+    checkUniqueIds(script.terms, "terms", "term", ctx);
+    const questions = new Map(script.questions.map((question) => [question.id, question]));
+    script.rules.forEach(({ id, when }, index) => {
+      if (when === undefined) return;
+      const question = questions.get(when.question);
+      if (question === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["rules", index, "when", "question"],
+          message: `The rule "${id}" names an unknown question "${when.question}".`,
+        });
+        return;
       }
-      seen.add(rule.id);
+      when.options.forEach((option, at) => {
+        if (!question.options.some((candidate) => candidate.id === option)) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["rules", index, "when", "options", at],
+            message: `The question "${question.id}" has no option "${option}".`,
+          });
+        }
+      });
     });
   });
 export type MockScript = z.infer<typeof MockScript>;

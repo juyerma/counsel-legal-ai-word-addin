@@ -5,7 +5,12 @@ description: Conforms a draft to the agreed terms
 about: Acts as a transactional lawyer conforming the open draft to an already-negotiated deal. Uses the term sheet you attach as the source of truth.
 hosts: [word]
 produces: [suggestions, answer]
-needs: [{ kind: source, label: A term sheet or deal email, required: true }]
+needs:
+  - kind: source
+    label: A term sheet or deal email
+    required: true
+    docType: termSheet
+    question: "Which term sheet should I use?"
 starterPrompt: Conform this document to the attached term sheet.
 instructions:
   - Treat the open document as the draft to conform.

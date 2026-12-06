@@ -1,11 +1,12 @@
 import path from "node:path";
 import type { RunEvent, WordSnapshot } from "@counsel/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadAgentCatalog } from "../src/catalog/agentCatalog";
+import { loadAgentCatalog, MockScript, type AgentDefinition } from "../src/catalog/agentCatalog";
 import { packageDir } from "../src/config";
+import type { LibraryDocument } from "../src/library/library";
 import { validateCitation } from "../src/runner/citations";
 import { createSnapshotIndex } from "../src/runs/snapshotIndex";
-import { answerOf, doneStepLabels, harness, ofType, runMock, shapeOf } from "./helpers/runHarness";
+import { answerOf, doneStepLabels, harness, library, ofType, runMock, shapeOf } from "./helpers/runHarness";
 import { northwindLike, paragraph, snapshotOf } from "./helpers/snapshots";
 
 const citedPids = (events: RunEvent[]): string[] => ofType(events, "citation").map((citation) => citation.pid);
@@ -15,6 +16,32 @@ const textOf = (snapshot: WordSnapshot, pid: string): string | undefined =>
 
 const numberedPids = (snapshot: WordSnapshot): string[] =>
   snapshot.paragraphs.filter((p) => p.headingLevel !== undefined || p.listString !== undefined).map((p) => p.pid);
+
+const suggestionTitles = (events: RunEvent[]): string[] =>
+  ofType(events, "suggestion").map((event) => event.suggestion.title);
+
+function doc(id: string): LibraryDocument {
+  const document = library.get(id);
+  if (document === undefined) throw new Error(`the library has no ${id}`);
+  return document;
+}
+
+/** An agent running `mock`, parsed as the catalog parses it. */
+function scriptedAgent(mock: unknown, needs: AgentDefinition["needs"] = []): AgentDefinition {
+  return {
+    id: "scripted",
+    name: "Scripted",
+    category: "Testing",
+    description: "A scripted test agent",
+    about: "Used by the mock runner tests.",
+    hosts: ["word"],
+    produces: ["suggestions", "answer"],
+    needs,
+    starterPrompt: "Go.",
+    instructions: [],
+    mock: MockScript.parse(mock),
+  };
+}
 
 afterEach(() => {
   vi.useRealTimers();
@@ -246,5 +273,214 @@ describe("MockRunner general assistant", () => {
     await done;
 
     expect(h.events).toEqual([]);
+  });
+});
+
+describe("MockRunner agent scripts", () => {
+  const side = {
+    id: "side",
+    prompt: "Which side does the firm act for?",
+    default: "customer",
+    options: [
+      { id: "customer", label: "The customer" },
+      { id: "supplier", label: "The supplier" },
+    ],
+  };
+  const tone = {
+    id: "tone",
+    prompt: "How firm should the review be?",
+    options: [
+      { id: "firm", label: "Firm" },
+      { id: "soft", label: "Soft" },
+    ],
+  };
+  const capFlag = (forSide: string) => ({
+    id: `cap-${forSide}`,
+    kind: "flag",
+    title: `Cap for the ${forSide}`,
+    when: { question: "side", options: [forSide] },
+    match: "(six \\(6\\) months)",
+    rationale: "Because.",
+  });
+  const renewalFlag = {
+    id: "renewal-firm",
+    kind: "flag",
+    title: "Renewal, firmly",
+    when: { question: "tone", options: ["firm"] },
+    match: "(renews automatically)",
+    rationale: "Because.",
+  };
+  const termSheetNeed = { kind: "source", label: "A term sheet", required: true, docType: "termSheet" } as const;
+  const gated = scriptedAgent(
+    {
+      questions: [side, tone],
+      steps: ["Read the whole document · {paragraphs} paragraphs"],
+      answer: "Found {count}.",
+      noFindings: "Nothing found.",
+      rules: [capFlag("customer"), capFlag("supplier"), renewalFlag],
+    },
+    [termSheetNeed],
+  );
+  const v3 = { optionId: "northwind-term-sheet-v3" };
+  const skipped = { skipped: true } as const;
+
+  it("a rule with when runs only for the chosen option", async () => {
+    const supplier = harness({
+      agent: gated,
+      answers: { "source-1": v3, side: { optionId: "supplier" }, tone: { optionId: "firm" } },
+    });
+    await runMock(supplier);
+    // One round: the source question first, then the script's.
+    expect(ofType(supplier.events, "question").map((q) => [q.questionId, q.index, q.total, q.prompt])).toEqual([
+      ["source-1", 1, 3, "Which source should I use?"],
+      ["side", 2, 3, "Which side does the firm act for?"],
+      ["tone", 3, 3, "How firm should the review be?"],
+    ]);
+    expect(ofType(supplier.events, "question")[1]).toMatchObject({ options: side.options, allowFreeText: false });
+    expect(doneStepLabels(supplier.events)).toEqual([
+      "Asking 3 clarifying questions",
+      "Using Term Sheet v3.pdf",
+      "Read the whole document · 12 paragraphs",
+    ]);
+    expect(suggestionTitles(supplier.events)).toEqual(["Cap for the supplier", "Renewal, firmly"]);
+
+    const customer = harness({
+      agent: gated,
+      answers: { "source-1": v3, side: { optionId: "customer" }, tone: { optionId: "soft" } },
+    });
+    await runMock(customer);
+    expect(suggestionTitles(customer.events)).toEqual(["Cap for the customer"]);
+    expect(answerOf(customer.events)).toBe("Found 1.");
+  });
+
+  it("a skipped question uses its default", async () => {
+    // `side` defaults to the customer; `tone` has no default, so its rule doesn't run.
+    const h = harness({ agent: gated, answers: { "source-1": v3, side: skipped, tone: skipped } });
+    await runMock(h);
+    expect(suggestionTitles(h.events)).toEqual(["Cap for the customer"]);
+  });
+
+  it("a required source the Library can't provide ends the run before the script's questions", async () => {
+    const h = harness({ agent: gated });
+    h.ctx.library = { ...library, ofType: () => [] };
+    await runMock(h);
+    expect(ofType(h.events, "question")).toEqual([]);
+    expect(answerOf(h.events)).toBe(
+      "I need a term sheet to run this agent. Attach one from the Library and run again.",
+    );
+    expect(h.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("terms become citations and the {terms} lines", async () => {
+    const summary = scriptedAgent({
+      steps: ["Collected the key terms"],
+      answer: "Key terms:\n{terms}",
+      noFindings: "I couldn't find the key terms.",
+      terms: [
+        { id: "payment", label: "Payment", match: "pay each invoice (within [a-z]+ \\(\\d+\\) days of receipt)" },
+        { id: "governing-law", label: "Governing law", match: "governed by the laws of (the State of [A-Z][a-z]+)" },
+        {
+          id: "liability-cap",
+          label: "Liability cap",
+          match: "shall not exceed (the fees paid in the [a-z]+ \\(\\d+\\) months preceding the claim)",
+        },
+        // Matches the whole 302-character recital: too long to cite.
+        { id: "recital", label: "Recital", match: "^(This Master Supply Agreement .*)$" },
+      ],
+    });
+    const h = harness({ agent: summary });
+    await runMock(h);
+
+    const citations = ofType(h.events, "citation");
+    expect(citations).toEqual([
+      { type: "citation", citationId: "run-1-c1", pid: "nw-payment", quote: "within thirty (30) days of receipt" },
+      {
+        type: "citation",
+        citationId: "run-1-c2",
+        pid: "nw-liability",
+        quote: "the fees paid in the six (6) months preceding the claim",
+      },
+    ]);
+    const index = createSnapshotIndex(northwindLike);
+    expect(citations.every((citation) => validateCitation(index, citation.pid, citation.quote))).toBe(true);
+    expect(answerOf(h.events)).toBe(
+      "Key terms:\n" +
+        "- Payment: within thirty (30) days of receipt\n" +
+        "- Liability cap: the fees paid in the six (6) months preceding the claim",
+    );
+    const deltas = ofType(h.events, "answer.delta").map(() => "answer.delta");
+    expect(shapeOf(h.events)).toEqual([
+      "step:step-1:started",
+      "step:step-1:done",
+      "citation",
+      "citation",
+      ...deltas,
+      "run.completed",
+    ]);
+    expect(h.events.at(-1)).toEqual({
+      type: "run.completed",
+      stats: { toolCalls: 0, citations: 2, edits: 0, findings: 0 },
+    });
+    expect(h.logs.map((entry) => entry.details)).toEqual([
+      { runId: "run-1", termId: "recital", reason: "invalid_citation" },
+    ]);
+
+    const none = harness({ agent: summary, snapshot: snapshotOf([paragraph("p1", 0, "Lorem ipsum.")]) });
+    await runMock(none);
+    expect(ofType(none.events, "citation")).toEqual([]);
+    expect(answerOf(none.events)).toBe("I couldn't find the key terms.");
+  });
+
+  const matterAgent = scriptedAgent({ steps: ["Read"], answer: "Found {count}.", noFindings: "Nothing in {matter}." });
+  const matterOf = async (opts: { matterId?: string; sources?: LibraryDocument[] }): Promise<string> => {
+    const h = harness({ agent: matterAgent, ...opts });
+    await runMock(h);
+    return answerOf(h.events);
+  };
+  const v3Doc = doc("northwind-term-sheet-v3");
+
+  it("{matter} is the request's matter name", async () => {
+    const answer = await matterOf({ matterId: "harbor-lane", sources: [v3Doc] });
+    expect(answer).toBe("Nothing in Harbor Lane · Mutual NDA.");
+  });
+
+  it("{matter} falls back on the first source's matter, then on this matter", async () => {
+    expect(await matterOf({ sources: [v3Doc] })).toBe("Nothing in Northwind · Supply MSA.");
+    expect(await matterOf({})).toBe("Nothing in this matter.");
+    // A firm-wide document belongs to no matter.
+    expect(await matterOf({ sources: [doc("firm-mutual-nda-playbook"), v3Doc] })).toBe("Nothing in this matter.");
+  });
+
+  it("a script's needsSource says what's needed instead of the default sentence", async () => {
+    const needy = scriptedAgent(
+      {
+        steps: ["Read"],
+        answer: "Found {count}.",
+        noFindings: "Nothing.",
+        needsSource: "Attach the clause bank first.",
+      },
+      [{ kind: "source", label: "A clause bank", required: true, docType: "clauseBank" }],
+    );
+    const h = harness({ agent: needy, answers: { "source-1": skipped } });
+    await runMock(h);
+    expect(answerOf(h.events)).toBe("Attach the clause bank first.");
+    expect(h.events.at(-1)).toMatchObject({ type: "run.completed", stats: { edits: 0, citations: 0 } });
+  });
+
+  it("a need without a docType is met by any source; with none attached it asks nothing", async () => {
+    const anySource = scriptedAgent(
+      { steps: ["Compared with {source}"], answer: "Found {count}.", noFindings: "Nothing." },
+      [{ kind: "source", label: "Something to compare with", required: true }],
+    );
+    const met = harness({ agent: anySource, sources: [doc("northwind-pricing-email")] });
+    await runMock(met);
+    expect(doneStepLabels(met.events)).toEqual(["Compared with RE Fairway pricing.msg"]);
+
+    const unmet = harness({ agent: anySource });
+    await runMock(unmet);
+    expect(ofType(unmet.events, "question")).toEqual([]);
+    expect(answerOf(unmet.events)).toBe(
+      "I need something to compare with to run this agent. Attach one from the Library and run again.",
+    );
   });
 });
