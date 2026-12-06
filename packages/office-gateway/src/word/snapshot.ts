@@ -43,24 +43,26 @@ function describeParagraph(paragraph: Word.Paragraph, ordinal: number, { text, l
 type Marks = { tracked: Set<string>; locked: Set<string>; selectedPids: string[] };
 
 /**
- * Reads which paragraphs hold tracked changes or sit in a content control that `cannotEdit`, and the selection.
- * One sync for the collections and the selection, and one more only if there are changes or locked controls.
+ * Reads which paragraphs hold tracked changes (every paragraph a change spans) or sit in a content control of any
+ * type that `cannotEdit`, and the selection. One sync for the collections and the selection, and one more only if
+ * there are changes or locked controls.
  */
 async function readMarks(ctx: Word.RequestContext, sync: () => Promise<void>): Promise<Marks> {
   const body = ctx.document.body;
   const changes = body.getTrackedChanges().load("type");
-  const controls = body.contentControls.load("cannotEdit");
+  // `body.contentControls` lists rich text controls only; getContentControls (WordApi 1.5) lists every type.
+  const controls = body.getContentControls().load("cannotEdit");
   const selection = ctx.document.getSelection();
   selection.load("text");
   const selected = selection.paragraphs.load("uniqueLocalId");
   await sync();
 
-  const changeParagraphs = changes.items.map((c) => c.getRange().paragraphs.getFirst().load("uniqueLocalId"));
+  const changeParagraphs = changes.items.map((c) => c.getRange().paragraphs.load("uniqueLocalId"));
   const lockedParagraphs = controls.items.filter((c) => c.cannotEdit).map((c) => c.paragraphs.load("uniqueLocalId"));
   if (changeParagraphs.length + lockedParagraphs.length > 0) await sync();
 
   return {
-    tracked: new Set(changeParagraphs.map((p) => p.uniqueLocalId)),
+    tracked: new Set(changeParagraphs.flatMap((c) => c.items.map((p) => p.uniqueLocalId))),
     locked: new Set(lockedParagraphs.flatMap((c) => c.items.map((p) => p.uniqueLocalId))),
     // A blank selection is a caret: the lawyer hasn't selected anything.
     selectedPids: selection.text.trim() === "" ? [] : selected.items.map((p) => p.uniqueLocalId),

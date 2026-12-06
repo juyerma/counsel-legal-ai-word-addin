@@ -16,10 +16,18 @@ export type FakeParagraph = {
   style?: string;
   list?: { level: number; listString: string };
   tableNestingLevel?: number;
-  /** Tracked changes that start in this paragraph, in order; `body.getTrackedChanges()` lists them all. */
-  trackedChanges?: { type: "Added" | "Deleted"; text: string }[];
+  /**
+   * Tracked changes that start in this paragraph, in order; `body.getTrackedChanges()` lists them all. A change
+   * covers this paragraph and the next `spans - 1` (`spans` defaults to 1).
+   */
+  trackedChanges?: { type: "Added" | "Deleted"; text: string; spans?: number }[];
   /** The paragraph is wrapped in a content control: `true` if it `cannotEdit`, `false` if editable. */
   lockedControl?: boolean;
+  /**
+   * The type of that control (default `RichText`). Like Word, `body.contentControls` lists only rich text controls;
+   * `body.getContentControls()` lists every type.
+   */
+  controlType?: "RichText" | "PlainText" | "CheckBox" | "DropDownList";
 };
 
 export type FakeWordInit = {
@@ -435,7 +443,7 @@ function findHits(paragraphs: FakeParagraph[], searchText: string, options?: { m
   return hits;
 }
 
-type TrackedChangeSpec = { paragraph: FakeParagraph; type: "Added" | "Deleted"; text: string };
+type TrackedChangeSpec = { paragraphs: FakeParagraph[]; type: "Added" | "Deleted"; text: string };
 
 function pageOf<T>(all: T[], load: FakeLoad): T[] {
   const skip = load.skip ?? 0;
@@ -463,7 +471,7 @@ class FakeTrackedChange {
   }
 
   getRange(): FakeRange {
-    return new FakeRange(this.ctx, { paragraphs: [this.spec.paragraph], text: this.spec.text });
+    return new FakeRange(this.ctx, { paragraphs: this.spec.paragraphs, text: this.spec.text });
   }
 }
 
@@ -475,8 +483,10 @@ class FakeTrackedChangeCollection {
   load(arg: LoadArg): this {
     const load = this.ctx.parseLoad("TrackedChange", arg, TRACKED_CHANGE_FIELDS, true);
     this.ctx.queue(() => {
-      const all = this.ctx.world.init.paragraphs.flatMap((paragraph) =>
-        (paragraph.trackedChanges ?? []).map((change): TrackedChangeSpec => ({ paragraph, ...change })),
+      const all = this.ctx.world.init.paragraphs.flatMap((paragraph, i, paragraphs) =>
+        (paragraph.trackedChanges ?? []).map(
+          ({ type, text, spans }): TrackedChangeSpec => ({ paragraphs: paragraphs.slice(i, i + (spans ?? 1)), type, text }),
+        ),
       );
       this.#items = pageOf(all, load).map((spec) => {
         const change = new FakeTrackedChange(this.ctx, spec);
@@ -517,12 +527,17 @@ class FakeContentControl {
 class FakeContentControlCollection {
   #items: FakeContentControl[] | undefined;
 
-  constructor(private readonly ctx: Ctx) {}
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly richTextOnly: boolean,
+  ) {}
 
   load(arg: LoadArg): this {
     const load = this.ctx.parseLoad("ContentControl", arg, CONTENT_CONTROL_FIELDS, true);
     this.ctx.queue(() => {
-      const all = this.ctx.world.init.paragraphs.filter((p) => p.lockedControl !== undefined);
+      const all = this.ctx.world.init.paragraphs.filter(
+        (p) => p.lockedControl !== undefined && (!this.richTextOnly || (p.controlType ?? "RichText") === "RichText"),
+      );
       this.#items = pageOf(all, load).map((model) => {
         const control = new FakeContentControl(this.ctx, model);
         control.setLoaded(load.select);
@@ -546,8 +561,15 @@ class FakeBody {
     this.paragraphs = new FakeParagraphCollection(ctx, () => ctx.world.init.paragraphs, true);
   }
 
+  /** Rich text content controls only, as in Word. */
   get contentControls(): FakeContentControlCollection {
-    return (this.#contentControls ??= new FakeContentControlCollection(this.ctx));
+    return (this.#contentControls ??= new FakeContentControlCollection(this.ctx, true));
+  }
+
+  /** Content controls of every type (WordApi 1.5); filtering by `options.types` isn't modelled. */
+  getContentControls(options?: unknown): FakeContentControlCollection {
+    if (options !== undefined) throw new Error("fake Word: getContentControls options are not modelled");
+    return new FakeContentControlCollection(this.ctx, false);
   }
 
   getTrackedChanges(): FakeTrackedChangeCollection {

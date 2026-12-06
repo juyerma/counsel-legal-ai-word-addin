@@ -50,6 +50,40 @@ test("uses canonical text and reports heading, list, table and flags", async () 
   ]);
 });
 
+const flagged = (snap: WordSnapshot, flag: "trackedChanges" | "lockedControl") =>
+  snap.paragraphs.filter((p) => p.flags[flag]).map((p) => p.pid);
+
+test("flags every paragraph a tracked change spans, in at most 2 syncs after the pages", async () => {
+  const fake = createFakeWord({
+    paragraphs: [
+      { pid: "a", text: "Before." },
+      { pid: "b", text: "Inserted clause.", trackedChanges: [{ type: "Added", text: "Inserted clause.\rAnd more.", spans: 2 }] },
+      { pid: "c", text: "And more." },
+      { pid: "d", text: "Edited.", trackedChanges: [{ type: "Deleted", text: "old " }] },
+      { pid: "e", text: "After." },
+    ],
+  });
+  const snap = await docFor(fake).captureSnapshot();
+  expect(flagged(snap, "trackedChanges")).toEqual(["b", "c", "d"]);
+  // One page: its load and its details, then the flags phase.
+  expect(fake.log.syncs).toBeLessThanOrEqual(2 + 2);
+});
+
+test("flags paragraphs in locked content controls of every type, not only rich text", async () => {
+  const fake = createFakeWord({
+    paragraphs: [
+      { pid: "rich", text: "Rich.", lockedControl: true },
+      { pid: "plain", text: "Plain.", lockedControl: true, controlType: "PlainText" },
+      { pid: "box", text: "Box.", lockedControl: true, controlType: "CheckBox" },
+      { pid: "list", text: "List.", lockedControl: false, controlType: "DropDownList" },
+      { pid: "none", text: "None." },
+    ],
+  });
+  const snap = await docFor(fake).captureSnapshot();
+  expect(flagged(snap, "lockedControl")).toEqual(["rich", "plain", "box"]);
+  expect(fake.log.syncs).toBeLessThanOrEqual(2 + 2);
+});
+
 test("selectedPids are empty for a caret and list the selected paragraphs otherwise", async () => {
   const caret = createFakeWord({ paragraphs: NDA, selection: { pids: ["p2"], text: "" } });
   expect((await docFor(caret).captureSnapshot()).selectedPids).toEqual([]);
