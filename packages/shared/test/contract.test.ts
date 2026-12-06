@@ -1,5 +1,19 @@
 import { describe, expect, test } from "vitest";
-import { EditOp, ReadParagraphsArgs, ReadParagraphsResult, RunEvent, SearchDocumentArgs } from "../src/contract";
+import {
+  EditOp,
+  ReadParagraphsArgs,
+  ReadParagraphsResult,
+  RunEvent,
+  SearchDocumentArgs,
+  StartRunRequest,
+  Suggestion,
+} from "../src/contract";
+
+const host = { app: "word", platform: "Mac", build: "16.0", capabilities: {} };
+const paragraph = { pid: "p1", ordinal: 0, text: "Pay within thirty (30) days.", inTable: false,
+  flags: { trackedChanges: false, lockedControl: false } };
+const ok = { id: "r-s1", runId: "r", kind: "edit", title: "Net 45", risk: "low", riskTags: [], pid: "p1",
+  ordinal: 0, quote: "thirty (30)", baseText: paragraph.text, ops: [{ start: 11, end: 17, insert: "forty-five" }] };
 
 test("unknown fields are stripped", () => {
   expect(RunEvent.parse({ type: "answer.delta", text: "hi", extra: 1 })).toEqual({ type: "answer.delta", text: "hi" });
@@ -21,6 +35,26 @@ test("EditOp rejects overlapping or unsorted ops", () => {
 });
 test("ReadParagraphsResult accepts missing entries", () => {
   expect(ReadParagraphsResult.parse({ paragraphs: [{ pid: "p9", missing: true }] }).paragraphs[0]).toEqual({ pid: "p9", missing: true });
+});
+test("StartRunRequest defaults sourceIds and caps the prompt", () => {
+  const req = { prompt: "Conform this", snapshot: { kind: "word", paragraphs: [paragraph], selectedPids: [] }, host };
+  expect(StartRunRequest.parse(req).sourceIds).toEqual([]);
+  expect(StartRunRequest.safeParse({ ...req, prompt: "x".repeat(4001) }).success).toBe(false);
+});
+test("Suggestion rejects ops outside baseText, overlapping ops and a quote not in baseText", () => {
+  expect(Suggestion.safeParse(ok).success).toBe(true);
+  expect(Suggestion.safeParse({ ...ok, ops: [{ start: 11, end: 99, insert: "x" }] }).success).toBe(false);
+  expect(Suggestion.safeParse({ ...ok, ops: [{ start: 11, end: 17, insert: "a" }, { start: 15, end: 20, insert: "b" }] }).success).toBe(false);
+  expect(Suggestion.safeParse({ ...ok, quote: "sixty" }).success).toBe(false);
+});
+test("a flag has no ops and an edit has at least one", () => {
+  expect(Suggestion.safeParse({ ...ok, kind: "flag", ops: [] }).success).toBe(true);
+  expect(Suggestion.safeParse({ ...ok, kind: "flag" }).success).toBe(false);
+  expect(Suggestion.safeParse({ ...ok, ops: [] }).success).toBe(false);
+});
+test("RunEvent accepts suggestion events and run.started without mode", () => {
+  expect(RunEvent.safeParse({ type: "suggestion", suggestion: ok }).success).toBe(true);
+  expect(RunEvent.safeParse({ type: "run.started", runId: "r", agentId: "term-sheet-conformer", provider: "mock" }).success).toBe(true);
 });
 
 describe("EditOp variants", () => {

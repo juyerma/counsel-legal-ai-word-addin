@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ProviderId } from "./providers";
+import { WordSnapshot } from "./snapshot";
 
 export const RunMode = z.enum([
   "ask",
@@ -41,6 +42,17 @@ export const CreateRunRequest = z.object({
   host: HostInfo,
 });
 export type CreateRunRequest = z.infer<typeof CreateRunRequest>;
+
+export const StartRunRequest = z.object({
+  agentId: z.string().min(1).max(100).optional(),
+  prompt: z.string().min(1).max(4000),
+  sourceIds: z.array(z.string()).max(10).default([]),
+  snapshot: WordSnapshot,
+  provider: ProviderId.optional(),
+  model: z.string().optional(),
+  host: HostInfo,
+});
+export type StartRunRequest = z.infer<typeof StartRunRequest>;
 
 export const CreateRunResponse = z.object({ runId: z.string() });
 export type CreateRunResponse = z.infer<typeof CreateRunResponse>;

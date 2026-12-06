@@ -2,6 +2,7 @@ import { z } from "zod";
 import { ApiError } from "./errors";
 import { ProviderId } from "./providers";
 import { RunMode } from "./run";
+import { Suggestion } from "./suggestions";
 import { PaneToolName } from "./tools";
 
 const Count = z.number().int().min(0);
@@ -9,7 +10,8 @@ const Count = z.number().int().min(0);
 export const RunStartedEvent = z.object({
   type: z.literal("run.started"),
   runId: z.string(),
-  mode: RunMode,
+  mode: RunMode.optional(),
+  agentId: z.string().optional(),
   provider: ProviderId,
   model: z.string().optional(),
 });
@@ -54,6 +56,12 @@ export const WarningEvent = z.object({
 });
 export type WarningEvent = z.infer<typeof WarningEvent>;
 
+export const SuggestionEvent = z.object({
+  type: z.literal("suggestion"),
+  suggestion: Suggestion,
+});
+export type SuggestionEvent = z.infer<typeof SuggestionEvent>;
+
 export const RunCompletedEvent = z.object({
   type: z.literal("run.completed"),
   stats: z.object({ toolCalls: Count, citations: Count, edits: Count, findings: Count }),
@@ -78,6 +86,7 @@ export const RunEvent = z.discriminatedUnion("type", [
   CitationEvent,
   ToolCallEvent,
   WarningEvent,
+  SuggestionEvent,
   RunCompletedEvent,
   RunFailedEvent,
   RunCancelledEvent,
