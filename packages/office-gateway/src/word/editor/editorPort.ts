@@ -4,7 +4,7 @@ import { planRangeOps, type RangeOp } from "./rangePlan";
 
 /**
  * A suggestion to write. `baseText` is the paragraph text Counsel read; an edit's `ops` apply to it. `comment` is
- * inserted verbatim (the pane builds `Counsel: <rationale>`).
+ * inserted verbatim (the pane builds `Counsel: <rationale>`, then the source quote on its own line when there is one).
  */
 export type ApplyTarget =
   | { kind: "edit"; suggestionId: string; pid: string; baseText: string; ops: TextOp[]; mode: ApplyMode; comment?: string }

@@ -3,6 +3,7 @@ import { applyOps, type Suggestion } from "@counsel/shared";
 import type { StoreApi } from "zustand/vanilla";
 import type { HostContext } from "../boot/boot";
 import { copyText as clipboardCopyText } from "../platform/clipboard";
+import { t } from "../strings/t";
 import { highlightModeFor, highlightTargets, type HighlightFocus, type HighlightMode } from "./highlightPolicy";
 import {
   mapRun,
@@ -53,7 +54,6 @@ export type SuggestionActionsDeps = {
 /** How long highlights wait for the suggestions to settle before they are redrawn. */
 export const HIGHLIGHT_DEBOUNCE_MS = 150;
 
-const COMMENT_PREFIX = "Counsel: ";
 const OFFICE_ERROR_KEY = "suggestion.failed.office_error";
 const REJECT_FAILED_KEY = "suggestions.rejectFailed";
 const REJECT_UNVERIFIED_KEY = "suggestion.rejectUnverified";
@@ -68,8 +68,17 @@ const DISCARDED: ReadonlySet<SuggestionStatus> = new Set(["discarded"]);
 const noteOf = (s: Suggestion): string =>
   s.rationale !== undefined && s.rationale.trim() !== "" ? s.rationale : s.title;
 
+/** The Word comment for a suggestion: `Counsel: ` and its note, then the source it quotes on a line of its own. */
+function commentOf(s: Suggestion): string {
+  const note = noteOf(s);
+  const source = s.sourceQuote;
+  return source === undefined
+    ? t("comment.text", { note })
+    : t("comment.textWithSource", { note, title: source.title, quote: source.quote });
+}
+
 function targetFor(s: Suggestion, opts: { withComment?: boolean; reanchor?: boolean }): ApplyTarget {
-  const comment = COMMENT_PREFIX + noteOf(s);
+  const comment = commentOf(s);
   const { id: suggestionId, pid, baseText } = s;
   if (s.kind === "flag") return { kind: "flag", suggestionId, pid, baseText, quote: s.quote, comment };
   return {

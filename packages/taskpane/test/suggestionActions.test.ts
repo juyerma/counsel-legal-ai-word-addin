@@ -196,15 +196,21 @@ describe("suggestion actions", () => {
     );
   });
 
-  it("edits carry the Counsel comment only with withComment; flags always do", async () => {
+  it("edits carry the Counsel comment only with withComment; flags always do; it ends with any source quote", async () => {
     const noRationale = { ...liabilitySuggestion, rationale: undefined };
-    const { actions, id, fake } = await setup({ suggestions: [paymentSuggestion, renewalFlag, noRationale] });
+    const sourced = {
+      ...paymentSuggestion,
+      sourceQuote: { docId: "ts-v3", title: "Term Sheet v3", quote: "Payment: Net 45 from invoice." },
+    };
+    const { actions, id, fake } = await setup({ suggestions: [sourced, renewalFlag, noRationale] });
 
     await actions.apply(id, ["r-s1"], { withComment: true });
     await actions.apply(id, ["r-s2"]);
     await actions.apply(id, ["r-s3"]);
 
-    expect(fake.comments("nw-payment").map((c) => c.text)).toEqual(["Counsel: Term Sheet v3 sets payment at Net 45."]);
+    expect(fake.comments("nw-payment").map((c) => c.text)).toEqual([
+      "Counsel: Term Sheet v3 sets payment at Net 45.\nSource (Term Sheet v3): “Payment: Net 45 from invoice.”",
+    ]);
     expect(fake.comments("nw-renewal").map((c) => c.text)).toEqual([
       "Counsel: Term Sheet v3 doesn't address renewal.",
     ]);

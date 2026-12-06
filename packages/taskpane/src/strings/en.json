@@ -50,6 +50,8 @@
   "suggestion.blocked.locked": "This text is in a locked field.",
   "suggestion.blocked.read_only": "This document is read-only.",
   "suggestion.rejectUnverified": "Rejected, but the text may not read as before; check it in Word.",
+  "comment.text": "Counsel: {note}",
+  "comment.textWithSource": "Counsel: {note}\nSource ({title}): “{quote}”",
   "risk.amount": "Changes an amount",
   "risk.date": "Changes a date",
   "risk.deletion": "Deletes text",
