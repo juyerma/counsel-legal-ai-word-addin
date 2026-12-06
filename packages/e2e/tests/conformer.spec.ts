@@ -16,6 +16,7 @@ const TITLES = {
 
 /** The e2e view of the fake document the pane exposes in fake mode. */
 type CounselFake = {
+  captureSnapshot(): Promise<{ paragraphs: { pid: string; text: string }[] }>;
   paragraphText(pid: string): string;
   trackedChanges(pid: string): { type: "Added" | "Deleted"; text: string }[];
   comments(pid: string): { id: string; text: string; replies?: string[] }[];
@@ -31,6 +32,18 @@ async function fake<R>(page: Page, fn: (f: CounselFake, text: string) => R, text
   } finally {
     await handle.dispose();
   }
+}
+
+/** Every paragraph's text, and how many tracked changes and comments the document holds. */
+function documentState(page: Page) {
+  return fake(page, async (f) => {
+    const { paragraphs } = await f.captureSnapshot();
+    return {
+      texts: paragraphs.map((p) => [p.pid, p.text]),
+      trackedChanges: paragraphs.reduce((n, p) => n + f.trackedChanges(p.pid).length, 0),
+      comments: paragraphs.reduce((n, p) => n + f.comments(p.pid).length, 0),
+    };
+  });
 }
 
 function row(page: Page, which: keyof typeof TITLES) {
@@ -106,21 +119,32 @@ test("apply all writes tracked changes and a comment", async ({ page }) => {
   await expect(page.getByText("3 applied · 0 discarded")).toBeVisible();
 });
 
-test("discard and undo change the Apply all count", async ({ page }) => {
-  await runConformer(page);
+test("a run and discard leave the document as it was; undo changes the Apply all count back", async ({ page }) => {
+  await openPane(page);
+  const before = await documentState(page);
+  expect(before).toMatchObject({ trackedChanges: 0, comments: 0 });
+
+  await conform(page);
+  // Apply all is enabled once the run has completed.
+  await expect(page.getByRole("button", { name: "Apply all (3)" })).toBeEnabled();
+  expect(await documentState(page)).toEqual(before);
 
   await page.getByRole("button", { name: "Discard" }).first().click();
   await expect(page.getByRole("button", { name: "Apply all (2)" })).toBeVisible();
+  expect(await documentState(page)).toEqual(before);
 
   await page.getByRole("button", { name: "Undo" }).click();
   await expect(page.getByRole("button", { name: "Apply all (3)" })).toBeVisible();
+  expect(await documentState(page)).toEqual(before);
 });
 
 test("a lawyer edit elsewhere is rebased; an overlapping one is a conflict", async ({ page }) => {
   await runConformer(page);
   const lawyersPayment = "Customer shall pay each invoice within thirty (30) days of receipt of a valid invoice.";
+  const lawyersLiability = LIABILITY.replace("six (6)", "nine (9)");
   await fake(page, (f, text) => f.replaceText("nw-payment", text), lawyersPayment);
-  await fake(page, (f, text) => f.replaceText("nw-liability", text), LIABILITY.replace("six (6)", "nine (9)"));
+  await fake(page, (f, text) => f.replaceText("nw-liability", text), lawyersLiability);
+  const lawyersChanges = await fake(page, (f) => f.trackedChanges("nw-liability"));
 
   await page.getByRole("button", { name: "Apply all (3)" }).click();
 
@@ -130,18 +154,38 @@ test("a lawyer edit elsewhere is rebased; an overlapping one is a conflict", asy
   );
   await expect(row(page, "liability")).toHaveAttribute("data-status", "conflict");
   await expect(row(page, "liability").getByRole("button", { name: "Apply to current text" })).toBeVisible();
+  // Counsel wrote nothing on the conflicting paragraph: it is exactly as the lawyer left it.
+  expect(await fake(page, (f) => f.paragraphText("nw-liability"))).toBe(lawyersLiability);
+  expect(await fake(page, (f) => f.trackedChanges("nw-liability"))).toEqual(lawyersChanges);
+  expect(await fake(page, (f) => f.comments("nw-liability"))).toEqual([]);
 });
 
-test("reject this run restores Counsel's paragraphs and keeps the lawyer's edit", async ({ page }) => {
+test("reject this run undoes Counsel's changes and keeps the lawyer's edit in the same paragraph", async ({ page }) => {
   await runConformer(page);
   await page.getByRole("button", { name: "Apply all (3)" }).click();
-  await fake(page, (f) => f.replaceText("nw-02", "PREAMBLE EDITED BY LAWYER"));
+  await expect(page.locator('[data-testid="suggestion"][data-status="applied"]')).toHaveCount(3);
+  expect(await fake(page, (f) => f.comments("nw-renewal"))).toHaveLength(1);
+  // The lawyer adds a word to the paragraph Counsel changed, away from Counsel's change.
+  const lawyersPayment = "Customer shall pay each undisputed invoice within forty-five (45) days of receipt.";
+  await fake(page, (f, text) => f.replaceText("nw-payment", text), lawyersPayment);
 
   await page.getByRole("button", { name: "Reject this run" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Reject" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "Reject", exact: true });
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
 
-  await expect.poll(() => fake(page, (f) => f.paragraphText("nw-payment"))).toBe(PAYMENT);
-  expect(await fake(page, (f) => f.paragraphText("nw-02"))).toBe("PREAMBLE EDITED BY LAWYER");
+  // Counsel's change undone around the lawyer's word, which stays.
+  await expect(page.locator('[data-testid="suggestion"][data-status="rejected"]')).toHaveCount(3);
+  expect(await fake(page, (f) => f.paragraphText("nw-payment"))).toBe(
+    PAYMENT.replace("each invoice", "each undisputed invoice"),
+  );
+  expect(await fake(page, (f) => f.trackedChanges("nw-payment"))).toEqual([]);
+  expect(await fake(page, (f) => f.comments("nw-renewal"))).toEqual([]);
+  expect(await fake(page, (f) => f.paragraphText("nw-liability"))).toBe(LIABILITY);
+  expect(await fake(page, (f) => f.trackedChanges("nw-liability"))).toEqual([]);
+  await expect(page.getByText(/left the changes of/)).toHaveCount(0);
 });
 
 test("reduced motion shows suggestions without animation", async ({ page }) => {
