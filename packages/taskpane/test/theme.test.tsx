@@ -1,29 +1,34 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { webDarkTheme, webLightTheme } from "@fluentui/react-components";
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { PaneHeader } from "../src/app/PaneHeader";
+import { fluentThemes } from "../src/theme/fluentTheme";
 import { enterVariants } from "../src/theme/motion";
+import { usePrefersReducedMotion } from "../src/theme/reducedMotion";
 import { ThemeRoot } from "../src/theme/ThemeRoot";
 import { counselTokens } from "../src/theme/tokens";
 import { t } from "../src/strings/t";
 
 type Listener = (event: { matches: boolean }) => void;
 
-/** Stubs `window.matchMedia` with fixed answers per query; `set` flips one and notifies its listeners. */
+/**
+ * Stubs `window.matchMedia` with fixed answers per query; `set` flips one and notifies its listeners, `calls` counts
+ * the queries made.
+ */
 function mockMatchMedia(answers: Record<string, boolean>) {
   const listeners = new Map<string, Set<Listener>>();
   const of = (query: string) => listeners.get(query) ?? listeners.set(query, new Set()).get(query)!;
-  vi.stubGlobal(
-    "matchMedia",
-    vi.fn((query: string) => ({
-      get matches() {
-        return answers[query] ?? false;
-      },
-      media: query,
-      addEventListener: (_: "change", listener: Listener) => of(query).add(listener),
-      removeEventListener: (_: "change", listener: Listener) => of(query).delete(listener),
-    })),
-  );
+  const matchMedia = vi.fn((query: string) => ({
+    get matches() {
+      return answers[query] ?? false;
+    },
+    media: query,
+    addEventListener: (_: "change", listener: Listener) => of(query).add(listener),
+    removeEventListener: (_: "change", listener: Listener) => of(query).delete(listener),
+  }));
+  vi.stubGlobal("matchMedia", matchMedia);
   return {
+    calls: () => matchMedia.mock.calls.length,
     set(query: string, matches: boolean) {
       answers[query] = matches;
       for (const listener of of(query)) listener({ matches });
@@ -32,6 +37,13 @@ function mockMatchMedia(answers: Record<string, boolean>) {
 }
 
 const rootStyle = () => document.querySelector<HTMLElement>("[data-theme]")!.style;
+
+/** How far a `#RRGGBB` colour is from grey: its largest channel minus its smallest; 0 for anything else. */
+function chroma(value: string): number {
+  if (!/^#[0-9a-f]{6}$/i.test(value)) return 0;
+  const channels = [1, 3, 5].map((i) => parseInt(value.slice(i, i + 2), 16));
+  return Math.max(...channels) - Math.min(...channels);
+}
 
 /** WCAG 2 contrast ratio of two `#RRGGBB` colours. */
 function contrast(a: string, b: string): number {
@@ -92,6 +104,23 @@ describe("ThemeRoot", () => {
   });
 });
 
+describe("usePrefersReducedMotion", () => {
+  test("follows the media query, reading it once per component", () => {
+    const media = mockMatchMedia({ "(prefers-reduced-motion: reduce)": false });
+    const { result, rerender } = renderHook(() => usePrefersReducedMotion());
+    expect(result.current).toBe(false);
+
+    act(() => media.set("(prefers-reduced-motion: reduce)", true));
+    rerender();
+    expect(result.current).toBe(true);
+    expect(media.calls()).toBe(1);
+  });
+
+  test("is false where there is no matchMedia", () => {
+    expect(renderHook(() => usePrefersReducedMotion()).result.current).toBe(false);
+  });
+});
+
 describe("editorial tokens", () => {
   test.each(["light", "dark"] as const)("text colours meet 4.5:1 contrast in the %s set", (theme) => {
     const c = counselTokens[theme];
@@ -111,6 +140,20 @@ describe("editorial tokens", () => {
     for (const [fg, bg] of pairs) {
       expect({ fg, bg, ratio: contrast(c[fg]!, c[bg]!) >= 4.5 }).toEqual({ fg, bg, ratio: true });
     }
+  });
+});
+
+describe("Fluent theme", () => {
+  test.each(["light", "dark"] as const)("the %s theme has no Fluent blue: brand tokens are grey", (theme) => {
+    const fluent = fluentThemes[theme];
+    const web = theme === "dark" ? webDarkTheme : webLightTheme;
+    const blueByDefault = ["colorBrandStroke2Contrast", "colorBrandBackground2", "colorNeutralForeground3BrandHover"];
+    for (const key of blueByDefault as (keyof typeof web)[]) expect(fluent[key]).not.toBe(web[key]);
+    // Status and palette ramps (error red, success green…) keep their colour; everything else is a warm grey.
+    const coloured = Object.entries(fluent).filter(
+      ([key, value]) => !/^color(Palette|Status)/.test(key) && typeof value === "string" && chroma(value) > 16,
+    );
+    expect(coloured).toEqual([]);
   });
 });
 
