@@ -4,7 +4,7 @@ import { queueCanonicalText } from "./canonicalText";
 import { PAGE_SIZE, pageParagraphs, queueIdentityCheck } from "./locate";
 import { headingLevel } from "./outline";
 
-/** The `body.paragraphs` fields a snapshot (and a paragraph read) needs. */
+/** The `body.paragraphs` fields a snapshot needs. */
 export const PARAGRAPH_SELECT = "uniqueLocalId,styleBuiltIn,style,isListItem,tableNestingLevel";
 
 /** Contract limits (`SnapshotParagraph`) for descriptive fields, which are cut rather than failing the run. */

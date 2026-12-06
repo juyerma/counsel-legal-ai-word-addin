@@ -11,7 +11,7 @@ const useStyles = makeStyles({
 
 export type CitationChipProps = {
   citation: RunCitation;
-  /** The paragraph's ordinal when it was served to the model; the chip shows the pid without it. */
+  /** The paragraph's ordinal in the run's snapshot; the chip shows the pid without it. */
   ordinal?: number;
   doc: Pick<WordDocumentPort, "selectCitation">;
 };

@@ -1,18 +1,22 @@
 import {
-  CreateRunRequest,
   encodeSseEvent,
   SSE_HEARTBEAT,
-  ToolResultPayload,
+  StartRunRequest,
   type CreateRunResponse,
   type RunEvent,
 } from "@counsel/shared";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from "fastify";
+import type { AgentCatalog } from "../catalog/agentCatalog";
 import type { AgentConfig } from "../config";
 import { sendApiError } from "../http/apiError";
+import type { Library, LibraryDocument } from "../library/library";
 import type { AgentRunner, RunContext, RunnerRegistry } from "../runner/types";
 import { isTerminalEvent, type Run } from "./run";
 import { createRunStore } from "./runStore";
-import { ToolBridge } from "./toolBridge";
+import { createSnapshotIndex } from "./snapshotIndex";
+
+/** A run carries the whole document (and, later, attachments), so it may be far larger than other requests. */
+const RUN_BODY_LIMIT = 25 * 1024 * 1024;
 
 interface RunParams {
   Params: { id: string };
@@ -20,7 +24,7 @@ interface RunParams {
 
 function countStats(run: Run): Extract<RunEvent, { type: "run.completed" }>["stats"] {
   const count = (type: RunEvent["type"]): number => run.events.filter((entry) => entry.event.type === type).length;
-  return { toolCalls: count("tool.call"), citations: count("citation"), edits: 0, findings: 0 };
+  return { toolCalls: 0, citations: count("citation"), edits: 0, findings: 0 };
 }
 
 /**
@@ -87,11 +91,10 @@ function streamEvents(run: Run, lastEventId: number, reply: FastifyReply, heartb
 
 export function registerRunRoutes(
   app: FastifyInstance,
-  deps: { config: AgentConfig; runners: RunnerRegistry },
+  deps: { config: AgentConfig; runners: RunnerRegistry; catalog: AgentCatalog; library: Library },
 ): void {
-  const { config, runners } = deps;
+  const { config, runners, catalog, library } = deps;
   const store = createRunStore(config, app.log);
-  const bridge = new ToolBridge(config.toolTimeoutMs, app.log);
 
   // Ends every open stream before Fastify closes connections, so `close()` never waits on SSE clients.
   app.addHook("preClose", (done) => {
@@ -99,34 +102,53 @@ export function registerRunRoutes(
     done();
   });
 
-  app.post("/v1/runs", (request, reply) => {
-    const parsed = CreateRunRequest.safeParse(request.body);
+  app.post("/v1/runs", { bodyLimit: RUN_BODY_LIMIT }, (request, reply) => {
+    const parsed = StartRunRequest.safeParse(request.body);
     if (!parsed.success) return sendApiError(reply, 400, "protocol_error", "Invalid run request");
     const runRequest = parsed.data;
+    const agent = runRequest.agentId === undefined ? undefined : catalog.get(runRequest.agentId);
+    if (runRequest.agentId !== undefined && agent === undefined) {
+      return sendApiError(reply, 400, "protocol_error", "Unknown agent");
+    }
+    const sources = runRequest.sourceIds.map((id) => library.get(id));
+    if (!sources.every((source): source is LibraryDocument => source !== undefined)) {
+      return sendApiError(reply, 400, "protocol_error", "Unknown source");
+    }
     const provider = runRequest.provider ?? config.defaultProvider;
     const runner = runners.get(provider);
     if (runner === undefined) return sendApiError(reply, 400, "provider_unavailable", "Provider is not available");
 
     const scenarioHeader = request.headers["x-mock-scenario"];
     const scenario = typeof scenarioHeader === "string" ? scenarioHeader : undefined;
-    const run = store.create({ request: runRequest, provider, scenario });
+    const run = store.create({ provider, scenario });
     run.emit({
       type: "run.started",
       runId: run.id,
-      mode: runRequest.mode,
+      ...(agent === undefined ? {} : { agentId: agent.id }),
       provider,
       ...(runRequest.model === undefined ? {} : { model: runRequest.model }),
     });
-    request.log.info({ runId: run.id, provider, mode: runRequest.mode }, "run created");
+    request.log.info(
+      {
+        runId: run.id,
+        provider,
+        agentId: agent?.id,
+        paragraphs: runRequest.snapshot.paragraphs.length,
+        sources: sources.length,
+      },
+      "run created",
+    );
 
     const ctx: RunContext = {
       runId: run.id,
       request: runRequest,
+      agent,
+      sources,
+      library,
+      snapshot: createSnapshotIndex(runRequest.snapshot),
       scenario,
       emit: (event) => run.emit(event),
       fail: (code, message) => run.fail(code, message),
-      callTool: (name, args) => bridge.call(run, name, args),
-      served: run.served,
       signal: run.signal,
     };
     void drive(run, runner, ctx, app.log);
@@ -143,24 +165,6 @@ export function registerRunRoutes(
     reply.hijack();
     streamEvents(run, lastEventId, reply, config.heartbeatMs);
     return reply;
-  });
-
-  app.post<RunParams>("/v1/runs/:id/tool-results", (request, reply) => {
-    const run = store.get(request.params.id);
-    if (run === undefined) return sendApiError(reply, 404, "run_not_found", "Run not found");
-    const payload = ToolResultPayload.safeParse(request.body);
-    if (!payload.success) return sendApiError(reply, 400, "protocol_error", "Invalid tool result");
-
-    switch (bridge.deliver(run, payload.data)) {
-      case "run_finished":
-        return sendApiError(reply, 409, "run_finished", "Run has finished");
-      case "unknown_call":
-        return sendApiError(reply, 404, "protocol_error", "Unknown tool call");
-      case "already_resolved":
-        return sendApiError(reply, 409, "protocol_error", "Tool call already resolved");
-      case "accepted":
-        return reply.code(204).send();
-    }
   });
 
   app.post<RunParams>("/v1/runs/:id/cancel", (request, reply) => {

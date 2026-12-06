@@ -1,14 +1,5 @@
 import path from "node:path";
-import {
-  ApiError,
-  CreateRunResponse,
-  hashText,
-  RunEvent,
-  SseParser,
-  type CreateRunRequest,
-  type OutlineResult,
-  type ParagraphRead,
-} from "@counsel/shared";
+import { ApiError, CreateRunResponse, RunEvent, SseParser } from "@counsel/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
@@ -16,35 +7,19 @@ import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir, type AgentConfig } from "../src/config";
 import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
-import type { AgentRunner, RunContext, ToolOutcome } from "../src/runner/types";
+import type { AgentRunner, RunContext } from "../src/runner/types";
+import { paragraph, snapshotOf, startRequest as makeStartRequest } from "./helpers/snapshots";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const auth = { authorization: `Bearer ${TOKEN}` };
 const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
 const library = loadLibrary(path.join(packageDir, "library"));
 
-const runRequest: CreateRunRequest = {
-  mode: "ask",
-  instruction: "Who indemnifies whom?",
-  scope: { kind: "document" },
-  prefs: { applyMode: "reviewFirst" },
-  host: { app: "word", platform: "Mac", build: "16.0", capabilities: { minimumMet: true } },
-};
-
-const outline: OutlineResult = {
-  paragraphCount: 2,
-  items: [{ pid: "p1", ordinal: 0, label: "1.", firstLine: "Indemnity", level: 0 }],
-  truncated: false,
-};
-
 const paragraphText = "The Supplier shall indemnify the Customer.";
-const paragraph: ParagraphRead = {
-  pid: "p1",
-  ordinal: 0,
-  text: paragraphText,
-  textHash: hashText(paragraphText),
-  kind: "body",
-};
+const startRequest = makeStartRequest({
+  prompt: "Who indemnifies whom?",
+  snapshot: snapshotOf([paragraph("p1", 0, paragraphText, { listString: "1.", listLevel: 0 })]),
+});
 
 /** Each test sets the script the registered `mock` runner runs. */
 let script: (ctx: RunContext) => Promise<void> = () => Promise.resolve();
@@ -63,7 +38,7 @@ afterEach(async () => {
 
 async function start(overrides: Partial<AgentConfig> = {}): Promise<FastifyInstance> {
   const started = buildApp({
-    config: loadConfig({}, { heartbeatMs: 60_000, toolTimeoutMs: 10_000, paneDisconnectMs: 60_000, ...overrides }),
+    config: loadConfig({}, { heartbeatMs: 60_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
     runners: createRunnerRegistry({ mock: runner }),
     catalog,
@@ -104,14 +79,12 @@ function post(path: string, body?: unknown, headers: Record<string, string> = {}
   });
 }
 
-async function createRun(headers: Record<string, string> = {}): Promise<string> {
-  const res = await post("/v1/runs", runRequest, headers);
+async function createRun(headers: Record<string, string> = {}, body: unknown = startRequest): Promise<string> {
+  const res = await post("/v1/runs", body, headers);
   expect(res.status).toBe(201);
   return CreateRunResponse.parse(await res.json()).runId;
 }
 
-const postResult = (runId: string, payload: unknown): Promise<Response> =>
-  post(`/v1/runs/${runId}/tool-results`, payload);
 const cancel = (runId: string): Promise<Response> => post(`/v1/runs/${runId}/cancel`);
 
 async function expectApiError(res: Response, status: number, code: string): Promise<ApiError> {
@@ -195,28 +168,103 @@ async function openEvents(runId: string, lastEventId?: number): Promise<EventStr
 describe("POST /v1/runs", () => {
   it("invalid run request → 400 protocol_error", async () => {
     await start();
-    const res = await post("/v1/runs", { ...runRequest, instruction: "" });
-    await expectApiError(res, 400, "protocol_error");
+    await expectApiError(await post("/v1/runs", { ...startRequest, prompt: "" }), 400, "protocol_error");
+    const { prompt, host } = startRequest;
+    await expectApiError(await post("/v1/runs", { prompt, host }), 400, "protocol_error");
   });
 
   it("provider without a registered runner → 400 provider_unavailable", async () => {
     await start();
-    const res = await post("/v1/runs", { ...runRequest, provider: "openai" });
+    const res = await post("/v1/runs", { ...startRequest, provider: "openai" });
     await expectApiError(res, 400, "provider_unavailable");
   });
 
-  it("passes the parsed request and the x-mock-scenario header to the runner", async () => {
+  it("POST /v1/runs accepts a snapshot and emits run.started with the agent id", async () => {
+    await start();
+    const res = await post("/v1/runs", { ...startRequest, agentId: "term-sheet-conformer" });
+    expect(res.status).toBe(201);
+    const { runId } = CreateRunResponse.parse(await res.json());
+    expect(await (await openEvents(runId)).next()).toEqual({
+      id: 1,
+      event: { type: "run.started", runId, agentId: "term-sheet-conformer", provider: "mock" },
+    });
+  });
+
+  it("unknown agent or source ids are rejected", async () => {
+    await start();
+    const ran = vi.fn();
+    script = () => Promise.resolve(ran());
+    await expectApiError(await post("/v1/runs", { ...startRequest, agentId: "nope" }), 400, "protocol_error");
+    await expectApiError(
+      await post("/v1/runs", { ...startRequest, sourceIds: ["northwind-term-sheet-v3", "nope"] }),
+      400,
+      "protocol_error",
+    );
+    expect(ran).not.toHaveBeenCalled();
+  });
+
+  it("the runner gets the parsed request, the agent, the sources in order, the snapshot and the scenario", async () => {
     await start();
     const seen = deferred<RunContext>();
     script = (ctx) => {
       seen.resolve(ctx);
       return Promise.resolve();
     };
-    const runId = await createRun({ "x-mock-scenario": "slow" });
+    const request = { ...startRequest, agentId: "term-sheet-conformer", sourceIds: ["northwind-term-sheet-v3"] };
+    const runId = await createRun({ "x-mock-scenario": "slow" }, { ...request, extra: "dropped" });
     const ctx = await seen.promise;
     expect(ctx.runId).toBe(runId);
     expect(ctx.scenario).toBe("slow");
-    expect(ctx.request).toEqual(runRequest);
+    expect(ctx.request).toEqual(request);
+    expect(ctx.agent).toBe(catalog.get("term-sheet-conformer"));
+    expect(ctx.sources).toEqual([library.get("northwind-term-sheet-v3")]);
+    expect(ctx.library).toBe(library);
+    expect(ctx.snapshot.get("p1")).toEqual({ text: paragraphText, ordinal: 0 });
+  });
+
+  it("a run without an agent or sources gets neither, and sourceIds defaults to []", async () => {
+    await start();
+    const seen = deferred<RunContext>();
+    script = (ctx) => {
+      seen.resolve(ctx);
+      return Promise.resolve();
+    };
+    const { prompt, snapshot, host } = startRequest;
+    const runId = await createRun({}, { prompt, snapshot, host });
+    const ctx = await seen.promise;
+    expect(ctx.agent).toBeUndefined();
+    expect(ctx.sources).toEqual([]);
+    expect(ctx.request.sourceIds).toEqual([]);
+    expect(ctx.scenario).toBeUndefined();
+    expect(await (await openEvents(runId)).next()).toEqual({
+      id: 1,
+      event: { type: "run.started", runId, provider: "mock" },
+    });
+  });
+
+  it("a 3 MB snapshot is accepted", async () => {
+    await start();
+    const big = snapshotOf(
+      Array.from({ length: 30 }, (_, i) => paragraph(`p${i}`, i, `${i} ${"x".repeat(100_000 - String(i).length - 1)}`)),
+    );
+    const res = await post("/v1/runs", { ...startRequest, snapshot: big });
+    expect(res.status).toBe(201);
+  });
+
+  it("a snapshot past the contract's limits → 400; a body over 25 MB → 413 payload_too_large", async () => {
+    const started = await start();
+    const longParagraph = snapshotOf([paragraph("p1", 0, "x".repeat(100_001))]);
+    await expectApiError(await post("/v1/runs", { ...startRequest, snapshot: longParagraph }), 400, "protocol_error");
+    // Injected: over the network, the server may answer before the client has sent the whole body.
+    const huge = snapshotOf(Array.from({ length: 300 }, (_, i) => paragraph(`p${i}`, i, "x".repeat(90_000))));
+    const res = await started.inject({
+      method: "POST",
+      url: "/v1/runs",
+      headers: { ...auth, "content-type": "application/json" },
+      payload: JSON.stringify({ ...startRequest, snapshot: huge }),
+    });
+    expect(res.statusCode).toBe(413);
+    expect(ApiError.parse(res.json()).code).toBe("payload_too_large");
   });
 });
 
@@ -240,7 +288,7 @@ describe("GET /v1/runs/:id/events", () => {
 
     expect(await stream.next()).toEqual({
       id: 1,
-      event: { type: "run.started", runId, mode: "ask", provider: "mock" },
+      event: { type: "run.started", runId, provider: "mock" },
     });
     go.open();
     const rest = await stream.rest();
@@ -301,140 +349,28 @@ describe("unknown runs", () => {
     await start();
     const id = "00000000-0000-4000-8000-000000000000";
     await expectApiError(await fetch(`${base}/v1/runs/${id}/events`, { headers: auth }), 404, "run_not_found");
-    await expectApiError(
-      await postResult(id, { callId: "c1", ok: true, result: outline }),
-      404,
-      "run_not_found",
-    );
     await expectApiError(await cancel(id), 404, "run_not_found");
   });
-});
 
-describe("tool bridge", () => {
-  it("tool call round trip", async () => {
-    await start({ toolTimeoutMs: 10_000 });
-    const outcome = deferred<ToolOutcome>();
-    script = async (ctx) => outcome.resolve(await ctx.callTool("get_outline", { maxItems: 10 }));
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-
-    const call = await stream.until("tool.call");
-    expect(call.event).toMatchObject({ name: "get_outline", args: { maxItems: 10 }, timeoutMs: 10_000 });
-    expect(call.event.callId).toMatch(/^[0-9a-f-]{36}$/);
-
-    const res = await postResult(runId, { callId: call.event.callId, ok: true, result: { ...outline, extra: "x" } });
-    expect(res.status).toBe(204);
-    // The runner gets the parsed result, with unknown fields stripped.
-    expect(await outcome.promise).toEqual({ ok: true, result: outline });
-    expect((await stream.until("run.completed")).event.stats.toolCalls).toBe(1);
-  });
-
-  it("duplicate result → 409; unknown callId → 404", async () => {
-    await start();
-    const answered = deferred();
-    const go = gate();
-    script = async (ctx) => {
-      await ctx.callTool("get_outline", { maxItems: 10 });
-      answered.resolve();
-      await go.promise;
-    };
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
-
-    expect((await postResult(runId, { callId, ok: true, result: outline })).status).toBe(204);
-    await answered.promise;
-    await expectApiError(await postResult(runId, { callId, ok: true, result: outline }), 409, "protocol_error");
-    await expectApiError(
-      await postResult(runId, { callId: "not-a-call", ok: true, result: outline }),
-      404,
-      "protocol_error",
-    );
-  });
-
-  it("malformed tool result body → 400 protocol_error", async () => {
+  it("the tool-results endpoint is gone", async () => {
     await start();
     const go = gate();
     script = () => go.promise;
     const runId = await createRun();
-    await expectApiError(await postResult(runId, { callId: "c1", ok: "yes" }), 400, "protocol_error");
-  });
-
-  it("pane error result reaches the runner as ok: false with the pane's code", async () => {
-    await start();
-    const outcome = deferred<ToolOutcome>();
-    script = async (ctx) => outcome.resolve(await ctx.callTool("get_outline", { maxItems: 10 }));
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
-
-    const error = { code: "office_error", message: "Word is busy" };
-    expect((await postResult(runId, { callId, ok: false, error })).status).toBe(204);
-    expect(await outcome.promise).toEqual({ ok: false, ...error });
-  });
-
-  it("tool timeout", async () => {
-    await start({ toolTimeoutMs: 50 });
-    const outcome = deferred<ToolOutcome>();
-    const go = gate();
-    script = async (ctx) => {
-      outcome.resolve(await ctx.callTool("get_outline", { maxItems: 10 }));
-      await go.promise;
-    };
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
-
-    expect(await outcome.promise).toMatchObject({ ok: false, code: "tool_timeout" });
-    // A late answer is for a call that has already been resolved.
-    await expectApiError(await postResult(runId, { callId, ok: true, result: outline }), 409, "protocol_error");
-  });
-
-  it("served register records read_paragraphs results and skips missing", async () => {
-    await start();
-    const seen = deferred<{ ok: boolean; p1: unknown; p2: unknown }>();
-    script = async (ctx) => {
-      const { ok } = await ctx.callTool("read_paragraphs", { pids: ["p1", "p2"] });
-      seen.resolve({ ok, p1: ctx.served.get("p1"), p2: ctx.served.get("p2") });
-    };
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
-
-    const result = { paragraphs: [paragraph, { pid: "p2", missing: true }] };
-    expect((await postResult(runId, { callId, ok: true, result })).status).toBe(204);
-    expect(await seen.promise).toEqual({
-      ok: true,
-      p1: { text: paragraphText, hash: paragraph.textHash },
-      p2: undefined,
-    });
-  });
-
-  it("invalid result payload resolves the call with protocol_error", async () => {
-    await start();
-    const outcome = deferred<ToolOutcome>();
-    script = async (ctx) => outcome.resolve(await ctx.callTool("get_outline", { maxItems: 10 }));
-    const runId = await createRun();
-    const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
-
-    const res = await postResult(runId, { callId, ok: true, result: { items: "not an outline" } });
-    expect(res.status).toBe(204);
-    expect(await outcome.promise).toMatchObject({ ok: false, code: "protocol_error" });
+    await expectApiError(await post(`/v1/runs/${runId}/tool-results`, {}), 404, "protocol_error");
   });
 });
 
 describe("run completion", () => {
   it("a runner that returns without a terminal event gets run.completed with stats from the event log", async () => {
-    await start({ toolTimeoutMs: 50 });
-    script = async (ctx) => {
-      await ctx.callTool("get_outline", { maxItems: 10 });
-      await ctx.callTool("get_selection", {});
+    await start();
+    script = (ctx) => {
       ctx.emit({ type: "citation", citationId: "c1", pid: "p1", quote: "The Supplier" });
+      return Promise.resolve();
     };
     const stream = await openEvents(await createRun());
     const done = await stream.until("run.completed");
-    expect(done.event.stats).toEqual({ toolCalls: 2, citations: 1, edits: 0, findings: 0 });
+    expect(done.event.stats).toEqual({ toolCalls: 0, citations: 1, edits: 0, findings: 0 });
     expect(await stream.next()).toBeUndefined();
   });
 
@@ -445,7 +381,7 @@ describe("run completion", () => {
     const stream = await openEvents(runId);
     const events = await stream.rest();
     expect(events.map((r) => r.event)).toEqual([
-      { type: "run.started", runId, mode: "ask", provider: "mock" },
+      { type: "run.started", runId, provider: "mock" },
       { type: "run.failed", error: { code: "server_error", message: "Unexpected error", correlationId: runId } },
     ]);
     expect(stream.raw).not.toContain("secret clause text");
@@ -467,25 +403,21 @@ describe("run completion", () => {
 });
 
 describe("POST /v1/runs/:id/cancel", () => {
-  it("409 after cancel", async () => {
+  it("cancel aborts the runner's signal and ends the stream with run.cancelled", async () => {
     await start();
-    const outcome = deferred<ToolOutcome>();
-    let signal: AbortSignal | undefined;
-    script = async (ctx) => {
-      signal = ctx.signal;
-      outcome.resolve(await ctx.callTool("get_outline", { maxItems: 10 }));
+    const signal = deferred<AbortSignal>();
+    script = (ctx) => {
+      signal.resolve(ctx.signal);
+      return aborted(ctx.signal);
     };
     const runId = await createRun();
     const stream = await openEvents(runId);
-    const { callId } = (await stream.until("tool.call")).event;
+    await stream.until("run.started");
+    const runnerSignal = await signal.promise;
 
     expect((await cancel(runId)).status).toBe(202);
-    expect(await outcome.promise).toMatchObject({ ok: false, code: "cancelled" });
-    expect(signal?.aborted).toBe(true);
-    await expectApiError(await postResult(runId, { callId, ok: true, result: outline }), 409, "run_finished");
-
-    const rest = await stream.rest();
-    expect(rest.at(-1)?.event).toEqual({ type: "run.cancelled" });
+    await aborted(runnerSignal);
+    expect((await stream.rest()).map((r) => r.event)).toEqual([{ type: "run.cancelled" }]);
   });
 
   it("is idempotent and emits run.cancelled once", async () => {
@@ -504,13 +436,13 @@ describe("pane presence", () => {
   it("pane disconnect", async () => {
     await start({ paneDisconnectMs: 100 });
     let signal: AbortSignal | undefined;
-    script = async (ctx) => {
+    script = (ctx) => {
       signal = ctx.signal;
-      await ctx.callTool("get_outline", { maxItems: 10 });
+      return aborted(ctx.signal);
     };
     const runId = await createRun();
     const stream = await openEvents(runId);
-    const call = await stream.until("tool.call");
+    const first = await stream.until("run.started");
     const closedAt = performance.now();
     stream.close();
 
@@ -518,7 +450,7 @@ describe("pane presence", () => {
     await aborted(signal);
     expect(performance.now() - closedAt).toBeGreaterThanOrEqual(90);
 
-    const resumed = await openEvents(runId, call.id ?? 0);
+    const resumed = await openEvents(runId, first.id ?? 0);
     const events = await resumed.rest();
     expect(events.map((r) => r.event)).toEqual([
       {

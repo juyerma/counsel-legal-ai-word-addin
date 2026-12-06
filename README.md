@@ -1,14 +1,14 @@
 # Counsel
 
-An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service, and the
-model reads the live document through tools that run in the pane. This milestone (M1) runs an "Ask" round trip
+An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service: when you
+send, it captures the whole document and sends it with the run. This milestone (M1) runs an "Ask" round trip
 with a scripted mock model; real providers arrive later.
 
 | Package | What it is |
 |---|---|
-| `packages/shared` | Contracts (runs, tools, events) and the SSE encoder/parser |
+| `packages/shared` | Contracts (runs, snapshots, events) and the SSE encoder/parser |
 | `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000` |
-| `packages/office-gateway` | Office.js document tools, and the fake Word document used in fake mode |
+| `packages/office-gateway` | Office.js document access (snapshot capture, citation selection), and the fake Word document used in fake mode |
 | `packages/taskpane` | Task pane (React + Fluent UI, Vite) on `https://localhost:3000` |
 | `packages/e2e` | Playwright end-to-end tests |
 
@@ -28,10 +28,9 @@ npm run dev:fake
 ```
 
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
-with an in-memory mutual NDA, and the agent answers with its mock runner. To try its other paths, add
-`&scenario=tool-error` (a failed tool call) or `&scenario=slow` (a slow answer, to try Stop) to the URL; the
-default is `happy` (fake mode only). The mock runner's `tool-timeout` and `pane-disconnect` scenarios are for the
-agent's unit tests: in the browser they behave like `happy`.
+with an in-memory mutual NDA, and the agent answers with its mock runner. Its scenarios are `happy` (the default),
+`slow` (a slow answer, to try Stop) and `error` (the run fails after its first step); add `&scenario=slow` or
+`&scenario=error` to the URL to try them (fake mode only).
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 

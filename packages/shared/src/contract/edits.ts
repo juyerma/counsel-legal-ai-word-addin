@@ -1,5 +1,8 @@
 import { z } from "zod";
-import { TextHash } from "./tools";
+
+/** Output of `hashText`: 16 lowercase hex characters. */
+export const TextHash = z.string().regex(/^[0-9a-f]{16}$/, "expected 16 lowercase hex characters");
+export type TextHash = z.infer<typeof TextHash>;
 
 /** `start` and `end` are UTF-16 offsets into the paragraph's served text. */
 export const TextOp = z

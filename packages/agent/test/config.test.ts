@@ -16,7 +16,6 @@ describe("loadConfig", () => {
       devTokenFile: path.join(repoRoot, ".counsel", "dev-token"),
       defaultProvider: "mock",
       providers: {},
-      toolTimeoutMs: 20000,
       paneDisconnectMs: 30000,
       heartbeatMs: 15000,
       runRetentionMs: 600000,
@@ -57,10 +56,10 @@ describe("loadConfig", () => {
   });
 
   it("overrides replace timing fields", () => {
-    expect(loadConfig({}, { toolTimeoutMs: 50, paneDisconnectMs: 100 })).toMatchObject({
-      toolTimeoutMs: 50,
+    expect(loadConfig({}, { heartbeatMs: 50, paneDisconnectMs: 100 })).toMatchObject({
+      heartbeatMs: 50,
       paneDisconnectMs: 100,
-      heartbeatMs: 15000,
+      runRetentionMs: 600000,
     });
   });
 });

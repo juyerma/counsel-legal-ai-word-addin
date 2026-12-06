@@ -1,7 +1,6 @@
 import { makeStyles, Text, tokens } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
 import type { RunCitation } from "../../run/runStore";
-import type { ServedTextRegister } from "../../run/servedTexts";
 import { t } from "../../strings/t";
 import { CitationChip } from "./CitationChip";
 
@@ -19,16 +18,16 @@ const useStyles = makeStyles({
 });
 
 export type AnswerViewProps = {
-  runId?: string;
   answer: string;
   citations: readonly RunCitation[];
+  /** pid → ordinal in the run's snapshot. */
+  ordinals: Readonly<Record<string, number>>;
   streaming: boolean;
-  served: ServedTextRegister;
   doc: Pick<WordDocumentPort, "selectCitation">;
 };
 
 /** The answer is model output: it is only ever rendered as a text node, never as HTML or markdown. */
-export function AnswerView({ runId, answer, citations, streaming, served, doc }: AnswerViewProps) {
+export function AnswerView({ answer, citations, ordinals, streaming, doc }: AnswerViewProps) {
   const styles = useStyles();
   return (
     <section className={styles.root} aria-label={t("ask.answer")} aria-busy={streaming}>
@@ -41,7 +40,7 @@ export function AnswerView({ runId, answer, citations, streaming, served, doc }:
             <li key={c.citationId}>
               <CitationChip
                 citation={c}
-                ordinal={runId === undefined ? undefined : served.get(runId, c.pid)?.ordinal}
+                ordinal={Object.hasOwn(ordinals, c.pid) ? ordinals[c.pid] : undefined}
                 doc={doc}
               />
             </li>

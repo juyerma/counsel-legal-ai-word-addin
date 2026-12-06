@@ -1,22 +1,36 @@
 import { CounselError } from "@counsel/office-gateway";
-import { encodeSseEvent, type CreateRunRequest, type RunEvent } from "@counsel/shared";
+import { encodeSseEvent, type RunEvent, type StartRunRequest } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
 import { correlationIdOf, createApiClient } from "../src/api/apiClient";
 
 const TOKEN = "test-token";
 
-const started: RunEvent = { type: "run.started", runId: "r1", mode: "ask", provider: "mock" };
+const started: RunEvent = { type: "run.started", runId: "r1", provider: "mock" };
 const delta = (text: string): RunEvent => ({ type: "answer.delta", text });
 const completed: RunEvent = {
   type: "run.completed",
   stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
 };
 
-const runRequest: CreateRunRequest = {
-  mode: "ask",
-  instruction: "What are the payment terms?",
-  scope: { kind: "document" },
-  prefs: { applyMode: "reviewFirst" },
+const runRequest: StartRunRequest = {
+  agentId: "term-sheet-conformer",
+  prompt: "What are the payment terms?",
+  sourceIds: [],
+  snapshot: {
+    kind: "word",
+    paragraphs: [
+      {
+        pid: "p1",
+        ordinal: 0,
+        text: "Customer shall pay each invoice within thirty (30) days.",
+        listString: "5.2",
+        listLevel: 1,
+        inTable: false,
+        flags: { trackedChanges: false, lockedControl: false },
+      },
+    ],
+    selectedPids: [],
+  },
   host: { app: "word", platform: "Fake", build: "fake", capabilities: { minimumMet: true } },
 };
 
@@ -253,7 +267,7 @@ describe("requests", () => {
   it("createRun posts JSON with the bearer token and x-mock-scenario", async () => {
     const { fetchImpl, calls } = mockFetch([() => Response.json({ runId: "r1" }, { status: 201 })]);
 
-    const res = await client(fetchImpl).createRun(runRequest, { scenario: "tool-error" });
+    const res = await client(fetchImpl).createRun(runRequest, { scenario: "error" });
 
     expect(res).toEqual({ runId: "r1" });
     const init = calls[0]?.init ?? {};
@@ -261,7 +275,7 @@ describe("requests", () => {
     expect(init.method).toBe("POST");
     expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
     expect(headerOf(init, "content-type")).toBe("application/json");
-    expect(headerOf(init, "x-mock-scenario")).toBe("tool-error");
+    expect(headerOf(init, "x-mock-scenario")).toBe("error");
     expect(bodyOf(init)).toEqual(runRequest);
   });
 
@@ -271,18 +285,6 @@ describe("requests", () => {
     await client(fetchImpl).createRun(runRequest);
 
     expect(headerOf(calls[0]?.init ?? {}, "x-mock-scenario")).toBeNull();
-  });
-
-  it("postToolResult posts the payload as JSON", async () => {
-    const { fetchImpl, calls } = mockFetch([() => new Response(null, { status: 204 })]);
-    const payload = { callId: "c1", ok: true as const, result: { hits: [], truncated: false } };
-
-    await client(fetchImpl).postToolResult("r1", payload);
-
-    const init = calls[0]?.init ?? {};
-    expect(calls[0]?.url).toBe("/api/v1/runs/r1/tool-results");
-    expect(headerOf(init, "content-type")).toBe("application/json");
-    expect(bodyOf(init)).toEqual(payload);
   });
 
   it("cancelRun posts without a body or content-type", async () => {

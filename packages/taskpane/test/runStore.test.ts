@@ -2,16 +2,16 @@ import {
   CounselError,
   createFakeWordDocument,
   mutualNda,
+  northwindMsa,
   WriteQueue,
   type Capabilities,
   type FakeWordDocument,
 } from "@counsel/office-gateway";
-import type { RunEvent, ToolCallEvent } from "@counsel/shared";
+import type { RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
 import type { HostContext } from "../src/boot/boot";
 import { createRunStore, type RunStatus } from "../src/run/runStore";
-import { createServedTextRegister } from "../src/run/servedTexts";
 
 const RUN_ID = "run-1";
 
@@ -23,20 +23,19 @@ const caps: Capabilities = {
   word: { getTextOptions: true, highlight: true, annotations: true, positions: false },
 };
 
-const started: RunEvent = { type: "run.started", runId: RUN_ID, mode: "ask", provider: "mock" };
+const started: RunEvent = { type: "run.started", runId: RUN_ID, provider: "mock" };
 const completed: RunEvent = { type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } };
 const cancelled: RunEvent = { type: "run.cancelled" };
 const delta = (text: string): RunEvent => ({ type: "answer.delta", text });
-const failed = (code: "tool_timeout" | "budget_exceeded", correlationId: string): RunEvent => ({
+const failed = (code: "provider_error" | "budget_exceeded", correlationId: string): RunEvent => ({
   type: "run.failed",
   error: { code, message: "Server-side detail", correlationId },
 });
-const toolCall = (callId: string, name: ToolCallEvent["name"], args: unknown): RunEvent => ({
-  type: "tool.call",
-  callId,
-  name,
-  args,
-  timeoutMs: 20_000,
+const citation = (citationId: string, pid: string, quote: string): RunEvent => ({
+  type: "citation",
+  citationId,
+  pid,
+  quote,
 });
 
 /** Lets every pending promise chain run. */
@@ -128,27 +127,25 @@ function setup(opts: { scenario?: string; document?: FakeWordDocument } = {}) {
   const api = {
     createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}` })),
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
-    postToolResult: vi.fn<ApiClient["postToolResult"]>(() => Promise.resolve()),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
     getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
   } satisfies ApiClient;
   const document = opts.document ?? createFakeWordDocument(mutualNda);
   const host: HostContext = { mode: "fake", caps, document, queue: new WriteQueue(), theme: "light" };
-  const served = createServedTextRegister();
   const frames = manualFrames();
-  const store = createRunStore({ api, host, served, scenario: opts.scenario, raf: frames.raf });
+  const store = createRunStore({ api, host, scenario: opts.scenario, raf: frames.raf });
   /** The AbortSignal the store passed to `streamEvents` for its nth run. */
   const streamSignal = (n = 0) => {
     const call = api.streamEvents.mock.calls[n];
     if (call === undefined) throw new Error(`streamEvents was not called ${n + 1} times`);
     return call[1].signal;
   };
-  return { api, feed, document, served, frames, store, streamSignal };
+  return { api, feed, document, frames, store, streamSignal };
 }
 
-/** Starts an Ask and waits until the store is streaming; `done` settles when the run stops streaming. */
-async function startStreaming(ctx: ReturnType<typeof setup>, scope: "document" | "selection" = "document") {
-  const done = ctx.store.getState().startAsk("What is the term?", scope);
+/** Starts a run and waits until the store is streaming; `done` settles when the run stops streaming. */
+async function startStreaming(ctx: ReturnType<typeof setup>) {
+  const done = ctx.store.getState().start({ prompt: "What is the term?" });
   await settle();
   expect(ctx.store.getState().status).toBe("streaming");
   return { done };
@@ -163,7 +160,7 @@ describe("run store", () => {
       if (state.status !== previous.status) statuses.push(state.status);
     });
 
-    const done = store.getState().startAsk("What is the term?", "document");
+    const done = store.getState().start({ prompt: "What is the term?" });
     expect(store.getState().status).toBe("starting");
     await settle();
     feed().push(
@@ -187,10 +184,9 @@ describe("run store", () => {
     expect(state.error).toBeUndefined();
     expect(api.createRun).toHaveBeenCalledWith(
       {
-        mode: "ask",
-        instruction: "What is the term?",
-        scope: { kind: "document" },
-        prefs: { applyMode: "reviewFirst" },
+        prompt: "What is the term?",
+        sourceIds: [],
+        snapshot: await ctx.document.captureSnapshot(),
         host: {
           app: "word",
           platform: "Mac",
@@ -238,130 +234,86 @@ describe("run store", () => {
     expect(ctx.store.getState().lastEventId).toBe(3);
   });
 
-  it("rejects startAsk while active", async () => {
+  it("rejects start while active", async () => {
     const ctx = setup();
     const { store, api, feed } = ctx;
     const creating = deferred<{ runId: string }>();
     api.createRun.mockImplementationOnce(() => creating.promise);
 
-    const done = store.getState().startAsk("first", "document");
+    const done = store.getState().start({ prompt: "first" });
     expect(store.getState().status).toBe("starting");
-    expect(() => store.getState().startAsk("second", "document")).toThrow("run already active");
+    expect(() => store.getState().start({ prompt: "second" })).toThrow("run already active");
 
     creating.resolve({ runId: RUN_ID });
     await settle();
     expect(store.getState().status).toBe("streaming");
-    expect(() => store.getState().startAsk("second", "document")).toThrow("run already active");
+    expect(() => store.getState().start({ prompt: "second" })).toThrow("run already active");
 
     feed().push([1, completed]);
     await done;
     expect(api.createRun).toHaveBeenCalledTimes(1);
   });
 
-  it("a new run after the previous one ends starts fresh and drops the previous run's served texts", async () => {
-    const ctx = setup();
-    const { store, feed, served } = ctx;
-    const { done: first } = await startStreaming(ctx);
-    feed("run-1").push(
-      [1, toolCall("t1", "read_paragraphs", { pids: ["nda-05"] })],
-      [2, delta("one")],
-      [3, { type: "citation", citationId: "c1", pid: "nda-05", quote: "means" }],
-    );
+  it("start captures the snapshot and sends it with the agent id", async () => {
+    const ctx = setup({ document: createFakeWordDocument(northwindMsa) });
+    ctx.document.setSelection(["nw-payment"]);
+    const capture = vi.spyOn(ctx.document, "captureSnapshot");
+
+    void ctx.store.getState().start({ prompt: "Conform", agentId: "term-sheet-conformer" });
     await settle();
-    expect(served.get("run-1", "nda-05")).toBeDefined();
-    feed("run-1").push([4, failed("tool_timeout", "corr-1")]);
+
+    expect(capture).toHaveBeenCalledTimes(1);
+    expect(ctx.api.createRun).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: "Conform",
+        agentId: "term-sheet-conformer",
+        sourceIds: [],
+        snapshot: expect.objectContaining({ kind: "word", selectedPids: ["nw-payment"] }) as unknown,
+      }),
+      expect.anything(),
+    );
+    const sent = ctx.api.createRun.mock.calls[0]?.[0];
+    expect(sent?.snapshot.paragraphs).toHaveLength(northwindMsa.paragraphs.length);
+  });
+
+  it("citation ordinals come from the snapshot", async () => {
+    const ctx = setup({ document: createFakeWordDocument(northwindMsa) });
+    const paymentOrdinal = northwindMsa.paragraphs.findIndex((p) => p.pid === "nw-payment");
+    expect(paymentOrdinal).toBeGreaterThan(0);
+    const { done } = await startStreaming(ctx);
+    // The document changes after the capture: the chip still numbers the paragraph as the agent read it.
+    ctx.document.deleteParagraph("nw-01");
+
+    ctx.feed().push(
+      [1, citation("c1", "nw-payment", "Customer shall pay")],
+      [2, citation("c2", "nowhere", "Invented")],
+      [3, completed],
+    );
+    await done;
+
+    expect(ctx.store.getState().ordinals).toEqual({ "nw-payment": paymentOrdinal });
+  });
+
+  it("a new run after the previous one ends starts fresh", async () => {
+    const ctx = setup();
+    const { store, feed } = ctx;
+    const { done: first } = await startStreaming(ctx);
+    feed("run-1").push([1, delta("one")], [2, citation("c1", "nda-05", "means")]);
+    await settle();
+    expect(store.getState().ordinals).toEqual({ "nda-05": 4 });
+    feed("run-1").push([3, failed("provider_error", "corr-1")]);
     await first;
 
-    const second = store.getState().startAsk("again", "document");
+    const second = store.getState().start({ prompt: "again" });
     const fresh = store.getState();
-    expect(fresh).toMatchObject({ status: "starting", answer: "", citations: [], steps: [], lastEventId: 0 });
+    expect(fresh).toMatchObject({ status: "starting", answer: "", citations: [], ordinals: {}, steps: [], lastEventId: 0 });
     expect(fresh.error).toBeUndefined();
     expect(fresh.runId).toBeUndefined();
-    expect(served.get("run-1", "nda-05")).toBeUndefined();
 
     await settle();
     feed("run-2").push([1, delta("two")], [2, completed]);
     await second;
     expect(store.getState()).toMatchObject({ runId: "run-2", status: "completed", answer: "two", lastEventId: 2 });
-  });
-
-  it("selection scope sends the selected pids", async () => {
-    const ctx = setup();
-    ctx.document.setSelection(["nda-05", "nda-06"]);
-
-    await startStreaming(ctx, "selection");
-
-    expect(ctx.api.createRun.mock.calls[0]?.[0].scope).toEqual({ kind: "selection", pids: ["nda-05", "nda-06"] });
-  });
-
-  it("a collapsed selection (Word's caret, no text) asks about the whole document", async () => {
-    const ctx = setup();
-    expect((await ctx.document.getSelection()).pids).toHaveLength(1);
-
-    await startStreaming(ctx, "selection");
-
-    expect(ctx.api.createRun.mock.calls[0]?.[0].scope).toEqual({ kind: "document" });
-  });
-
-  it("tool calls run one at a time", async () => {
-    const ctx = setup();
-    const { api, document, feed } = ctx;
-    const firstPost = deferred();
-    api.postToolResult.mockImplementationOnce(() => firstPost.promise);
-    const outline = vi.spyOn(document, "getOutline");
-    const search = vi.spyOn(document, "searchDocument");
-    await startStreaming(ctx);
-
-    feed().push(
-      [1, toolCall("t1", "get_outline", {})],
-      [2, toolCall("t2", "search_document", { query: "Confidential" })],
-    );
-    await settle();
-    expect(outline).toHaveBeenCalledTimes(1);
-    expect(api.postToolResult).toHaveBeenCalledTimes(1);
-    expect(search).not.toHaveBeenCalled();
-
-    firstPost.resolve();
-    await settle();
-    expect(search).toHaveBeenCalledTimes(1);
-    expect(api.postToolResult.mock.calls.map(([runId, payload]) => [runId, payload.callId, payload.ok])).toEqual([
-      [RUN_ID, "t1", true],
-      [RUN_ID, "t2", true],
-    ]);
-  });
-
-  it("a failed result post doesn't stop later tool calls", async () => {
-    const ctx = setup();
-    const { api, feed } = ctx;
-    api.postToolResult.mockRejectedValueOnce(
-      new CounselError({ kind: "api", userMessageKey: "run.failed.server_error", debug: { code: "server_error" } }),
-    );
-    await startStreaming(ctx);
-
-    feed().push([1, toolCall("t1", "get_outline", {})], [2, toolCall("t2", "get_selection", {})]);
-    await settle();
-
-    expect(api.postToolResult.mock.calls.map(([, payload]) => payload.callId)).toEqual(["t1", "t2"]);
-    expect(ctx.store.getState().status).toBe("streaming");
-  });
-
-  it("a result post that can't reach the agent fails the run as service lost", async () => {
-    const ctx = setup();
-    const { api, feed, store } = ctx;
-    api.postToolResult.mockRejectedValueOnce(
-      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
-    );
-    const { done } = await startStreaming(ctx);
-
-    feed().push([1, toolCall("t1", "get_outline", {})]);
-    await done;
-
-    expect(store.getState()).toMatchObject({
-      status: "failed",
-      serviceLost: true,
-      error: { key: "boot.serviceUnavailable" },
-    });
-    expect(ctx.streamSignal().aborted).toBe(true);
   });
 
   it("cancel calls cancelRun; the status becomes cancelled when run.cancelled arrives", async () => {
@@ -385,7 +337,7 @@ describe("run store", () => {
     const creating = deferred<{ runId: string }>();
     api.createRun.mockImplementationOnce(() => creating.promise);
 
-    const done = store.getState().startAsk("first", "document");
+    const done = store.getState().start({ prompt: "first" });
     await store.getState().cancel();
     expect(api.cancelRun).not.toHaveBeenCalled();
 
@@ -398,70 +350,14 @@ describe("run store", () => {
     expect(store.getState().status).toBe("cancelled");
   });
 
-  it("no tool call runs against the document after cancel", async () => {
+  it("a failed cancel sets an error and the run keeps streaming", async () => {
     const ctx = setup();
-    const { store, api, document, feed } = ctx;
+    const { store, api, feed } = ctx;
     const cancelling = deferred();
     api.cancelRun.mockImplementationOnce(() => cancelling.promise);
-    const read = vi.spyOn(document, "readParagraphs");
     const { done } = await startStreaming(ctx);
 
     const cancel = store.getState().cancel();
-    // A call that arrives while the cancel request is in flight waits for its outcome.
-    feed().push([1, toolCall("t1", "read_paragraphs", { pids: ["nda-05"] })]);
-    await settle();
-    expect(read).not.toHaveBeenCalled();
-
-    cancelling.resolve();
-    await cancel;
-    feed().push([2, toolCall("t2", "read_paragraphs", { pids: ["nda-06"] })], [3, cancelled]);
-    await done;
-    await settle();
-
-    expect(read).not.toHaveBeenCalled();
-    expect(api.postToolResult).not.toHaveBeenCalled();
-    expect(store.getState().status).toBe("cancelled");
-  });
-
-  it("tool calls still queued when the run ends are never executed", async () => {
-    const ctx = setup();
-    const { store, api, document, feed } = ctx;
-    const outlineGate = deferred();
-    vi.spyOn(document, "getOutline").mockImplementationOnce(async () => {
-      await outlineGate.promise;
-      return { paragraphCount: 0, items: [], truncated: false };
-    });
-    const read = vi.spyOn(document, "readParagraphs");
-    const { done } = await startStreaming(ctx);
-
-    feed().push(
-      [1, toolCall("t1", "get_outline", {})],
-      [2, toolCall("t2", "read_paragraphs", { pids: ["nda-05"] })],
-      [3, failed("tool_timeout", "corr-1")],
-    );
-    await done;
-    outlineGate.resolve();
-    await settle();
-
-    expect(store.getState().status).toBe("failed");
-    expect(read).not.toHaveBeenCalled();
-    // The agent rejects results for a finished run, so none is posted.
-    expect(api.postToolResult).not.toHaveBeenCalled();
-  });
-
-  it("a failed cancel sets an error, keeps streaming and keeps executing tool calls", async () => {
-    const ctx = setup();
-    const { store, api, document, feed } = ctx;
-    const cancelling = deferred();
-    api.cancelRun.mockImplementationOnce(() => cancelling.promise);
-    const read = vi.spyOn(document, "readParagraphs");
-    const { done } = await startStreaming(ctx);
-
-    const cancel = store.getState().cancel();
-    feed().push([1, toolCall("t1", "read_paragraphs", { pids: ["nda-05"] })]);
-    await settle();
-    expect(read).not.toHaveBeenCalled();
-
     cancelling.reject(
       new CounselError({
         kind: "api",
@@ -470,16 +366,15 @@ describe("run store", () => {
       }),
     );
     await cancel;
+    feed().push([1, delta("more")]);
     await settle();
 
     expect(store.getState().status).toBe("streaming");
     expect(store.getState().error).toEqual({ key: "run.failed.generic", correlationId: "corr-cancel" });
-    expect(read).toHaveBeenCalledTimes(1);
-    expect(api.postToolResult.mock.calls.map(([, payload]) => payload.callId)).toEqual(["t1"]);
 
     feed().push([2, completed]);
     await done;
-    expect(store.getState().status).toBe("completed");
+    expect(store.getState()).toMatchObject({ status: "completed", answer: "more" });
   });
 
   it.each([
@@ -502,17 +397,17 @@ describe("run store", () => {
     expect(store.getState().error).toBeUndefined();
   });
 
-  it("run.failed tool_timeout sets error key run.failed.tool_timeout with correlationId", async () => {
+  it("run.failed provider_error sets error key run.failed.provider_error with correlationId", async () => {
     const ctx = setup();
     const { done } = await startStreaming(ctx);
 
-    ctx.feed().push([1, delta("Partial answer")], [2, failed("tool_timeout", "corr-1")]);
+    ctx.feed().push([1, delta("Partial answer")], [2, failed("provider_error", "corr-1")]);
     await done;
 
     expect(ctx.store.getState()).toMatchObject({
       status: "failed",
       answer: "Partial answer",
-      error: { key: "run.failed.tool_timeout", correlationId: "corr-1" },
+      error: { key: "run.failed.provider_error", correlationId: "corr-1" },
     });
   });
 
@@ -536,7 +431,7 @@ describe("run store", () => {
       }),
     );
 
-    await ctx.store.getState().startAsk("What is the term?", "document");
+    await ctx.store.getState().start({ prompt: "What is the term?" });
 
     expect(ctx.store.getState()).toMatchObject({
       status: "failed",
@@ -544,6 +439,28 @@ describe("run store", () => {
       error: { key: "run.failed.generic", correlationId: "corr-3" },
     });
     expect(ctx.api.streamEvents).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    [413, "payload_too_large"],
+    [400, "protocol_error"],
+  ] as const)("a snapshot the service rejects (%i %s) fails the run with the generic message", async (status, code) => {
+    const ctx = setup();
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: `run.failed.${code}`,
+        debug: { status, code, correlationId: "corr-big" },
+      }),
+    );
+
+    await ctx.store.getState().start({ prompt: "Review this" });
+
+    expect(ctx.store.getState()).toMatchObject({
+      status: "failed",
+      serviceLost: false,
+      error: { key: "run.failed.generic", correlationId: "corr-big" },
+    });
   });
 
   it.each([
@@ -560,7 +477,7 @@ describe("run store", () => {
     const ctx = setup();
     ctx.api.createRun.mockRejectedValueOnce(error);
 
-    await ctx.store.getState().startAsk("What is the term?", "document");
+    await ctx.store.getState().start({ prompt: "What is the term?" });
 
     expect(ctx.store.getState()).toMatchObject({
       status: "failed",
@@ -590,10 +507,10 @@ describe("run store", () => {
     ctx.api.createRun.mockRejectedValueOnce(
       new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
     );
-    await ctx.store.getState().startAsk("What is the term?", "document");
+    await ctx.store.getState().start({ prompt: "What is the term?" });
     expect(ctx.store.getState().serviceLost).toBe(true);
 
-    void ctx.store.getState().startAsk("Again?", "document");
+    void ctx.store.getState().start({ prompt: "Again?" });
 
     expect(ctx.store.getState()).toMatchObject({ status: "starting", serviceLost: false, error: undefined });
   });
@@ -613,15 +530,28 @@ describe("run store", () => {
     });
   });
 
-  it("a failed selection read fails the run with its message key", async () => {
+  it("a failed snapshot capture fails the run with its message key and sends nothing", async () => {
     const ctx = setup();
-    vi.spyOn(ctx.document, "getSelection").mockRejectedValueOnce(
+    vi.spyOn(ctx.document, "captureSnapshot").mockRejectedValueOnce(
       new CounselError({ kind: "office", userMessageKey: "office.generic", officeCode: "GeneralException" }),
     );
 
-    await ctx.store.getState().startAsk("What is the term?", "selection");
+    await ctx.store.getState().start({ prompt: "What is the term?" });
 
     expect(ctx.store.getState()).toMatchObject({ status: "failed", error: { key: "office.generic" } });
+    expect(ctx.api.createRun).not.toHaveBeenCalled();
+  });
+
+  it("dispose while the snapshot is being captured never creates the run", async () => {
+    const ctx = setup();
+    const capturing = deferred<Awaited<ReturnType<FakeWordDocument["captureSnapshot"]>>>();
+    vi.spyOn(ctx.document, "captureSnapshot").mockImplementationOnce(() => capturing.promise);
+
+    const done = ctx.store.getState().start({ prompt: "What is the term?" });
+    ctx.store.getState().dispose();
+    capturing.resolve(await createFakeWordDocument(mutualNda).captureSnapshot());
+    await done;
+
     expect(ctx.api.createRun).not.toHaveBeenCalled();
   });
 
@@ -642,7 +572,8 @@ describe("run store", () => {
     const creating = deferred<{ runId: string }>();
     ctx.api.createRun.mockImplementationOnce(() => creating.promise);
 
-    const done = ctx.store.getState().startAsk("What is the term?", "document");
+    const done = ctx.store.getState().start({ prompt: "What is the term?" });
+    await settle();
     ctx.store.getState().dispose();
     creating.resolve({ runId: RUN_ID });
     await done;

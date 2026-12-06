@@ -2,7 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const QUESTION = "What are the payment terms?";
 /**
- * The mock runner is seeded by the instruction. This one streams its answer in 4 deltas; QUESTION's answer is short
+ * The mock runner is seeded by the prompt. This one streams its answer in 4 deltas; QUESTION's answer is short
  * enough to arrive in 2.
  */
 const LONG_ANSWER_QUESTION = "Summarize the confidentiality obligations.";
@@ -52,7 +52,7 @@ function sampleAnswerLengths(opts: { intervalMs: number; timeoutMs: number; read
   });
 }
 
-test("ask round-trips tool calls and shows citations", async ({ page }) => {
+test("ask answers from the whole document and shows citations", async ({ page }) => {
   await openPane(page);
   await ask(page);
 
@@ -89,8 +89,8 @@ test("citation click selects in the fake", async ({ page }) => {
     .toBe(pid);
 });
 
-test("tool-error scenario shows error with reference", async ({ page }) => {
-  await openPane(page, "&scenario=tool-error");
+test("error scenario shows error with reference", async ({ page }) => {
+  await openPane(page, "&scenario=error");
   await ask(page);
 
   await expect(page.getByText("Counsel couldn't finish. Your document wasn't changed.")).toBeVisible();

@@ -1,139 +1,61 @@
-import {
-  GetOutlineArgs,
-  hashText,
-  ReadParagraphsArgs,
-  ReadParagraphsResult,
-  RunEvent,
-  type CreateRunRequest,
-  type OutlineResult,
-  type PaneToolName,
-  type ParagraphRead,
-} from "@counsel/shared";
+import path from "node:path";
+import { RunEvent, type WordSnapshot } from "@counsel/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { packageDir } from "../src/config";
+import { loadLibrary } from "../src/library/library";
 import { validateCitation } from "../src/runner/citations";
-import { createMockRunner } from "../src/runner/mock/mockRunner";
-import type { RunContext, ServedTexts, ToolOutcome } from "../src/runner/types";
+import { createMockRunner, type MockRunnerOptions } from "../src/runner/mock/mockRunner";
+import type { RunContext } from "../src/runner/types";
+import { createSnapshotIndex } from "../src/runs/snapshotIndex";
+import { northwindLike, paragraph, snapshotOf, startRequest } from "./helpers/snapshots";
 
-const baseRequest: CreateRunRequest = {
-  mode: "ask",
-  instruction: "What are the payment terms?",
-  scope: { kind: "document" },
-  prefs: { applyMode: "reviewFirst" },
-  host: { app: "word", platform: "Mac", build: "16.0", capabilities: { minimumMet: true } },
-};
-
-interface FakeDocument {
-  outline: OutlineResult;
-  paragraphs: ParagraphRead[];
-}
-
-function paragraph(pid: string, ordinal: number, text: string): ParagraphRead {
-  return { pid, ordinal, text, textHash: hashText(text), kind: "body" };
-}
-
-/** One outline item per clause, with pids p1, p2, … */
-function documentWith(clauses: { label: string; text: string }[]): FakeDocument {
-  return {
-    outline: {
-      paragraphCount: clauses.length,
-      items: clauses.map((clause, i) => ({
-        pid: `p${i + 1}`,
-        ordinal: i,
-        label: clause.label,
-        firstLine: clause.text.slice(0, 120),
-        level: 0,
-      })),
-      truncated: false,
-    },
-    paragraphs: clauses.map((clause, i) => paragraph(`p${i + 1}`, i, clause.text)),
-  };
-}
-
-const sixClauses = documentWith([
-  { label: "1.", text: "The Supplier shall deliver the Goods on the Delivery Date. Delivery is DDP." },
-  { label: "2.", text: "The Customer shall pay each invoice within 30 days! Interest accrues on late payments." },
-  { label: "3.", text: "Each party shall keep the other's information secret. This survives termination." },
-  { label: "4.", text: "Is either party liable for indirect loss? No, neither party is." },
-  { label: "5.", text: "The Supplier indemnifies the Customer against third-party claims. Notice is required." },
-  { label: "6.", text: "This Agreement is governed by English law" },
-]);
-
-type Pane = (name: PaneToolName, args: unknown) => ToolOutcome;
-
-const INVALID_ARGS: ToolOutcome = { ok: false, code: "invalid_args", message: "Invalid arguments." };
-
-/** Answers tool calls the way the task pane's executor does, including argument validation. */
-function fakePane(doc: FakeDocument): Pane {
-  return (name, args) => {
-    switch (name) {
-      case "get_outline":
-        return GetOutlineArgs.safeParse(args).success ? { ok: true, result: doc.outline } : INVALID_ARGS;
-      case "read_paragraphs": {
-        const parsed = ReadParagraphsArgs.safeParse(args);
-        if (!parsed.success) return INVALID_ARGS;
-        const read = parsed.data;
-        const paragraphs =
-          "pids" in read
-            ? read.pids.map((pid) => doc.paragraphs.find((p) => p.pid === pid) ?? { pid, missing: true as const })
-            : doc.paragraphs.filter((p) => p.ordinal >= read.fromOrdinal && p.ordinal < read.fromOrdinal + read.count);
-        return { ok: true, result: { paragraphs } };
-      }
-      default:
-        return { ok: false, code: "unsupported", message: "Unsupported." };
-    }
-  };
-}
+const library = loadLibrary(path.join(packageDir, "library"));
 
 interface Harness {
   ctx: RunContext;
   events: RunEvent[];
-  calls: { name: PaneToolName; args: unknown }[];
   abort(): void;
 }
 
-function harness(opts: {
-  pane: Pane;
-  instruction?: string;
-  scenario?: string;
-  runId?: string;
-  onEvent?: (event: RunEvent, abort: () => void) => void;
-}): Harness {
+function harness(
+  opts: {
+    snapshot?: WordSnapshot;
+    prompt?: string;
+    scenario?: string;
+    runId?: string;
+    onEvent?: (event: RunEvent, abort: () => void) => void;
+  } = {},
+): Harness {
   const runId = opts.runId ?? "run-1";
   const events: RunEvent[] = [];
-  const calls: Harness["calls"] = [];
   const controller = new AbortController();
   const abort = (): void => controller.abort();
-  const texts = new Map<string, { text: string; hash: string }>();
-  const served: ServedTexts = {
-    record: (p) => void texts.set(p.pid, { text: p.text, hash: p.textHash }),
-    get: (pid) => texts.get(pid),
-  };
+  const request = startRequest({
+    ...(opts.prompt === undefined ? {} : { prompt: opts.prompt }),
+    ...(opts.snapshot === undefined ? {} : { snapshot: opts.snapshot }),
+  });
   const emit = (event: RunEvent): void => {
     events.push(RunEvent.parse(event));
     opts.onEvent?.(event, abort);
   };
   const ctx: RunContext = {
     runId,
-    request: { ...baseRequest, instruction: opts.instruction ?? baseRequest.instruction },
+    request,
+    sources: [],
+    library,
+    snapshot: createSnapshotIndex(request.snapshot),
     scenario: opts.scenario,
     emit,
     fail: (code, message) => emit({ type: "run.failed", error: { code, message, correlationId: runId } }),
-    callTool: (name, args) => {
-      calls.push({ name, args });
-      const outcome = opts.pane(name, args);
-      // Like the tool bridge: served texts are recorded before the call resolves.
-      if (outcome.ok && name === "read_paragraphs") {
-        for (const p of ReadParagraphsResult.parse(outcome.result).paragraphs) if (!("missing" in p)) served.record(p);
-      }
-      return Promise.resolve(outcome);
-    },
-    served,
     signal: controller.signal,
   };
-  return { ctx, events, calls, abort };
+  return { ctx, events, abort };
 }
 
-const runMock = (h: Harness, deltaDelayMs = 0): Promise<void> => createMockRunner({ deltaDelayMs }).run(h.ctx);
+const NO_DELAYS: MockRunnerOptions = { deltaDelayMs: 0, stepDelayMs: 0, suggestionDelayMs: 0 };
+
+const runMock = (h: Harness, opts: MockRunnerOptions = NO_DELAYS): Promise<void> =>
+  createMockRunner(opts).run(h.ctx);
 
 function ofType<T extends RunEvent["type"]>(events: RunEvent[], type: T): Extract<RunEvent, { type: T }>[] {
   return events.filter((event): event is Extract<RunEvent, { type: T }> => event.type === type);
@@ -144,217 +66,210 @@ const answerOf = (events: RunEvent[]): string =>
     .map((delta) => delta.text)
     .join("");
 
+const doneStepLabels = (events: RunEvent[]): string[] =>
+  ofType(events, "agent.step")
+    .filter((step) => step.status === "done")
+    .map((step) => step.label);
+
 /** `step:<id>:<status>` for steps, the event type otherwise. */
 const shapeOf = (events: RunEvent[]): string[] =>
   events.map((event) => (event.type === "agent.step" ? `step:${event.stepId}:${event.status}` : event.type));
 
-function readPids(h: Harness): string[] {
-  const args = ReadParagraphsArgs.parse(h.calls[1]?.args);
-  if (!("pids" in args)) throw new Error("expected a read by pids");
-  return args.pids;
-}
+const citedPids = (events: RunEvent[]): string[] => ofType(events, "citation").map((citation) => citation.pid);
+
+const textOf = (snapshot: WordSnapshot, pid: string): string | undefined =>
+  snapshot.paragraphs.find((p) => p.pid === pid)?.text;
+
+const numberedPids = (snapshot: WordSnapshot): string[] =>
+  snapshot.paragraphs.filter((p) => p.headingLevel !== undefined || p.listString !== undefined).map((p) => p.pid);
 
 afterEach(() => {
   vi.useRealTimers();
 });
 
-describe("validateCitation", () => {
-  it("accepts a non-empty substring of the served text for that pid only", () => {
-    const h = harness({ pane: fakePane(sixClauses) });
-    const [first] = sixClauses.paragraphs;
-    if (first === undefined) throw new Error("fixture");
-    h.ctx.served.record(first);
+describe("createSnapshotIndex and validateCitation", () => {
+  const snapshot = snapshotOf([
+    paragraph("p1", 0, "The Supplier shall deliver the Goods. Delivery is DDP."),
+    paragraph("p2", 1, "Other text."),
+  ]);
+  const index = createSnapshotIndex(snapshot);
 
-    expect(validateCitation(h.ctx.served, "p1", "deliver the Goods")).toBe(true);
-    expect(validateCitation(h.ctx.served, "p1", first.text)).toBe(true);
-    expect(validateCitation(h.ctx.served, "p1", "deliver the goods")).toBe(false);
-    expect(validateCitation(h.ctx.served, "p2", "deliver the Goods")).toBe(false);
-    expect(validateCitation(h.ctx.served, "p1", "")).toBe(false);
+  it("finds each paragraph's text and ordinal by pid", () => {
+    expect(index.paragraphs).toEqual(snapshot.paragraphs);
+    expect(index.get("p2")).toEqual({ text: "Other text.", ordinal: 1 });
+    expect(index.get("p9")).toBeUndefined();
+  });
+
+  it("accepts a non-empty substring of the snapshot text for that pid only", () => {
+    expect(validateCitation(index, "p1", "deliver the Goods")).toBe(true);
+    expect(validateCitation(index, "p1", "The Supplier shall deliver the Goods. Delivery is DDP.")).toBe(true);
+    expect(validateCitation(index, "p1", "deliver the goods")).toBe(false);
+    expect(validateCitation(index, "p2", "deliver the Goods")).toBe(false);
+    expect(validateCitation(index, "p9", "deliver the Goods")).toBe(false);
+    expect(validateCitation(index, "p1", "")).toBe(false);
   });
 });
 
-describe("MockRunner", () => {
-  it("happy path emits steps → citations → deltas → completed", async () => {
-    const h = harness({ pane: fakePane(sixClauses) });
+describe("MockRunner general assistant", () => {
+  it("the general assistant cites 2–4 numbered or heading paragraphs from the snapshot", async () => {
+    const h = harness({ prompt: "What are the payment terms?" });
     await runMock(h);
 
-    expect(h.calls[0]).toEqual({ name: "get_outline", args: { maxItems: 50 } });
-    expect(h.calls.map((call) => call.name)).toEqual(["get_outline", "read_paragraphs"]);
-    const pids = readPids(h);
-    expect(pids.length).toBeGreaterThanOrEqual(2);
-    expect(pids.length).toBeLessThanOrEqual(4);
-    const start = sixClauses.outline.items.findIndex((item) => item.pid === pids[0]);
-    expect(pids).toEqual(sixClauses.outline.items.slice(start, start + pids.length).map((item) => item.pid));
-
+    expect(doneStepLabels(h.events)).toEqual(["Read the whole document · 12 paragraphs", "Writing the answer"]);
     const citations = ofType(h.events, "citation");
+    expect(citations.length).toBeGreaterThanOrEqual(2);
+    expect(citations.length).toBeLessThanOrEqual(4);
+    // Consecutive among the numbered and heading paragraphs.
+    const numbered = numberedPids(northwindLike);
+    const start = numbered.indexOf(citations[0]?.pid ?? "");
+    expect(start).toBeGreaterThanOrEqual(0);
+    expect(citedPids(h.events)).toEqual(numbered.slice(start, start + citations.length));
+    for (const c of citations) expect(textOf(northwindLike, c.pid)).toContain(c.quote);
+    expect(new Set(citations.map((c) => c.citationId)).size).toBe(citations.length);
+    expect(answerOf(h.events)).toMatch(/^Based on the clauses I read: /);
+    expect(answerOf(h.events)).toBe(`Based on the clauses I read: ${citations.map((c) => c.quote).join(" … ")}`);
+
     const deltas = ofType(h.events, "answer.delta");
     expect(shapeOf(h.events)).toEqual([
-      "step:outline:started",
-      "step:outline:done",
       "step:read:started",
       "step:read:done",
       "step:write:started",
-      ...pids.map(() => "citation"),
+      ...citations.map(() => "citation"),
       ...deltas.map(() => "answer.delta"),
       "step:write:done",
       "run.completed",
     ]);
-
-    const steps = ofType(h.events, "agent.step");
-    const labelOf = (pid: string | undefined): string | undefined =>
-      sixClauses.outline.items.find((item) => item.pid === pid)?.label;
-    expect(steps.map((step) => [step.stepId, step.kind, step.label])).toEqual([
-      ["outline", "tool", "Reading the outline"],
-      ["outline", "tool", "Reading the outline"],
-      ["read", "tool", `Reading clauses ${labelOf(pids[0])}–${labelOf(pids.at(-1))}`],
-      ["read", "tool", `Reading clauses ${labelOf(pids[0])}–${labelOf(pids.at(-1))}`],
-      ["write", "writing", "Writing the answer"],
-      ["write", "writing", "Writing the answer"],
-    ]);
-
-    expect(citations.map((citation) => citation.pid)).toEqual(pids);
-    expect(new Set(citations.map((citation) => citation.citationId)).size).toBe(citations.length);
-    expect(answerOf(h.events)).toBe(
-      `Based on the clauses I read: ${citations.map((citation) => citation.quote).join(" … ")}`,
-    );
-    expect(deltas.length).toBeGreaterThan(1);
     for (const delta of deltas.slice(0, -1)) {
       expect(delta.text.length).toBeGreaterThanOrEqual(20);
       expect(delta.text.length).toBeLessThanOrEqual(60);
     }
-    expect(deltas.at(-1)?.text.length).toBeLessThanOrEqual(60);
-
     expect(h.events.at(-1)).toEqual({
       type: "run.completed",
-      stats: { toolCalls: 2, citations: citations.length, edits: 0, findings: 0 },
+      stats: { toolCalls: 0, citations: citations.length, edits: 0, findings: 0 },
     });
   });
 
-  it("is deterministic for the same instruction", async () => {
+  it("cites each paragraph's first sentence, trimmed and cut at 255 characters", async () => {
+    const h = harness({
+      snapshot: snapshotOf([
+        paragraph("a", 0, "  Customer shall pay monthly. Supplier shall invoice.", { listString: "1." }),
+        paragraph("b", 1, `The Customer shall ${"really ".repeat(50)}pay. Then it ends.`, { listString: "2." }),
+      ]),
+    });
+    await runMock(h);
+    expect(ofType(h.events, "citation").map(({ pid, quote }) => ({ pid, quote }))).toEqual([
+      { pid: "a", quote: "Customer shall pay monthly." },
+      { pid: "b", quote: `The Customer shall ${"really ".repeat(50)}pay. Then it ends.`.slice(0, 255) },
+    ]);
+  });
+
+  it("is deterministic for the same prompt, and the choice depends on the prompt", async () => {
     const withoutIds = (events: RunEvent[]): RunEvent[] =>
       events.map((event) => (event.type === "citation" ? { ...event, citationId: "" } : event));
-    const a = harness({ pane: fakePane(sixClauses), runId: "run-a" });
-    const b = harness({ pane: fakePane(sixClauses), runId: "run-b" });
+    const a = harness({ runId: "run-a" });
+    const b = harness({ runId: "run-b" });
     await runMock(a);
     await runMock(b);
     expect(withoutIds(b.events)).toEqual(withoutIds(a.events));
-    expect(b.calls).toEqual(a.calls);
 
-    // The choice depends on the instruction.
     const choices = new Set<string>();
-    for (const instruction of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
-      const h = harness({ pane: fakePane(sixClauses), instruction });
+    for (const prompt of ["a", "b", "c", "d", "e", "f", "g", "h"]) {
+      const h = harness({ prompt });
       await runMock(h);
-      choices.add(readPids(h).join(","));
+      choices.add(citedPids(h.events).join(","));
     }
     expect(choices.size).toBeGreaterThan(1);
   });
 
-  it("every citation quote is a substring of served text", async () => {
-    const longSentence = `The Customer shall ${"really ".repeat(50)}pay. Then it ends.`;
-    const doc = documentWith([
-      { label: "1.", text: "  The Supplier indemnifies the Customer. Notice is required." },
-      { label: "2.", text: longSentence },
+  it("cites headings as well as list items, and never a blank paragraph", async () => {
+    const snapshot = snapshotOf([
+      paragraph("title", 0, "Services Agreement", { style: "Title" }),
+      paragraph("blank-heading", 1, "   ", { headingLevel: 1, style: "Heading 1" }),
+      paragraph("h-payment", 2, "Payment", { headingLevel: 1, style: "Heading 1" }),
+      paragraph("body", 3, "Invoices are due monthly."),
+      paragraph("blank-item", 4, "", { listString: "1.", listLevel: 0 }),
+      paragraph("item", 5, "Fees are fixed. They never change.", { listString: "2.", listLevel: 0 }),
     ]);
-    const h = harness({ pane: fakePane(doc) });
+    const h = harness({ snapshot });
     await runMock(h);
 
-    const citations = ofType(h.events, "citation");
-    expect(citations.map(({ pid, quote }) => ({ pid, quote }))).toEqual([
-      { pid: "p1", quote: "The Supplier indemnifies the Customer." },
-      { pid: "p2", quote: longSentence.slice(0, 255) },
-    ]);
-    for (const citation of citations) expect(h.ctx.served.get(citation.pid)?.text).toContain(citation.quote);
+    expect(citedPids(h.events)).toEqual(["h-payment", "item"]);
+    expect(answerOf(h.events)).toBe("Based on the clauses I read: Payment … Fees are fixed.");
   });
 
-  it("skips missing paragraphs without failing", async () => {
-    const doc = documentWith([
-      { label: "1.", text: "Gone. Deleted after the outline was read." },
-      { label: "2.", text: "The Customer shall pay within 30 days. Interest accrues." },
+  it("falls back to the first paragraphs when none is numbered or a heading", async () => {
+    const snapshot = snapshotOf([
+      paragraph("p1", 0, "Plain first paragraph. More."),
+      paragraph("p2", 1, "Plain second paragraph. More."),
+      paragraph("p3", 2, "Plain third paragraph. More."),
+      paragraph("p4", 3, "Plain fourth paragraph. More."),
+      paragraph("p5", 4, "Plain fifth paragraph. More."),
     ]);
-    const h = harness({ pane: fakePane({ ...doc, paragraphs: doc.paragraphs.slice(1) }) });
+    const h = harness({ snapshot });
     await runMock(h);
 
-    expect(readPids(h)).toEqual(["p1", "p2"]);
-    expect(ofType(h.events, "citation").map(({ pid, quote }) => ({ pid, quote }))).toEqual([
-      { pid: "p2", quote: "The Customer shall pay within 30 days." },
-    ]);
-    expect(ofType(h.events, "run.failed")).toEqual([]);
-    expect(answerOf(h.events)).toBe("Based on the clauses I read: The Customer shall pay within 30 days.");
-    expect(h.events.at(-1)).toEqual({
+    const pids = citedPids(h.events);
+    expect(pids.length).toBeGreaterThanOrEqual(2);
+    expect(pids.length).toBeLessThanOrEqual(4);
+    expect(pids).toEqual(["p1", "p2", "p3", "p4"].slice(0, pids.length));
+    expect(h.events.at(-1)?.type).toBe("run.completed");
+  });
+
+  it("answers without citations when the document has no text, and names one paragraph in the singular", async () => {
+    const empty = harness({ snapshot: snapshotOf([]) });
+    await runMock(empty);
+    expect(doneStepLabels(empty.events)).toEqual(["Read the whole document · 0 paragraphs", "Writing the answer"]);
+    expect(ofType(empty.events, "citation")).toEqual([]);
+    expect(answerOf(empty.events)).toBe("I couldn't find any clause text to quote.");
+    expect(empty.events.at(-1)).toEqual({
       type: "run.completed",
-      stats: { toolCalls: 2, citations: 1, edits: 0, findings: 0 },
+      stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
     });
+
+    const blank = harness({ snapshot: snapshotOf([paragraph("p1", 0, " ")]) });
+    await runMock(blank);
+    expect(doneStepLabels(blank.events)[0]).toBe("Read the whole document · 1 paragraph");
+    expect(answerOf(blank.events)).toBe("I couldn't find any clause text to quote.");
   });
 
-  it("tool-error scenario sends invalid outline args and fails with provider_error", async () => {
-    const h = harness({ pane: fakePane(sixClauses), scenario: "tool-error", runId: "run-err" });
+  it("the error scenario fails with provider_error after the first step", async () => {
+    const h = harness({ scenario: "error", runId: "run-err" });
     await runMock(h);
 
-    expect(h.calls).toEqual([{ name: "get_outline", args: { maxItems: 0 } }]);
+    const read = { type: "agent.step", stepId: "read", kind: "thinking", label: "Read the whole document · 12 paragraphs" };
     expect(h.events).toEqual([
-      { type: "agent.step", stepId: "outline", kind: "tool", label: "Reading the outline", status: "started" },
-      { type: "agent.step", stepId: "outline", kind: "tool", label: "Reading the outline", status: "failed" },
+      { ...read, status: "started" },
+      { ...read, status: "done" },
       {
         type: "run.failed",
-        error: { code: "provider_error", message: "Could not read the document outline.", correlationId: "run-err" },
+        error: { code: "provider_error", message: expect.any(String) as string, correlationId: "run-err" },
       },
     ]);
   });
 
-  it("an outline tool_timeout fails the run with tool_timeout", async () => {
-    const h = harness({
-      pane: () => ({ ok: false, code: "tool_timeout", message: "The task pane did not answer in time." }),
-      scenario: "tool-timeout",
-    });
-    await runMock(h);
+  it("paces the read step by stepDelayMs", async () => {
+    vi.useFakeTimers();
+    const h = harness();
+    const done = runMock(h, { deltaDelayMs: 0, stepDelayMs: 300 });
 
-    expect(shapeOf(h.events)).toEqual(["step:outline:started", "step:outline:failed", "run.failed"]);
-    expect(ofType(h.events, "run.failed")[0]?.error).toEqual({
-      code: "tool_timeout",
-      message: "Word didn't respond in time.",
-      correlationId: "run-1",
-    });
-  });
-
-  it("a failed read fails the run with provider_error", async () => {
-    const pane = fakePane(sixClauses);
-    const h = harness({
-      pane: (name, args) =>
-        name === "read_paragraphs" ? { ok: false, code: "office_error", message: "error.office" } : pane(name, args),
-    });
-    await runMock(h);
-
-    expect(shapeOf(h.events)).toEqual([
-      "step:outline:started",
-      "step:outline:done",
-      "step:read:started",
-      "step:read:failed",
-      "run.failed",
-    ]);
-    expect(ofType(h.events, "run.failed")[0]?.error).toMatchObject({
-      code: "provider_error",
-      message: "Could not read the clauses.",
-    });
-  });
-
-  it("a cancelled tool call ends the runner without further events", async () => {
-    const h = harness({ pane: () => ({ ok: false, code: "cancelled", message: "The run has ended." }) });
-    await runMock(h);
-
-    expect(shapeOf(h.events)).toEqual(["step:outline:started"]);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(shapeOf(h.events)).toEqual(["step:read:started"]);
+    await vi.advanceTimersByTimeAsync(299);
+    expect(shapeOf(h.events)).toEqual(["step:read:started"]);
+    await vi.advanceTimersByTimeAsync(1);
+    await done;
+    expect(h.events.at(-1)?.type).toBe("run.completed");
   });
 
   it("stops promptly when signal aborts", async () => {
     const h = harness({
-      pane: fakePane(sixClauses),
       onEvent: (event, abort) => {
         // Aborts while the runner waits before the next delta.
         if (event.type === "answer.delta") setTimeout(abort, 0);
       },
     });
     // A delay that isn't cut short by the abort would outlast the test timeout.
-    await runMock(h, 60_000);
+    await runMock(h, { deltaDelayMs: 60_000, stepDelayMs: 0 });
 
     expect(ofType(h.events, "answer.delta")).toHaveLength(1);
     expect(h.events.at(-1)?.type).toBe("answer.delta");
@@ -362,8 +277,8 @@ describe("MockRunner", () => {
 
   it("slow waits 5 s before the first step and spaces deltas 3× apart", async () => {
     vi.useFakeTimers();
-    const h = harness({ pane: fakePane(sixClauses), scenario: "slow" });
-    const done = runMock(h, 10);
+    const h = harness({ scenario: "slow" });
+    const done = runMock(h, { deltaDelayMs: 10, stepDelayMs: 0 });
     const deltaCount = (): number => ofType(h.events, "answer.delta").length;
 
     await vi.advanceTimersByTimeAsync(4_999);
@@ -381,69 +296,11 @@ describe("MockRunner", () => {
   });
 
   it("slow emits nothing when aborted during the initial wait", async () => {
-    const h = harness({ pane: fakePane(sixClauses), scenario: "slow" });
+    const h = harness({ scenario: "slow" });
     const done = runMock(h);
     h.abort();
     await done;
 
     expect(h.events).toEqual([]);
-    expect(h.calls).toEqual([]);
-  });
-
-  it("reads from the first paragraph when the outline has no items", async () => {
-    const doc = documentWith([
-      { label: "", text: "Plain first paragraph. More." },
-      { label: "", text: "Plain second paragraph. More." },
-      { label: "", text: "Plain third paragraph. More." },
-    ]);
-    const h = harness({ pane: fakePane({ ...doc, outline: { ...doc.outline, items: [] } }) });
-    await runMock(h);
-
-    const args = ReadParagraphsArgs.parse(h.calls[1]?.args);
-    if (!("fromOrdinal" in args)) throw new Error("expected a read by ordinal");
-    expect(args.fromOrdinal).toBe(0);
-    expect([2, 3]).toContain(args.count);
-    expect(ofType(h.events, "agent.step")[2]?.label).toBe(`Reading paragraphs 1–${args.count}`);
-    expect(ofType(h.events, "citation")).toHaveLength(args.count);
-    expect(h.events.at(-1)?.type).toBe("run.completed");
-  });
-
-  it("answers without reading when the document is empty", async () => {
-    const h = harness({
-      pane: fakePane({ outline: { paragraphCount: 0, items: [], truncated: false }, paragraphs: [] }),
-    });
-    await runMock(h);
-
-    expect(h.calls.map((call) => call.name)).toEqual(["get_outline"]);
-    expect(ofType(h.events, "citation")).toEqual([]);
-    expect(answerOf(h.events)).toBe("I couldn't find any clause text to quote.");
-    expect(h.events.at(-1)).toEqual({
-      type: "run.completed",
-      stats: { toolCalls: 1, citations: 0, edits: 0, findings: 0 },
-    });
-  });
-
-  it("names a single clause when the outline has one item", async () => {
-    const h = harness({ pane: fakePane(documentWith([{ label: "1.", text: "Only clause. Here." }])) });
-    await runMock(h);
-
-    expect(readPids(h)).toEqual(["p1"]);
-    expect(ofType(h.events, "agent.step")[2]?.label).toBe("Reading clause 1.");
-  });
-
-  it("keeps the read step label within 120 characters", async () => {
-    const h = harness({
-      pane: fakePane(
-        documentWith([
-          { label: "A".repeat(100), text: "First. More." },
-          { label: "B".repeat(100), text: "Second. More." },
-        ]),
-      ),
-    });
-    await runMock(h);
-
-    const label = ofType(h.events, "agent.step")[2]?.label ?? "";
-    expect(label).toHaveLength(120);
-    expect(label.startsWith(`Reading clauses ${"A".repeat(100)}`)).toBe(true);
   });
 });

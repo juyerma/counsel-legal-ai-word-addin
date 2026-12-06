@@ -4,7 +4,6 @@ import type { ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { AskPanel } from "../features/ask/AskPanel";
 import { createRunStore, type RunState, type RunStore } from "../run/runStore";
-import { createServedTextRegister, type ServedTextRegister } from "../run/servedTexts";
 import { Header } from "./Header";
 
 const useStyles = makeStyles({
@@ -25,46 +24,43 @@ export type AppProps = {
   onServiceLost?: () => void;
 };
 
-type Run = { store: RunStore; served: ServedTextRegister };
-
 /**
  * One run store per mount. It is created in the effect so that a remount (Strict Mode, Fast Refresh) gets a
  * fresh store rather than one its own cleanup disposed. Unmounting stops an active run.
  */
-function useRunStore(host: HostContext, api: ApiClient, scenario: string | undefined): Run | undefined {
-  const [run, setRun] = useState<Run>();
+function useRunStore(host: HostContext, api: ApiClient, scenario: string | undefined): RunStore | undefined {
+  const [store, setStore] = useState<RunStore>();
   useEffect(() => {
-    const served = createServedTextRegister();
-    const store = createRunStore({ api, host, served, scenario });
-    setRun({ store, served });
+    const created = createRunStore({ api, host, scenario });
+    setStore(created);
     return () => {
-      const state = store.getState();
+      const state = created.getState();
       if (state.status === "starting" || state.status === "streaming") void state.cancel();
       state.dispose();
     };
   }, [host, api, scenario]);
-  return run;
+  return store;
 }
 
-function useServiceLost(run: Run | undefined, onServiceLost: (() => void) | undefined) {
+function useServiceLost(store: RunStore | undefined, onServiceLost: (() => void) | undefined) {
   useEffect(() => {
-    if (run === undefined || onServiceLost === undefined) return;
+    if (store === undefined || onServiceLost === undefined) return;
     const check = (state: RunState) => {
       if (state.serviceLost) onServiceLost();
     };
-    check(run.store.getState());
-    return run.store.subscribe(check);
-  }, [run, onServiceLost]);
+    check(store.getState());
+    return store.subscribe(check);
+  }, [store, onServiceLost]);
 }
 
 export function App({ host, api, scenario, onServiceLost }: AppProps) {
   const styles = useStyles();
-  const run = useRunStore(host, api, scenario);
-  useServiceLost(run, onServiceLost);
+  const store = useRunStore(host, api, scenario);
+  useServiceLost(store, onServiceLost);
   return (
     <main className={styles.root} data-host-mode={host.mode}>
       <Header caps={host.caps} api={api} />
-      {run !== undefined && <AskPanel store={run.store} served={run.served} doc={host.document} />}
+      {store !== undefined && <AskPanel store={store} doc={host.document} />}
     </main>
   );
 }

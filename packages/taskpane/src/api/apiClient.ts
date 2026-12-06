@@ -5,21 +5,19 @@ import {
   ProvidersResponse,
   RunEvent,
   SseParser,
-  type CreateRunRequest,
-  type ToolResultPayload,
+  type StartRunRequest,
 } from "@counsel/shared";
 import type { z } from "zod";
 
 export type StreamedEvent = { id: number; event: RunEvent };
 
 export interface ApiClient {
-  createRun(req: CreateRunRequest, opts?: { scenario?: string }): Promise<CreateRunResponse>;
+  createRun(req: StartRunRequest, opts?: { scenario?: string }): Promise<CreateRunResponse>;
   /**
    * Yields each event once, in id order, until a terminal event. Reconnects with `Last-Event-ID` when the stream
    * ends early or the network fails; throws a `CounselError` (or the abort reason once `signal` aborts).
    */
   streamEvents(runId: string, opts: { lastEventId?: number; signal: AbortSignal }): AsyncIterable<StreamedEvent>;
-  postToolResult(runId: string, payload: ToolResultPayload): Promise<void>;
   cancelRun(runId: string): Promise<void>;
   getProviders(): Promise<ProvidersResponse>;
 }
@@ -233,9 +231,6 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
         postJson(req, runOpts?.scenario ? { "x-mock-scenario": runOpts.scenario } : {}),
       ),
     streamEvents,
-    async postToolResult(runId, payload) {
-      await send(runUrl(runId, "/tool-results"), postJson(payload));
-    },
     async cancelRun(runId) {
       // No body and no JSON content-type: the agent rejects an empty JSON body.
       await send(runUrl(runId, "/cancel"), { method: "POST", headers: auth });

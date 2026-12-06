@@ -1,5 +1,4 @@
-import type { ApiErrorCode, CreateRunRequest, PaneToolName, ProviderId, RunEvent } from "@counsel/shared";
-import type { ServedTexts, ToolOutcome } from "../runner/types";
+import type { ApiErrorCode, ProviderId, RunEvent } from "@counsel/shared";
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
 
@@ -8,15 +7,8 @@ export interface LoggedEvent {
   event: RunEvent;
 }
 
-export interface PendingCall {
-  name: PaneToolName;
-  resolve(outcome: ToolOutcome): void;
-  timer: NodeJS.Timeout;
-}
-
 export interface RunInit {
   id: string;
-  request: CreateRunRequest;
   provider: ProviderId;
   scenario?: string;
   paneDisconnectMs: number;
@@ -32,37 +24,21 @@ const terminalStatus: Partial<Record<RunEvent["type"], RunStatus>> = {
 
 export const isTerminalEvent = (event: RunEvent): boolean => terminalStatus[event.type] !== undefined;
 
-const RUN_ENDED: ToolOutcome = { ok: false, code: "cancelled", message: "The run has ended." };
-
-function createServedTexts(): ServedTexts {
-  const texts = new Map<string, { text: string; hash: string }>();
-  return {
-    record(p) {
-      texts.set(p.pid, { text: p.text, hash: p.textHash });
-    },
-    get: (pid) => texts.get(pid),
-  };
-}
-
 /**
- * One run: an append-only event log (ids start at 1), live listeners, pending pane tool calls and pane presence.
- * After the terminal event, later events are dropped, the signal is aborted, pending tool calls resolve with
- * `cancelled`, and the run holds no timers.
+ * One run: an append-only event log (ids start at 1), live listeners and pane presence. After the terminal event,
+ * later events are dropped, the signal is aborted and the run holds no timers. The run doesn't keep its request:
+ * the snapshot lives only as long as the runner needs it.
  */
 export class Run {
   readonly id: string;
-  readonly request: CreateRunRequest;
   readonly provider: ProviderId;
   readonly scenario: string | undefined;
-  readonly served = createServedTexts();
   readonly events: LoggedEvent[] = [];
   readonly startedAt = performance.now();
 
   private runStatus: RunStatus = "running";
   private readonly controller = new AbortController();
   private readonly listeners = new Set<(entry: LoggedEvent) => void>();
-  private readonly pending = new Map<string, PendingCall>();
-  private readonly settled = new Set<string>();
   private readonly paneDisconnectMs: number;
   private readonly onTerminal: (run: Run) => void;
   private connections = 0;
@@ -70,7 +46,6 @@ export class Run {
 
   constructor(init: RunInit) {
     this.id = init.id;
-    this.request = init.request;
     this.provider = init.provider;
     this.scenario = init.scenario;
     this.paneDisconnectMs = init.paneDisconnectMs;
@@ -104,7 +79,6 @@ export class Run {
       clearTimeout(this.disconnectTimer);
       this.disconnectTimer = undefined;
       this.controller.abort();
-      for (const callId of [...this.pending.keys()]) this.settleCall(callId, RUN_ENDED);
       this.onTerminal(this);
     }
   }
@@ -120,28 +94,6 @@ export class Run {
   subscribe(listener: (entry: LoggedEvent) => void): () => void {
     this.listeners.add(listener);
     return () => this.listeners.delete(listener);
-  }
-
-  addPendingCall(callId: string, call: PendingCall): void {
-    this.pending.set(callId, call);
-  }
-
-  pendingCallName(callId: string): PaneToolName | undefined {
-    return this.pending.get(callId)?.name;
-  }
-
-  /** True when `callId` was issued by this run and has already been resolved (answered, timed out or ended). */
-  wasSettled(callId: string): boolean {
-    return this.settled.has(callId);
-  }
-
-  settleCall(callId: string, outcome: ToolOutcome): void {
-    const call = this.pending.get(callId);
-    if (call === undefined) return;
-    this.pending.delete(callId);
-    this.settled.add(callId);
-    clearTimeout(call.timer);
-    call.resolve(outcome);
   }
 
   /** An events response opened: the pane is present. */

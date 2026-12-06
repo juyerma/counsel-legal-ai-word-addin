@@ -1,13 +1,5 @@
 import { describe, expect, test } from "vitest";
-import {
-  EditOp,
-  ReadParagraphsArgs,
-  ReadParagraphsResult,
-  RunEvent,
-  SearchDocumentArgs,
-  StartRunRequest,
-  Suggestion,
-} from "../src/contract";
+import { EditOp, RunEvent, StartRunRequest, Suggestion } from "../src/contract";
 
 const host = { app: "word", platform: "Mac", build: "16.0", capabilities: {} };
 const paragraph = { pid: "p1", ordinal: 0, text: "Pay within thirty (30) days.", inTable: false,
@@ -18,23 +10,11 @@ const ok = { id: "r-s1", runId: "r", kind: "edit", title: "Net 45", risk: "low",
 test("unknown fields are stripped", () => {
   expect(RunEvent.parse({ type: "answer.delta", text: "hi", extra: 1 })).toEqual({ type: "answer.delta", text: "hi" });
 });
-test("read_paragraphs count is capped at 80", () => {
-  expect(ReadParagraphsArgs.safeParse({ fromOrdinal: 0, count: 81 }).success).toBe(false);
-  expect(ReadParagraphsArgs.safeParse({ fromOrdinal: 0, count: 80 }).success).toBe(true);
-});
-test("search query ≤ 255 chars, max ≤ 50, default 20", () => {
-  expect(SearchDocumentArgs.safeParse({ query: "x".repeat(256) }).success).toBe(false);
-  expect(SearchDocumentArgs.safeParse({ query: "x", max: 51 }).success).toBe(false);
-  expect(SearchDocumentArgs.parse({ query: "x" }).max).toBe(20);
-});
 test("EditOp rejects overlapping or unsorted ops", () => {
   const base = { id: "e1", runId: "r1", kind: "replaceText", pid: "p", baseHash: "0".repeat(16), ordinalHint: 0, risk: "low" };
   expect(EditOp.safeParse({ ...base, ops: [{ start: 0, end: 5, insert: "a" }, { start: 4, end: 6, insert: "b" }] }).success).toBe(false);
   expect(EditOp.safeParse({ ...base, ops: [{ start: 6, end: 7, insert: "" }, { start: 0, end: 1, insert: "" }] }).success).toBe(false);
   expect(EditOp.safeParse({ ...base, ops: [{ start: 0, end: 1, insert: "" }, { start: 1, end: 2, insert: "x" }] }).success).toBe(true);
-});
-test("ReadParagraphsResult accepts missing entries", () => {
-  expect(ReadParagraphsResult.parse({ paragraphs: [{ pid: "p9", missing: true }] }).paragraphs[0]).toEqual({ pid: "p9", missing: true });
 });
 test("StartRunRequest defaults sourceIds and caps the prompt", () => {
   const req = { prompt: "Conform this", snapshot: { kind: "word", paragraphs: [paragraph], selectedPids: [] }, host };
@@ -55,6 +35,15 @@ test("a flag has no ops and an edit has at least one", () => {
 test("RunEvent accepts suggestion events and run.started without mode", () => {
   expect(RunEvent.safeParse({ type: "suggestion", suggestion: ok }).success).toBe(true);
   expect(RunEvent.safeParse({ type: "run.started", runId: "r", agentId: "term-sheet-conformer", provider: "mock" }).success).toBe(true);
+});
+test("the pane tool protocol is gone: no tool.call event and no mode on run.started", () => {
+  const toolCall = { type: "tool.call", callId: "c1", name: "get_outline", args: {}, timeoutMs: 20_000 };
+  expect(RunEvent.safeParse(toolCall).success).toBe(false);
+  expect(RunEvent.parse({ type: "run.started", runId: "r", mode: "ask", provider: "mock" })).toEqual({
+    type: "run.started",
+    runId: "r",
+    provider: "mock",
+  });
 });
 
 describe("EditOp variants", () => {

@@ -19,7 +19,6 @@ export interface AgentConfig {
     anthropic?: { apiKey: string; model: string };
     openai?: { apiKey: string; model: string };
   };
-  toolTimeoutMs: number;
   paneDisconnectMs: number;
   heartbeatMs: number;
   runRetentionMs: number;
@@ -70,7 +69,6 @@ export function loadConfig(env: NodeJS.ProcessEnv, overrides: Partial<AgentConfi
     devTokenFile: tokenFile ? path.resolve(repoRoot, tokenFile) : path.join(repoRoot, ".counsel", "dev-token"),
     defaultProvider: defaultProvider.data,
     providers: readProviders(env),
-    toolTimeoutMs: 20_000,
     paneDisconnectMs: 30_000,
     heartbeatMs: 15_000,
     runRetentionMs: 600_000,

@@ -1,19 +1,8 @@
-import {
-  Button,
-  makeStyles,
-  MessageBar,
-  MessageBarBody,
-  Radio,
-  RadioGroup,
-  Text,
-  Textarea,
-  tokens,
-} from "@fluentui/react-components";
+import { Button, makeStyles, MessageBar, MessageBarBody, Text, Textarea, tokens } from "@fluentui/react-components";
 import type { WordDocumentPort } from "@counsel/office-gateway";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { useStore } from "zustand";
 import type { RunError, RunStatus, RunStore } from "../../run/runStore";
-import type { ServedTextRegister } from "../../run/servedTexts";
 import { t } from "../../strings/t";
 import { AnswerView } from "./AnswerView";
 import { StepsTimeline } from "./StepsTimeline";
@@ -23,8 +12,6 @@ const useStyles = makeStyles({
   actions: { display: "flex", gap: tokens.spacingHorizontalS },
 });
 
-type Scope = "document" | "selection";
-
 const isActive = (status: RunStatus) => status === "starting" || status === "streaming";
 
 /** What the live region says: `ask.ready` once a run completes, so it is announced once per run. */
@@ -32,32 +19,6 @@ function statusKey(status: RunStatus): string | undefined {
   if (status === "completed") return "ask.ready";
   if (status === "cancelled") return "run.cancelled";
   return undefined;
-}
-
-/**
- * Whole document, or Selection when text was selected at mount and the user hasn't chosen yet. Word always reports
- * the caret's paragraph, so only selected text counts.
- */
-function useScope(doc: Pick<WordDocumentPort, "getSelection">) {
-  const [scope, setScope] = useState<Scope>("document");
-  const chosen = useRef(false);
-  useEffect(() => {
-    let mounted = true;
-    doc.getSelection().then(
-      ({ text }) => {
-        if (mounted && !chosen.current && text.trim() !== "") setScope("selection");
-      },
-      () => undefined,
-    );
-    return () => {
-      mounted = false;
-    };
-  }, [doc]);
-  const choose = (next: Scope) => {
-    chosen.current = true;
-    setScope(next);
-  };
-  return [scope, choose] as const;
 }
 
 /**
@@ -91,27 +52,26 @@ function RunErrorBar({ error }: { error: RunError }) {
 
 export type AskPanelProps = {
   store: RunStore;
-  served: ServedTextRegister;
-  doc: Pick<WordDocumentPort, "getSelection" | "selectCitation">;
+  doc: Pick<WordDocumentPort, "selectCitation">;
 };
 
-export function AskPanel({ store, served, doc }: AskPanelProps) {
+export function AskPanel({ store, doc }: AskPanelProps) {
   const styles = useStyles();
   const status = useStore(store, (s) => s.status);
-  const runId = useStore(store, (s) => s.runId);
   const steps = useStore(store, (s) => s.steps);
   const answer = useStore(store, (s) => s.answer);
   const citations = useStore(store, (s) => s.citations);
+  const ordinals = useStore(store, (s) => s.ordinals);
   const error = useStore(store, (s) => s.error);
   const [prompt, setPrompt] = useState("");
-  const [scope, setScope] = useScope(doc);
   const active = isActive(status);
   useEscapeToCancel(store, active);
 
+  // The whole document goes with every run, and a selection travels in the snapshot: there is no scope to choose.
   const submit = () => {
-    const instruction = prompt.trim();
-    if (instruction === "" || isActive(store.getState().status)) return;
-    void store.getState().startAsk(instruction, scope);
+    const text = prompt.trim();
+    if (text === "" || isActive(store.getState().status)) return;
+    void store.getState().start({ prompt: text });
   };
 
   const onPromptKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
@@ -131,15 +91,6 @@ export function AskPanel({ store, served, doc }: AskPanelProps) {
         aria-label={t("ask.placeholder")}
         resize="vertical"
       />
-      <RadioGroup
-        layout="horizontal"
-        value={scope}
-        onChange={(_, data) => setScope(data.value === "selection" ? "selection" : "document")}
-        aria-label={t("ask.scope")}
-      >
-        <Radio value="document" label={t("ask.scope.document")} />
-        <Radio value="selection" label={t("ask.scope.selection")} />
-      </RadioGroup>
       <div className={styles.actions}>
         <Button appearance="primary" disabled={active || prompt.trim() === ""} onClick={submit}>
           {t("ask.submit")}
@@ -152,11 +103,10 @@ export function AskPanel({ store, served, doc }: AskPanelProps) {
       </Text>
       <StepsTimeline steps={steps} />
       <AnswerView
-        runId={runId}
         answer={answer}
         citations={citations}
+        ordinals={ordinals}
         streaming={status === "streaming"}
-        served={served}
         doc={doc}
       />
     </div>

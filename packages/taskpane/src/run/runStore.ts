@@ -1,12 +1,10 @@
 import { CounselError, type Capabilities } from "@counsel/office-gateway";
-import type { AgentStepEvent, CitationEvent, HostInfo, RunEvent, RunScope, ToolCallEvent } from "@counsel/shared";
+import type { AgentStepEvent, CitationEvent, HostInfo, RunEvent } from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { correlationIdOf, isServiceLost, type ApiClient } from "../api/apiClient";
 import type { HostContext } from "../boot/boot";
 import { hasString } from "../strings/t";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "./frameBatcher";
-import type { ServedTextRegister } from "./servedTexts";
-import { executeTool } from "./toolExecutor";
 
 export type RunStatus = "idle" | "starting" | "streaming" | "completed" | "failed" | "cancelled";
 export type RunStep = Pick<AgentStepEvent, "stepId" | "kind" | "label" | "status">;
@@ -20,6 +18,8 @@ export type RunState = {
   steps: RunStep[];
   answer: string;
   citations: RunCitation[];
+  /** pid → ordinal in the run's snapshot, for the cited paragraphs. */
+  ordinals: Record<string, number>;
   error?: RunError;
   /**
    * The run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
@@ -28,10 +28,10 @@ export type RunState = {
   serviceLost: boolean;
   lastEventId: number;
   /**
-   * Starts an Ask run. Throws while a run is `starting` or `streaming`. The promise settles once the run stops
-   * streaming and never rejects: failures land in `status` and `error`.
+   * Captures the whole document and starts a run on it. Throws while a run is `starting` or `streaming`. The
+   * promise settles once the run stops streaming and never rejects: failures land in `status` and `error`.
    */
-  startAsk(instruction: string, scope: "document" | "selection"): Promise<void>;
+  start(input: { prompt: string; agentId?: string }): Promise<void>;
   /**
    * Asks the agent to cancel the active run; `status` becomes `cancelled` when `run.cancelled` arrives. If the
    * request fails, `error` is set (until the run completes or is cancelled) and the run carries on. Never rejects.
@@ -44,7 +44,6 @@ export type RunState = {
 export type RunStoreDeps = {
   api: ApiClient;
   host: HostContext;
-  served: ServedTextRegister;
   /** Mock runner scenario, sent as `x-mock-scenario`. */
   scenario?: string;
   raf?: Raf;
@@ -80,14 +79,14 @@ function hostInfo(caps: Capabilities): HostInfo {
   };
 }
 
-/** One run's private bookkeeping; `startAsk` replaces it. */
+/** One run's private bookkeeping; `start` replaces it. */
 type Session = {
   runId?: string;
   lastEventId: number;
   readonly controller: AbortController;
   readonly batcher: FrameBatcher;
-  /** The tail of the serial tool-call chain. */
-  tools: Promise<void>;
+  /** pid → ordinal in the snapshot sent with the run. */
+  snapshotOrdinals: ReadonlyMap<string, number>;
   /** `cancel()` came before the run id was known: cancel as soon as it is. */
   cancelOnCreate: boolean;
   /** The in-flight cancel request. */
@@ -99,16 +98,11 @@ type Session = {
 };
 
 /**
- * The task pane's run engine: starts an Ask run, consumes its events, executes the model's document tool calls
- * one at a time in arrival order and posts their results back.
- *
- * Tool calls are executed only while the run is live and no cancel is pending or accepted. A call that arrives
- * while a cancel request is in flight waits for its outcome. Once the run has ended or the agent has accepted
- * the cancel, calls are dropped without touching the document and without a reply: the agent has already
- * settled them (it ends pending calls with `cancelled` when the run ends) and rejects results for a finished run.
+ * The task pane's run engine: captures the whole document, starts a run on it and consumes the run's events. The
+ * agent reads only that snapshot, so citation ordinals come from it too.
  */
 export function createRunStore(deps: RunStoreDeps): RunStore {
-  const { api, host, served, scenario, raf } = deps;
+  const { api, host, scenario, raf } = deps;
   let session: Session | undefined;
 
   return createStore<RunState>()((set, get) => {
@@ -124,31 +118,6 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       update(s, patch);
       s.ended = true;
       s.controller.abort();
-    };
-
-    const mayRunTools = async (s: Session): Promise<boolean> => {
-      if (s.cancelling !== undefined) await s.cancelling;
-      return !s.ended && !s.cancelled;
-    };
-
-    const runTool = async (s: Session, runId: string, call: ToolCallEvent): Promise<void> => {
-      if (!(await mayRunTools(s))) return;
-      const result = await executeTool(call, { document: host.document, served, runId });
-      if (!(await mayRunTools(s))) return;
-      try {
-        await api.postToolResult(runId, result);
-      } catch (error) {
-        // The agent settles an unanswered call itself (tool_timeout), and the stream reports how the run ends,
-        // unless the agent is gone: then nothing will.
-        if (isServiceLost(error)) end(s, thrownFailure(error));
-      }
-    };
-
-    const enqueueTool = (s: Session, call: ToolCallEvent) => {
-      const { runId } = s;
-      if (runId === undefined) return;
-      // executeTool never rejects; the catch keeps one unexpected failure from stalling every later call.
-      s.tools = s.tools.then(() => runTool(s, runId, call)).catch(() => undefined);
     };
 
     const requestCancel = (s: Session, runId: string): Promise<void> => {
@@ -186,14 +155,14 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
         case "answer.delta":
           s.batcher.push(event.text);
           return;
-        case "citation":
+        case "citation": {
+          const ordinal = s.snapshotOrdinals.get(event.pid);
           update(s, {
             citations: [...get().citations, { citationId: event.citationId, pid: event.pid, quote: event.quote }],
+            ...(ordinal === undefined ? {} : { ordinals: { ...get().ordinals, [event.pid]: ordinal } }),
           });
           return;
-        case "tool.call":
-          enqueueTool(s, event);
-          return;
+        }
         // A failed cancel's error is stale once the run completes or is cancelled.
         case "run.completed":
           end(s, { status: "completed", error: undefined });
@@ -210,21 +179,19 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       }
     };
 
-    const scopeFor = async (scope: "document" | "selection"): Promise<RunScope> => {
-      if (scope === "document") return { kind: "document" };
-      const { pids, text } = await host.document.getSelection();
-      // Word always reports the caret's paragraph: a selection without text is just the caret.
-      return text.trim() !== "" && pids.length > 0 ? { kind: "selection", pids } : { kind: "document" };
-    };
-
-    const run = async (s: Session, instruction: string, scope: "document" | "selection"): Promise<void> => {
+    const run = async (s: Session, input: { prompt: string; agentId?: string }): Promise<void> => {
       try {
+        const snapshot = await host.document.captureSnapshot();
+        if (s.ended) return;
+        s.snapshotOrdinals = new Map(snapshot.paragraphs.map((p) => [p.pid, p.ordinal]));
+        // A snapshot the service rejects (too large, or past the contract's limits) fails the run like any other
+        // rejected request: the generic message, and nothing was written.
         const { runId } = await api.createRun(
           {
-            mode: "ask",
-            instruction,
-            scope: await scopeFor(scope),
-            prefs: { applyMode: "reviewFirst" },
+            ...(input.agentId === undefined ? {} : { agentId: input.agentId }),
+            prompt: input.prompt,
+            sourceIds: [],
+            snapshot,
             host: hostInfo(host.caps),
           },
           { scenario },
@@ -255,18 +222,18 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
       steps: [],
       answer: "",
       citations: [],
+      ordinals: {},
       serviceLost: false,
       lastEventId: 0,
 
-      startAsk(instruction, scope) {
+      start(input) {
         const { status } = get();
         if (status === "starting" || status === "streaming") throw new Error("run already active");
-        if (session?.runId !== undefined) served.clear(session.runId);
         const s: Session = {
           lastEventId: 0,
           controller: new AbortController(),
           batcher: createFrameBatcher((text) => update(s, { answer: get().answer + text }), raf),
-          tools: Promise.resolve(),
+          snapshotOrdinals: new Map(),
           cancelOnCreate: false,
           cancelled: false,
           ended: false,
@@ -278,11 +245,12 @@ export function createRunStore(deps: RunStoreDeps): RunStore {
           steps: [],
           answer: "",
           citations: [],
+          ordinals: {},
           error: undefined,
           serviceLost: false,
           lastEventId: 0,
         });
-        return run(s, instruction, scope);
+        return run(s, input);
       },
 
       cancel() {

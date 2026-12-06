@@ -1,7 +1,7 @@
-import type { ServedTexts } from "./types";
+import type { SnapshotIndex } from "../runs/snapshotIndex";
 
-/** True when `quote` is a non-empty substring of the text served to the model for `pid`. */
-export function validateCitation(served: ServedTexts, pid: string, quote: string): boolean {
-  const entry = served.get(pid);
+/** True when `quote` is a non-empty substring of the snapshot text of `pid`. */
+export function validateCitation(snapshot: SnapshotIndex, pid: string, quote: string): boolean {
+  const entry = snapshot.get(pid);
   return entry !== undefined && quote.length > 0 && entry.text.includes(quote);
 }

@@ -60,7 +60,7 @@ describe("bootHost", () => {
       minimumMet: true,
       word: { getTextOptions: true, highlight: true, annotations: true, positions: false },
     });
-    expect((await host.document.getOutline({ maxItems: 200 })).paragraphCount).toBeGreaterThan(0);
+    expect((await host.document.captureSnapshot()).paragraphs.length).toBeGreaterThan(0);
   });
 
   it("without ?fake=1 and Office.js, fails with boot.officeNotLoaded and never boots the fake", async () => {
@@ -228,7 +228,7 @@ describe("BootGate mock scenario", () => {
       <BootGate
         boot={() => Promise.resolve(host)}
         loadConfig={() => Promise.resolve({ apiBase: "/api/v1", devToken: "tok" })}
-        scenario="tool-error"
+        scenario="error"
       />,
     );
 
@@ -246,7 +246,7 @@ describe("BootGate mock scenario", () => {
   }
 
   it("sends the scenario with runs in fake mode", async () => {
-    expect(await scenarioHeaderFor("fake")).toBe("tool-error");
+    expect(await scenarioHeaderFor("fake")).toBe("error");
   });
 
   it("never sends the scenario in Office mode", async () => {
