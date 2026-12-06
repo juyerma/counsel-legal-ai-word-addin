@@ -1,7 +1,8 @@
 import { CounselError } from "@counsel/office-gateway";
 import { encodeSseEvent, type RunEvent, type StartRunRequest } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
-import { correlationIdOf, createApiClient } from "../src/api/apiClient";
+import { correlationIdOf, createApiClient, createSwitchableApiClient } from "../src/api/apiClient";
+import { fakeService } from "./threadHarness";
 
 const TOKEN = "test-token";
 
@@ -385,5 +386,100 @@ describe("requests", () => {
     const error = await rejection(client(fetchImpl).createRun(runRequest));
 
     expect(error.kind).toBe("network");
+  });
+});
+
+describe("Library", () => {
+  const termSheet = {
+    id: "northwind-term-sheet-v3",
+    title: "Term Sheet v3",
+    fileName: "Term Sheet v3.pdf",
+    matter: "northwind",
+    type: "termSheet",
+    date: "2026-11-02",
+  } as const;
+  const searchResponse = { results: [{ ...termSheet, snippet: { text: "Payment: Net 45.", marks: [[9, 12]] } }] };
+
+  /** The request's query parameters, in order. */
+  const paramsOf = (url: string | undefined) => [...new URL(url ?? "", "https://pane.test").searchParams];
+
+  it("getMatters gets the matters with the bearer token", async () => {
+    const body = { matters: [{ id: "northwind", name: "Northwind · MSA" }] };
+    const { fetchImpl, calls } = mockFetch([() => Response.json(body)]);
+
+    const res = await client(fetchImpl).getMatters();
+
+    expect(res).toEqual(body);
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe("/api/v1/library/matters");
+    expect(init.method ?? "GET").toBe("GET");
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("searchLibrary sends q, matter, type and limit as query parameters", async () => {
+    const { fetchImpl, calls } = mockFetch([() => Response.json(searchResponse)]);
+    const query = { q: "net 45 & co", matter: "northwind", type: "termSheet", limit: 5 } as const;
+
+    const res = await client(fetchImpl).searchLibrary(query);
+
+    expect(res).toEqual(searchResponse);
+    expect(calls[0]?.url.split("?")[0]).toBe("/api/v1/library/search");
+    expect(paramsOf(calls[0]?.url)).toEqual([
+      ["q", "net 45 & co"],
+      ["matter", "northwind"],
+      ["type", "termSheet"],
+      ["limit", "5"],
+    ]);
+    expect(headerOf(calls[0]?.init ?? {}, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("searchLibrary always sends q and leaves out the filters it isn't given", async () => {
+    const none = () => Response.json({ results: [] });
+    const { fetchImpl, calls } = mockFetch([none, none]);
+
+    await client(fetchImpl).searchLibrary({ q: "" });
+    await client(fetchImpl).searchLibrary({ q: "nda", matter: "" });
+
+    expect(paramsOf(calls[0]?.url)).toEqual([["q", ""]]);
+    expect(paramsOf(calls[1]?.url)).toEqual([["q", "nda"]]);
+  });
+
+  it("searchLibrary rejects results that aren't valid", async () => {
+    const invalid = { results: [{ ...termSheet, snippet: { text: "Net 45", marks: [[3, 99]] } }] };
+    const { fetchImpl } = mockFetch([() => Response.json(invalid)]);
+
+    const error = await rejection(client(fetchImpl).searchLibrary({ q: "net" }));
+
+    expect(error.kind).toBe("protocol");
+  });
+
+  it("getLibraryDoc gets the document by its id", async () => {
+    const doc = { ...termSheet, id: "term sheet/v3", text: "Payment: Net 45." };
+    const { fetchImpl, calls } = mockFetch([() => Response.json(doc)]);
+
+    const res = await client(fetchImpl).getLibraryDoc("term sheet/v3");
+
+    expect(res).toEqual(doc);
+    expect(calls[0]?.url).toBe("/api/v1/library/docs/term%20sheet%2Fv3");
+    expect(headerOf(calls[0]?.init ?? {}, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("the switchable client sends the Library calls to the client it uses now", async () => {
+    const before = fakeService().api;
+    const after = fakeService().api;
+    after.getLibraryDoc.mockResolvedValue({ ...termSheet, text: "Payment: Net 45." });
+    const api = createSwitchableApiClient(before);
+    api.use(after);
+
+    await api.getMatters();
+    await api.searchLibrary({ q: "net", limit: 3 });
+    await api.getLibraryDoc("northwind-term-sheet-v3");
+
+    expect(after.getMatters).toHaveBeenCalledTimes(1);
+    expect(after.searchLibrary).toHaveBeenCalledWith({ q: "net", limit: 3 });
+    expect(after.getLibraryDoc).toHaveBeenCalledWith("northwind-term-sheet-v3");
+    expect(before.getMatters).not.toHaveBeenCalled();
+    expect(before.searchLibrary).not.toHaveBeenCalled();
+    expect(before.getLibraryDoc).not.toHaveBeenCalled();
   });
 });

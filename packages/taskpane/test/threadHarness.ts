@@ -236,7 +236,7 @@ export const liabilitySuggestion = editSuggestion({
 
 /**
  * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`. It lists `agents` (the
- * conformer by default).
+ * conformer by default), and no matters or Library documents.
  */
 export function fakeService(agents: AgentInfo[] = [conformer]) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
@@ -256,6 +256,9 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     answerQuestion: vi.fn<ApiClient["answerQuestion"]>(() => Promise.resolve()),
     getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
     getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents })),
+    getMatters: vi.fn<ApiClient["getMatters"]>(() => Promise.resolve({ matters: [] })),
+    searchLibrary: vi.fn<ApiClient["searchLibrary"]>(() => Promise.resolve({ results: [] })),
+    getLibraryDoc: vi.fn<ApiClient["getLibraryDoc"]>(() => Promise.reject(new Error("unused"))),
   } satisfies ApiClient;
   return { api, feed };
 }

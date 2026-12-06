@@ -4,6 +4,10 @@ import {
   type AnswerRequest,
   ApiError,
   CreateRunResponse,
+  LibraryDoc,
+  type LibraryDocumentType,
+  LibrarySearchResponse,
+  MattersResponse,
   ProvidersResponse,
   RunEvent,
   SseParser,
@@ -12,6 +16,9 @@ import {
 import type { z } from "zod";
 
 export type StreamedEvent = { id: number; event: RunEvent };
+
+/** A Library search: `q` may be empty; each filter is left out when unset. */
+export type LibrarySearchQuery = { q: string; matter?: string; type?: LibraryDocumentType; limit?: number };
 
 export interface ApiClient {
   createRun(req: StartRunRequest, opts?: { scenario?: string }): Promise<CreateRunResponse>;
@@ -26,6 +33,11 @@ export interface ApiClient {
   getProviders(): Promise<ProvidersResponse>;
   /** The agent catalog. */
   getAgents(): Promise<AgentsResponse>;
+  /** The matters the Library files documents under. */
+  getMatters(): Promise<MattersResponse>;
+  searchLibrary(query: LibrarySearchQuery): Promise<LibrarySearchResponse>;
+  /** A Library document with its text. */
+  getLibraryDoc(id: string): Promise<LibraryDoc>;
 }
 
 export type ApiClientOptions = {
@@ -155,6 +167,9 @@ export function createSwitchableApiClient(initial: ApiClient): SwitchableApiClie
     answerQuestion: (runId, body) => current.answerQuestion(runId, body),
     getProviders: () => current.getProviders(),
     getAgents: () => current.getAgents(),
+    getMatters: () => current.getMatters(),
+    searchLibrary: (query) => current.searchLibrary(query),
+    getLibraryDoc: (id) => current.getLibraryDoc(id),
   };
 }
 
@@ -165,6 +180,8 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
   const sleep = opts.sleep ?? defaultSleep;
   const auth = { authorization: `Bearer ${opts.token}` };
   const runUrl = (runId: string, rest: string) => `${baseUrl}/runs/${encodeURIComponent(runId)}${rest}`;
+  const getJson = <S extends z.ZodType>(schema: S, path: string) =>
+    sendJson(schema, `${baseUrl}${path}`, { headers: auth });
 
   async function send(url: string, init: RequestInit): Promise<Response> {
     let res: Response;
@@ -262,7 +279,17 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
     async answerQuestion(runId, body) {
       await send(runUrl(runId, "/answers"), postJson(body));
     },
-    getProviders: () => sendJson(ProvidersResponse, `${baseUrl}/providers`, { headers: auth }),
-    getAgents: () => sendJson(AgentsResponse, `${baseUrl}/agents`, { headers: auth }),
+    getProviders: () => getJson(ProvidersResponse, "/providers"),
+    getAgents: () => getJson(AgentsResponse, "/agents"),
+    getMatters: () => getJson(MattersResponse, "/library/matters"),
+    searchLibrary({ q, matter, type, limit }) {
+      // The service refuses an empty filter, so an unset one is left out rather than sent empty.
+      const params = new URLSearchParams({ q });
+      if (matter) params.set("matter", matter);
+      if (type) params.set("type", type);
+      if (limit !== undefined) params.set("limit", String(limit));
+      return getJson(LibrarySearchResponse, `/library/search?${params.toString()}`);
+    },
+    getLibraryDoc: (id) => getJson(LibraryDoc, `/library/docs/${encodeURIComponent(id)}`),
   };
 }
