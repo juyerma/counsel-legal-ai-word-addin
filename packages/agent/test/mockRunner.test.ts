@@ -1,79 +1,12 @@
 import path from "node:path";
-import { RunEvent, type WordSnapshot } from "@counsel/shared";
+import type { RunEvent, WordSnapshot } from "@counsel/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { packageDir } from "../src/config";
-import { loadLibrary } from "../src/library/library";
 import { validateCitation } from "../src/runner/citations";
-import { createMockRunner, type MockRunnerOptions } from "../src/runner/mock/mockRunner";
-import type { RunContext } from "../src/runner/types";
 import { createSnapshotIndex } from "../src/runs/snapshotIndex";
-import { northwindLike, paragraph, snapshotOf, startRequest } from "./helpers/snapshots";
-
-const library = loadLibrary(path.join(packageDir, "library"));
-
-interface Harness {
-  ctx: RunContext;
-  events: RunEvent[];
-  abort(): void;
-}
-
-function harness(
-  opts: {
-    snapshot?: WordSnapshot;
-    prompt?: string;
-    scenario?: string;
-    runId?: string;
-    onEvent?: (event: RunEvent, abort: () => void) => void;
-  } = {},
-): Harness {
-  const runId = opts.runId ?? "run-1";
-  const events: RunEvent[] = [];
-  const controller = new AbortController();
-  const abort = (): void => controller.abort();
-  const request = startRequest({
-    ...(opts.prompt === undefined ? {} : { prompt: opts.prompt }),
-    ...(opts.snapshot === undefined ? {} : { snapshot: opts.snapshot }),
-  });
-  const emit = (event: RunEvent): void => {
-    events.push(RunEvent.parse(event));
-    opts.onEvent?.(event, abort);
-  };
-  const ctx: RunContext = {
-    runId,
-    request,
-    sources: [],
-    library,
-    snapshot: createSnapshotIndex(request.snapshot),
-    scenario: opts.scenario,
-    emit,
-    fail: (code, message) => emit({ type: "run.failed", error: { code, message, correlationId: runId } }),
-    signal: controller.signal,
-  };
-  return { ctx, events, abort };
-}
-
-const NO_DELAYS: MockRunnerOptions = { deltaDelayMs: 0, stepDelayMs: 0, suggestionDelayMs: 0 };
-
-const runMock = (h: Harness, opts: MockRunnerOptions = NO_DELAYS): Promise<void> =>
-  createMockRunner(opts).run(h.ctx);
-
-function ofType<T extends RunEvent["type"]>(events: RunEvent[], type: T): Extract<RunEvent, { type: T }>[] {
-  return events.filter((event): event is Extract<RunEvent, { type: T }> => event.type === type);
-}
-
-const answerOf = (events: RunEvent[]): string =>
-  ofType(events, "answer.delta")
-    .map((delta) => delta.text)
-    .join("");
-
-const doneStepLabels = (events: RunEvent[]): string[] =>
-  ofType(events, "agent.step")
-    .filter((step) => step.status === "done")
-    .map((step) => step.label);
-
-/** `step:<id>:<status>` for steps, the event type otherwise. */
-const shapeOf = (events: RunEvent[]): string[] =>
-  events.map((event) => (event.type === "agent.step" ? `step:${event.stepId}:${event.status}` : event.type));
+import { answerOf, doneStepLabels, harness, ofType, runMock, shapeOf } from "./helpers/runHarness";
+import { northwindLike, paragraph, snapshotOf } from "./helpers/snapshots";
 
 const citedPids = (events: RunEvent[]): string[] => ofType(events, "citation").map((citation) => citation.pid);
 
@@ -147,6 +80,17 @@ describe("MockRunner general assistant", () => {
       type: "run.completed",
       stats: { toolCalls: 0, citations: citations.length, edits: 0, findings: 0 },
     });
+  });
+
+  it("answers for an agent that has no mock script", async () => {
+    const conformer = loadAgentCatalog(path.join(packageDir, "agents")).get("term-sheet-conformer");
+    if (conformer === undefined) throw new Error("the shipped catalog has no term-sheet-conformer");
+    const h = harness({ agent: { ...conformer, mock: undefined } });
+    await runMock(h);
+
+    expect(doneStepLabels(h.events)).toEqual(["Read the whole document · 12 paragraphs", "Writing the answer"]);
+    expect(ofType(h.events, "suggestion")).toEqual([]);
+    expect(answerOf(h.events)).toMatch(/^Based on the clauses I read: /);
   });
 
   it("cites each paragraph's first sentence, trimmed and cut at 255 characters", async () => {

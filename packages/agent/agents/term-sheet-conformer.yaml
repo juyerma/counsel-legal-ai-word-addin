@@ -12,3 +12,25 @@ instructions:
   - Ask for the term sheet if none is attached.
   - Change only terms the term sheet covers; flag the rest.
   - Keep each edit minimal and cite the term sheet.
+mock:
+  steps: ["Read the whole document · {paragraphs} paragraphs", "Compared with {source}"]
+  answer: "I found {count} points to review against {source}. Each is drafted below; nothing in the document has changed yet."
+  noFindings: "I didn't find anything to change against {source}."
+  rules:
+    - id: payment-terms
+      title: Payment terms to Net 45
+      match: 'within (thirty \(30\)) days'
+      replace: forty-five (45)
+      rationale: Term Sheet v3 sets payment at Net 45.
+      sourceQuote: "Payment terms: Net 45 from receipt of invoice."
+    - id: renewal-flag
+      kind: flag
+      title: Renewal isn't in the term sheet
+      match: '(renews automatically for successive one-year periods)'
+      rationale: Term Sheet v3 doesn't address renewal. Confirm the auto-renewal with the business before signing.
+    - id: liability-cap
+      title: Cap liability at 12 months' fees
+      match: 'fees paid in the (six \(6\)) months'
+      replace: twelve (12)
+      rationale: Term Sheet v3 caps liability at twelve months' fees.
+      sourceQuote: "Liability cap: fees paid in the twelve (12) months preceding the claim."

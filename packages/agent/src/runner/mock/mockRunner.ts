@@ -1,10 +1,18 @@
 import type { AgentStepEvent, SnapshotParagraph } from "@counsel/shared";
 import { validateCitation } from "../citations";
 import type { AgentRunner, RunContext } from "../types";
+import { runAgentScript } from "./agentScript";
+import {
+  MOCK_ERROR_MESSAGE,
+  SLOW_DELAY_FACTOR,
+  SLOW_START_MS,
+  scenarioOf,
+  sleep,
+  streamAnswer,
+  type MockScenario,
+  type MockTiming,
+} from "./pacing";
 import { mulberry32, seedFromInstruction } from "./prng";
-
-const MOCK_SCENARIOS = ["happy", "slow", "error"] as const;
-export type MockScenario = (typeof MOCK_SCENARIOS)[number];
 
 export interface MockRunnerOptions {
   /** Pause between answer deltas; default 40. */
@@ -15,15 +23,10 @@ export interface MockRunnerOptions {
   suggestionDelayMs?: number;
 }
 
-type MockTiming = Required<MockRunnerOptions>;
-
-const SLOW_START_MS = 5_000;
-const SLOW_DELAY_FACTOR = 3;
 const MAX_QUOTE_LENGTH = 255;
 const ANSWER_PREFIX = "Based on the clauses I read: ";
 const QUOTE_SEPARATOR = " … ";
 const NO_QUOTES_ANSWER = "I couldn't find any clause text to quote.";
-const ERROR_MESSAGE = "The mock provider failed (error scenario).";
 
 type Step = Pick<AgentStepEvent, "stepId" | "kind" | "label">;
 
@@ -34,20 +37,6 @@ const readStep = (count: number): Step => ({
   kind: "thinking",
   label: `Read the whole document · ${count} ${count === 1 ? "paragraph" : "paragraphs"}`,
 });
-
-/** Resolves after `ms`, or as soon as `signal` aborts. */
-function sleep(ms: number, signal: AbortSignal): Promise<void> {
-  if (ms <= 0 || signal.aborted) return Promise.resolve();
-  return new Promise((resolve) => {
-    const finish = (): void => {
-      clearTimeout(timer);
-      signal.removeEventListener("abort", finish);
-      resolve();
-    };
-    const timer = setTimeout(finish, ms);
-    signal.addEventListener("abort", finish, { once: true });
-  });
-}
 
 const isNumberedOrHeading = (p: SnapshotParagraph): boolean =>
   p.headingLevel !== undefined || p.listString !== undefined;
@@ -82,7 +71,7 @@ class GeneralAssistant {
     private readonly ctx: RunContext,
     private readonly timing: MockTiming,
   ) {
-    this.scenario = MOCK_SCENARIOS.find((scenario) => scenario === ctx.scenario) ?? "happy";
+    this.scenario = scenarioOf(ctx);
     this.random = mulberry32(seedFromInstruction(ctx.request.prompt));
   }
 
@@ -99,7 +88,7 @@ class GeneralAssistant {
     if (ctx.signal.aborted) return;
     this.step(read, "done");
     if (this.scenario === "error") {
-      ctx.fail("provider_error", ERROR_MESSAGE);
+      ctx.fail("provider_error", MOCK_ERROR_MESSAGE);
       return;
     }
 
@@ -114,13 +103,7 @@ class GeneralAssistant {
 
     const answer = quotes.length > 0 ? ANSWER_PREFIX + quotes.join(QUOTE_SEPARATOR) : NO_QUOTES_ANSWER;
     const delayMs = slow ? timing.deltaDelayMs * SLOW_DELAY_FACTOR : timing.deltaDelayMs;
-    for (let at = 0; at < answer.length; ) {
-      if (at > 0) await sleep(delayMs, ctx.signal);
-      if (ctx.signal.aborted) return;
-      const size = 20 + Math.floor(this.random() * 41);
-      ctx.emit({ type: "answer.delta", text: answer.slice(at, at + size) });
-      at += size;
-    }
+    if (!(await streamAnswer(ctx, answer, delayMs, this.random))) return;
 
     this.step(WRITE_STEP, "done");
     ctx.emit({ type: "run.completed", stats: { toolCalls: 0, citations: quotes.length, edits: 0, findings: 0 } });
@@ -132,8 +115,8 @@ class GeneralAssistant {
 }
 
 /**
- * A deterministic scripted agent seeded by the prompt. Every run, with or without an agent, gets the general
- * assistant for now.
+ * A deterministic scripted agent. An agent with a `mock` script runs it; any other run gets the general assistant,
+ * seeded by the prompt.
  */
 export function createMockRunner(opts: MockRunnerOptions = {}): AgentRunner {
   const timing: MockTiming = {
@@ -141,5 +124,10 @@ export function createMockRunner(opts: MockRunnerOptions = {}): AgentRunner {
     stepDelayMs: opts.stepDelayMs ?? 300,
     suggestionDelayMs: opts.suggestionDelayMs ?? 150,
   };
-  return { run: (ctx) => new GeneralAssistant(ctx, timing).run() };
+  return {
+    run: (ctx) => {
+      const script = ctx.agent?.mock;
+      return script === undefined ? new GeneralAssistant(ctx, timing).run() : runAgentScript(ctx, script, timing);
+    },
+  };
 }

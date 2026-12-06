@@ -3,6 +3,11 @@ import type { AgentDefinition } from "../catalog/agentCatalog";
 import type { Library, LibraryDocument } from "../library/library";
 import type { SnapshotIndex } from "../runs/snapshotIndex";
 
+/** Ids, counts and codes only: never document text, prompts, quotes or suggestions. */
+export interface RunLog {
+  warn(details: Record<string, unknown>, message: string): void;
+}
+
 export interface RunContext {
   runId: string;
   request: StartRunRequest;
@@ -21,6 +26,7 @@ export interface RunContext {
   fail(code: ApiErrorCode, message: string): void;
   /** Aborted on cancel or pane disconnect. */
   signal: AbortSignal;
+  log: RunLog;
 }
 
 export interface AgentRunner {

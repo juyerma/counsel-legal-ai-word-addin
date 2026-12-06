@@ -150,6 +150,7 @@ export function registerRunRoutes(
       emit: (event) => run.emit(event),
       fail: (code, message) => run.fail(code, message),
       signal: run.signal,
+      log: app.log,
     };
     void drive(run, runner, ctx, app.log);
 
