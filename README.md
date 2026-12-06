@@ -1,8 +1,9 @@
 # Counsel
 
 An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service: when you
-send, it captures the whole document and sends it with the run. This milestone (M1) runs an "Ask" round trip
-with a scripted mock model; real providers arrive later.
+send, it captures the whole document and sends it with the run. This milestone (M2) runs the Word thread on a
+scripted mock model: ask a question, or pick an agent with `@` and apply its suggestions as tracked changes. Real
+providers arrive later (GitHub Copilot in M4).
 
 | Package | What it is |
 |---|---|
@@ -69,6 +70,32 @@ The pane proxies `/api` to the agent, so both share one origin. The agent writes
 `.counsel/dev-token` at every start, and the pane picks it up from `/config.json`, which serves it only while the
 agent accepts it. If the agent stops or restarts, the pane says so; select **Retry** once it's running again.
 
+## Try the Term Sheet Conformer
+
+The Term Sheet Conformer conforms a draft to an agreed term sheet. With none attached, it uses the Northwind
+matter's Term Sheet v3 from the Library.
+
+- In a browser: run `npm run dev:fake` and open <https://localhost:3000/word.html?fake=1>.
+- In Word: run `npm run fixtures:docx`, open the sample it writes, `test-docs/northwind-supply-msa.docx` (not
+  committed), and open Counsel as above.
+
+In the composer, type `@term`, press Enter to pick **Term Sheet Conformer** (its starter prompt fills in), then
+press Enter to send. Expect its steps, a short answer and three suggestions:
+
+- **Payment terms to Net 45**: in 5.2, "thirty (30)" becomes "forty-five (45)".
+- **Renewal isn't in the term sheet**: a flag on 4.2; applying it adds a comment.
+- **Cap liability at 12 months' fees**: in 9.1, "six (6)" becomes "twelve (12)".
+
+Nothing changes until you apply. In Word, the text each pending suggestion targets is highlighted. **Apply all**
+(or **Apply** on one) writes them as tracked changes, and the flag as a comment; **Discard** sets one aside and
+**Undo** brings it back. If you edit the paragraph after Counsel read it, Apply keeps your edit; if you changed the
+very words a suggestion targets, it shows a conflict and offers **Apply to current text**. **Reject this run** takes
+back Counsel's changes and comments and keeps your own edits.
+
+Fake mode has no document to look at; in the browser console, `__counselFake` shows it (for example
+`__counselFake.paragraphText("nw-payment")` or `__counselFake.trackedChanges("nw-payment")`). Its scenarios apply
+to agents too: `happy` (the default), `slow` (`&scenario=slow`, to try Stop) and `error` (`&scenario=error`).
+
 ## Keys
 
 Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start from the template:
@@ -77,8 +104,7 @@ Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start f
 cp packages/agent/.env.example packages/agent/.env
 ```
 
-Only the `mock` provider runs today; real providers (GitHub Copilot, Anthropic, OpenAI) arrive later. The
-Copilot SDK spike uses the same keys:
+Only the `mock` provider runs today; GitHub Copilot arrives in M4. The Copilot SDK spike uses the same keys:
 
 ```sh
 npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>
