@@ -43,7 +43,7 @@ describe("loadLibrary", () => {
     });
     expect(library.get("northwind-term-sheet-v3")?.text).not.toContain("fileName:");
     expect(library.get("northwind-term-sheet-v3")?.text).not.toMatch(/renew/i);
-    expect(library.ofType("playbook", "northwind")).toEqual([]);
+    expect(library.ofType("termSheet", "harbor-lane")).toEqual([]);
     expect(library.get("unknown")).toBeUndefined();
     expect(library.matter("unknown")).toBeUndefined();
   });
@@ -128,6 +128,73 @@ describe("loadLibrary", () => {
     writeDoc("acme/one.md", doc("same"));
     writeDoc("acme/two.md", doc("same"));
     expect(() => loadLibrary(tmp)).toThrow(/two\.md/);
+  });
+});
+
+describe("the shipped Library", () => {
+  const library = loadLibrary(path.join(packageDir, "library"));
+  const ids = (documents: { id: string }[]) => documents.map((document) => document.id);
+  const paragraphsOf = (id: string): string[] => library.get(id)?.text.split("\n\n") ?? [];
+
+  const CLAUSE_BANK_2026 = [
+    "Variant A (customer side): fees paid in the twelve (12) months preceding the claim.",
+    "Variant B (supplier side): fees paid in the six (6) months preceding the claim.",
+    "Consequential damages: excluded, except for breaches of confidentiality or indemnification obligations.",
+    "Termination for convenience: either Party on ninety (90) days’ written notice.",
+  ];
+  const QUOTED: Record<string, string[]> = {
+    "northwind-term-sheet-v3": [
+      "Payment terms: Net 45 from receipt of invoice.",
+      "Liability cap: fees paid in the twelve (12) months preceding the claim.",
+    ],
+    "northwind-term-sheet-v2": [
+      "Payment terms: Net 60 from receipt of invoice.",
+      "Liability cap: fees paid in the six (6) months preceding the claim.",
+      "Monthly fee: $42,500.",
+      "Initial term: two (2) years.",
+    ],
+    "firm-mutual-nda-playbook": [
+      "Survival: obligations survive for five (5) years after the agreement ends.",
+      "Termination: either Party may end the agreement on thirty (30) days’ written notice.",
+      "Governing law: Washington or Delaware preferred; New York is an acceptable fallback.",
+    ],
+    "firm-clause-bank-2026": CLAUSE_BANK_2026,
+    "firm-clause-bank-2022": ["Variant B (supplier side): fees paid in the six (6) months preceding the claim."],
+  };
+
+  it("the Library has three matters and fifteen documents", () => {
+    expect(library.matters().map((m) => m.id)).toEqual(["northwind", "harbor-lane", "contoso"]);
+    expect(library.list()).toHaveLength(15);
+    expect(library.list({ matter: "northwind" })).toHaveLength(5);
+    expect(library.list({ matter: "harbor-lane" })).toHaveLength(3);
+    expect(library.list({ matter: "contoso" })).toHaveLength(2);
+    expect(library.list().filter((d) => d.matter === undefined)).toHaveLength(5);
+  });
+
+  it("term sheets for Northwind come newest first", () => {
+    expect(ids(library.ofType("termSheet", "northwind"))).toEqual(["northwind-term-sheet-v3", "northwind-term-sheet-v2"]);
+  });
+
+  it("clause banks are firm-wide, newest first", () => {
+    expect(ids(library.ofType("clauseBank"))).toEqual(["firm-clause-bank-2026", "firm-clause-bank-2022"]);
+  });
+
+  it("the lines agents quote are in their documents, each as its own paragraph", () => {
+    for (const [id, lines] of Object.entries(QUOTED)) {
+      for (const line of lines) expect(paragraphsOf(id), `${id}: ${line}`).toContain(line);
+    }
+    const bank2022 = library.get("firm-clause-bank-2022")?.text ?? "";
+    for (const line of CLAUSE_BANK_2026.filter((line) => !line.startsWith("Variant B"))) {
+      expect(bank2022).not.toContain(line);
+    }
+  });
+
+  it("searching 'nda playbook' finds the Mutual NDA playbook first", () => {
+    expect(library.search({ q: "nda playbook" })[0]?.id).toBe("firm-mutual-nda-playbook");
+  });
+
+  it("no document matches the word the no-match tests use", () => {
+    expect(library.search({ q: "zebra" })).toEqual([]);
   });
 });
 

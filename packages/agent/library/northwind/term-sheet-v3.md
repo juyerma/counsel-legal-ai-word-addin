@@ -4,6 +4,7 @@ title: Term Sheet v3
 fileName: Term Sheet v3.pdf
 matter: northwind
 type: termSheet
+date: "2026-11-20"
 ---
 
 # Term Sheet v3
