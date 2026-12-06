@@ -15,6 +15,8 @@ export type {
   ApplyResult,
   ApplyTarget,
   ChangeFingerprint,
+  HighlightTarget,
+  RejectReport,
   WordEditorPort,
 } from "./word/editor/editorPort";
 export {

@@ -1,8 +1,14 @@
 import type { TextOp } from "@counsel/shared";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
 import type { Capabilities } from "../src/capabilities";
 import { WriteQueue } from "../src/queue/writeQueue";
-import type { ApplyResult, ApplyTarget } from "../src/word/editor/editorPort";
+import type {
+  AppliedRecord,
+  ApplyResult,
+  ApplyTarget,
+  ChangeFingerprint,
+  HighlightTarget,
+} from "../src/word/editor/editorPort";
 import { createOfficeWordEditor } from "../src/word/editor/officeWordEditor";
 import type { WordRunMetrics } from "../src/word/runWord";
 import { createFakeWord, type FakeParagraph, type FakeWord } from "./helpers/fakeWord";
@@ -14,7 +20,7 @@ const ops: TextOp[] = [
   { start: 39, end: 45, insert: "forty-five" },
   { start: 47, end: 49, insert: "45" },
 ];
-const FINGERPRINTS = [
+const FINGERPRINTS: ChangeFingerprint[] = [
   { type: "Deleted", text: "thirty" },
   { type: "Added", text: "forty-five" },
   { type: "Deleted", text: "30" },
@@ -310,4 +316,189 @@ test("a read-back that doesn't match the expected text is applied but not verifi
   expect(applied(r).record.postText).toBe(
     "Customer shall pay each invoice within thirtyforty-five (3045) days of receipt.",
   );
+});
+
+const target = (pid: string): HighlightTarget => ({ pid, baseText: PAYMENT, ops, quote: "thirty (30) days" });
+
+const PROMPTLY = "Customer shall promptly pay each invoice within thirty (30) days of receipt.";
+const record = (over: Partial<AppliedRecord> = {}): AppliedRecord => ({
+  suggestionId: "s1",
+  pid: "p1",
+  fingerprints: FINGERPRINTS,
+  commentIds: [],
+  preText: PAYMENT,
+  postText: PAYMENT_45,
+  ...over,
+});
+
+test("rejects only the run's fingerprints and keeps the lawyer's tracked change", async () => {
+  // p1 has a lawyer change {Added "promptly "} and a lawyer comment, plus Counsel's applied changes and comment.
+  const fake = createFakeWord({
+    paragraphs: [{ pid: "p1", text: PROMPTLY, trackedChanges: [{ type: "Added", text: "promptly " }] }],
+    comments: [{ pid: "p1", text: "Lawyer: check with finance." }],
+    trackingMode: "TrackMineOnly",
+  });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const applyRecord = applied((await editor.apply([edit({ comment: "Counsel: Net 45." })]))[0]).record;
+  expect(applyRecord.postText).toBe(PROMPTLY.replace("thirty (30)", "forty-five (45)"));
+
+  const report = await editor.rejectRun([applyRecord]);
+  expect(report).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(fake.paragraph("p1").trackedChanges).toEqual([{ type: "Added", text: "promptly " }]);
+  expect(fake.paragraph("p1")).toMatchObject({ text: PROMPTLY, canonical: PROMPTLY });
+  expect(fake.comments().map((c) => c.text)).toEqual(["Lawyer: check with finance."]);
+  // One Word.run, and rejecting never touches the user's tracking mode: only apply's set and restore are logged.
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([
+    ["apply", true],
+    ["reject", true],
+  ]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+});
+
+test("a fingerprint that no longer matches is left alone", async () => {
+  const fake = createFakeWord({ paragraphs: [payment()] });
+  const editor = editorFor(fake);
+  const applyRecord = applied((await editor.apply([edit({ comment: "Counsel: Net 45." })]))[0]).record;
+  // The lawyer accepted Counsel's "forty-five": it is no longer a tracked change.
+  const p1 = fake.paragraph("p1");
+  p1.trackedChanges = p1.trackedChanges?.filter((c) => c.text !== "forty-five");
+  const writes = fake.log.writes;
+
+  expect(await editor.rejectRun([applyRecord])).toEqual({ restored: [], leftAlone: ["s1"], unverified: [] });
+  // Nothing of it is touched: its other changes and its comment stay.
+  expect(fake.log.writes).toBe(writes);
+  expect(fake.paragraph("p1").canonical).toBe(PAYMENT_45);
+  expect(fake.paragraph("p1").trackedChanges).toHaveLength(3);
+  expect(fake.comments()).toHaveLength(1);
+});
+
+test("text that isn't restored is reported unverified", async () => {
+  // As on the web (probe): the rejects land but the text doesn't come back.
+  const fake = createFakeWord({ paragraphs: [payment()], rejectRestoresText: false });
+  const editor = editorFor(fake);
+  const applyRecord = applied((await editor.apply([edit()]))[0]).record;
+  expect(await editor.rejectRun([applyRecord])).toEqual({ restored: [], leftAlone: [], unverified: ["s1"] });
+  expect(fake.paragraph("p1").trackedChanges).toEqual([]);
+});
+
+test("the run's comments are deleted", async () => {
+  const fake = createFakeWord({ paragraphs: [payment(), payment("p2")] });
+  const editor = editorFor(fake);
+  const [r] = await editor.apply([edit({ comment: "Counsel: Net 45." })]);
+  expect(applied(r).record.commentIds).toEqual(["c1"]);
+
+  expect(await editor.rejectRun([applied(r).record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(fake.comments()).toEqual([]);
+  // A deleted comment's id isn't handed out again.
+  const [again] = await editor.apply([edit({ suggestionId: "s2", pid: "p2", comment: "Counsel: Net 45." })]);
+  expect(applied(again).record.commentIds).toEqual(["c2"]);
+});
+
+test("a paragraph the lawyer edited since applying counts as restored once its changes are rejected", async () => {
+  // Counsel's changes are already in the document; the lawyer has since typed "Promptly, ".
+  const fake = createFakeWord({
+    paragraphs: [{ pid: "p1", text: `Promptly, ${PAYMENT_45}`, trackedChanges: FINGERPRINTS }],
+  });
+  expect(await editorFor(fake).rejectRun([record()])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(fake.paragraph("p1").trackedChanges).toEqual([]);
+});
+
+test("rejecting two suggestions in one paragraph restores the text before both", async () => {
+  const fake = createFakeWord({ paragraphs: [payment()] });
+  const editor = editorFor(fake);
+  const at = PAYMENT.indexOf("receipt");
+  const results = await editor.apply([
+    edit(),
+    edit({ suggestionId: "s2", ops: [{ start: at, end: at + 7, insert: "the invoice date" }] }),
+  ]);
+  // In any order; the report lists them in input order.
+  const report = await editor.rejectRun(results.map((r) => applied(r).record).reverse());
+  expect(report).toEqual({ restored: ["s2", "s1"], leftAlone: [], unverified: [] });
+  expect(fake.paragraph("p1")).toMatchObject({ text: PAYMENT, canonical: PAYMENT, trackedChanges: [] });
+});
+
+test("a failed reject re-reads and reports what it rejected; the rest stays applied", async () => {
+  // Apply takes syncs 1–5. Reject: 6 locate, 7 read, 8 write; sync 8 keeps p1's four rejects, then fails.
+  const fake = createFakeWord({ paragraphs: [payment("p1"), payment("p2")], failOnSync: 8, keepWrites: 4 });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const records = (await editor.apply([edit(), edit({ suggestionId: "s2", pid: "p2" })])).map((r) => applied(r).record);
+
+  expect(await editor.rejectRun(records)).toEqual({ restored: ["s1"], leftAlone: ["s2"], unverified: [] });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.paragraph("p2").canonical).toBe(PAYMENT_45);
+  expect(fake.paragraph("p2").trackedChanges).toHaveLength(4);
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([
+    ["apply", true],
+    ["reject", false],
+    ["reject_recover", true],
+  ]);
+});
+
+test("a reject that fails partway through a suggestion reports it left alone", async () => {
+  // Sync 8 keeps two of p1's four rejects, then fails: part of s1 is still in the document.
+  const fake = createFakeWord({ paragraphs: [payment("p1"), payment("p2")], failOnSync: 8, keepWrites: 2 });
+  const editor = editorFor(fake);
+  const records = (await editor.apply([edit(), edit({ suggestionId: "s2", pid: "p2" })])).map((r) => applied(r).record);
+
+  expect(await editor.rejectRun(records)).toEqual({ restored: [], leftAlone: ["s1", "s2"], unverified: [] });
+  expect(fake.paragraph("p1").trackedChanges).toHaveLength(2);
+});
+
+test("a reject Word refuses outright rejects with its error and changes nothing", async () => {
+  const fake = createFakeWord({
+    paragraphs: [{ pid: "p1", text: PAYMENT_45, trackedChanges: FINGERPRINTS }],
+    writeError: "AccessDenied",
+  });
+  await expect(editorFor(fake).rejectRun([record()])).rejects.toMatchObject({ officeCode: "AccessDenied" });
+  expect(fake.paragraph("p1").trackedChanges).toEqual(FINGERPRINTS);
+});
+
+test("rejecting is a user write; highlights run on the read lane", async () => {
+  const fake = createFakeWord({ paragraphs: [{ pid: "p1", text: PAYMENT_45, trackedChanges: FINGERPRINTS }] });
+  const queue = new WriteQueue();
+  const write = vi.spyOn(queue, "write");
+  const read = vi.spyOn(queue, "read");
+  const editor = createOfficeWordEditor({ caps: wordCaps(), queue, run: fake.run });
+  await editor.rejectRun([record()]);
+  await editor.highlight([target("p1")]);
+  await editor.clearHighlights([target("p1")]);
+  expect(write.mock.calls.map(([job]) => [job.label, job.priority])).toEqual([["reject", "user"]]);
+  expect(read.mock.calls.map(([label]) => label)).toEqual(["highlight", "clear_highlights"]);
+});
+
+test("highlights pending targets and skips changed paragraphs", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1"), payment("p2")] });
+  const editor = editorFor(fake);
+  await editor.highlight([target("p1"), { ...target("p2"), baseText: "stale" }]);
+  expect(fake.log.highlights).toEqual(["thirty", "30"]);
+  expect(fake.log.wordRuns).toBe(1);
+});
+
+test("a target without ops highlights its quote; a missing paragraph is skipped", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1")] });
+  await editorFor(fake).highlight([{ ...target("p1"), ops: [] }, target("gone")]);
+  expect(fake.log.highlights).toEqual(["thirty (30) days"]);
+});
+
+test("clearHighlights removes the whole-body highlight and each target's", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1")] });
+  await editorFor(fake).clearHighlights([target("p1"), target("gone")]);
+  expect(fake.log.removed).toEqual(["Whole", "thirty", "30"]);
+  expect(fake.log.wordRuns).toBe(1);
+
+  const empty = createFakeWord({ paragraphs: [payment("p1")] });
+  await editorFor(empty).clearHighlights([]);
+  expect(empty.log.removed).toEqual(["Whole"]);
+});
+
+test("highlighting does nothing without the highlight capability", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1")] });
+  const editor = editorFor(fake, { caps: wordCaps({ highlight: false }) });
+  await editor.highlight([target("p1")]);
+  await editor.clearHighlights([target("p1")]);
+  expect(fake.log.highlights).toEqual([]);
+  expect(fake.log.removed).toEqual([]);
+  expect(fake.log.wordRuns).toBe(0);
 });

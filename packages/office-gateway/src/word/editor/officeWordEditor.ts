@@ -3,14 +3,22 @@ import type { Capabilities } from "../../capabilities";
 import { toCounselError } from "../../errors";
 import type { WriteQueue } from "../../queue/writeQueue";
 import { queueCanonicalText } from "../canonicalText";
-import { locateParagraphs, queueIdentityCheck } from "../locate";
+import { locateParagraphs, queueIdentityCheck, type LocatedParagraph } from "../locate";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
 import {
+  claimChanges,
+  planHighlight,
   planTarget,
+  textBeforeRecords,
+  toRejectReport,
+  type AppliedRecord,
   type ApplyResult,
   type ApplyTarget,
   type ChangeFingerprint,
+  type HighlightTarget,
+  type RejectReport,
+  type SearchRange,
   type WordEditorPort,
 } from "./editorPort";
 import type { RangeOp } from "./rangePlan";
@@ -28,6 +36,8 @@ export type OfficeWordEditorDeps = {
 
 type Sync = () => Promise<void>;
 type TrackingMode = Word.Document["changeTrackingMode"];
+/** A tracked change as Word reports it, of any type. */
+type Change = { type: string; text: string };
 
 /** A range op and, unless it inserts at the paragraph start, the search that finds its range. */
 type Step = { op: RangeOp; hits?: Word.RangeCollection };
@@ -56,15 +66,34 @@ const NBSP = "\u00a0";
 const READ_ONLY_CODES = new Set(["AccessDenied", "InvalidOperation"]);
 
 export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPort {
+  const { caps, queue } = deps;
   const runDeps: RunWordDeps = { run: deps.run, onRun: deps.onRun };
+  // Temporary highlights aren't document content, so they take the read lane.
+  const read = (label: string, fn: (ctx: Word.RequestContext, sync: Sync) => Promise<void>) =>
+    queue.read(label, () => runWord(label, fn, runDeps));
   return {
     async apply(targets) {
       const results = await Promise.all(
         groupTargets(targets).map((group) =>
-          deps.queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, deps.caps, runDeps) }),
+          queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, caps, runDeps) }),
         ),
       );
       return results.flat();
+    },
+
+    async rejectRun(records) {
+      if (records.length === 0) return toRejectReport([], []);
+      return queue.write({ label: "reject", priority: "user", run: () => rejectRecords(records, caps, runDeps) });
+    },
+
+    async highlight(targets) {
+      if (!caps.word?.highlight || targets.length === 0) return;
+      await read("highlight", (ctx, sync) => highlightBatch(ctx, sync, targets, caps));
+    },
+
+    async clearHighlights(targets) {
+      if (!caps.word?.highlight) return;
+      await read("clear_highlights", (ctx, sync) => clearBatch(ctx, sync, targets));
     },
   };
 }
@@ -156,11 +185,9 @@ async function applyBatch(
       state.results[index] = failed(target, "not_placed");
       return;
     }
-    const steps = plan.rangeOps.map((op): Step => {
-      if (op.kind === "insertAtStart") return { op };
-      const hits = read.paragraph.search(escapeWordSearch(op.search), { matchCase: true });
-      return { op, hits: hits.load({ select: "text", top: op.nth + 1 }) };
-    });
+    const steps = plan.rangeOps.map(
+      (op): Step => (op.kind === "insertAtStart" ? { op } : { op, hits: queueSearch(read.paragraph, op) }),
+    );
     writes.push({
       index,
       target,
@@ -207,15 +234,23 @@ async function applyBatch(
   });
 }
 
+/** Searches the paragraph for a planned range, loading Word's matches up to it. */
+function queueSearch(paragraph: Word.Paragraph, { search, nth }: SearchRange): Word.RangeCollection {
+  return paragraph.search(escapeWordSearch(search), { matchCase: true }).load({ select: "text", top: nth + 1 });
+}
+
 /**
- * Word found the planned occurrence, and every match up to it is the searched text, so Word counted matches the
+ * The planned range, when Word found it and every match up to it is the searched text, so Word counted matches the
  * way the plan did.
  */
+function placedHit({ search, nth }: SearchRange, hits: Word.RangeCollection): Word.Range | undefined {
+  const items = hits.items;
+  const same = (text: string) => text.replaceAll(NBSP, " ") === search.replaceAll(NBSP, " ");
+  return items.length > nth && items.slice(0, nth + 1).every((hit) => same(hit.text)) ? items[nth] : undefined;
+}
+
 function reached({ op, hits }: Step): boolean {
-  if (op.kind === "insertAtStart") return true;
-  const items = hits?.items ?? [];
-  const same = (text: string) => text.replaceAll(NBSP, " ") === op.search.replaceAll(NBSP, " ");
-  return items.length > op.nth && items.slice(0, op.nth + 1).every((hit) => same(hit.text));
+  return op.kind === "insertAtStart" || (hits !== undefined && placedHit(op, hits) !== undefined);
 }
 
 function hitOf({ op, hits }: Step): Word.Range | undefined {
@@ -349,4 +384,266 @@ function newChanges(before: ChangeFingerprint[], after: ChangeFingerprint[]): Ch
     unmatched.splice(i, 1);
     return false;
   });
+}
+
+/** Every tracked change in the collection, of any type, so indexes match `items`. */
+function changesOf(changes: Word.TrackedChangeCollection): Change[] {
+  return changes.items.map((change) => ({ type: String(change.type), text: change.text }));
+}
+
+function keyOf({ type, text }: Change): string {
+  return `${type}\u0000${text}`;
+}
+
+/** A record whose rejects and comment deletes were queued. */
+type QueuedReject = {
+  /** Its position in the records. */
+  index: number;
+  record: AppliedRecord;
+  changes: Word.TrackedChange[];
+  /** Its comments still in the paragraph. */
+  comments: Word.Comment[];
+  commentIds: string[];
+};
+
+type RejectState = {
+  outcomes: (keyof RejectReport)[];
+  /** Each paragraph's canonical text and tracked changes before rejecting. */
+  before: Map<string, { text: string; changes: Change[] }>;
+  /** The records whose writes were queued, in queue order; set once the write sync is queued. */
+  queued?: QueuedReject[];
+};
+
+/** Rejects in one `Word.run`; if the write sync fails, re-reads what landed. */
+async function rejectRecords(
+  records: AppliedRecord[],
+  caps: Capabilities,
+  runDeps: RunWordDeps,
+): Promise<RejectReport> {
+  const state: RejectState = { outcomes: records.map(() => "leftAlone"), before: new Map() };
+  try {
+    await runWord("reject", (ctx, sync) => rejectBatch(ctx, sync, records, caps, state), runDeps);
+  } catch (e) {
+    const { queued } = state;
+    if (queued === undefined) throw e;
+    const recovered = await recoverReject(queued, state.before, caps, runDeps).catch(() => undefined);
+    // Nothing landed (or the re-read failed too): every record is as it was.
+    if (recovered === undefined || !recovered.landed) throw e;
+    queued.forEach((q, k) => {
+      state.outcomes[q.index] = recovered.outcomes[k] ?? "leftAlone";
+    });
+  }
+  return toRejectReport(records, state.outcomes);
+}
+
+/** Queues the reads Reject this run needs on each located paragraph; comments only for the pids in `commented`. */
+function queueRejectReads(found: Map<string, LocatedParagraph>, commented: Set<string>, caps: Capabilities) {
+  return new Map(
+    [...found].map(([pid, located]) => {
+      const { paragraph } = located;
+      const read = {
+        paragraph,
+        check: queueIdentityCheck(located),
+        text: queueCanonicalText(paragraph, caps),
+        control: paragraph.parentContentControlOrNullObject.load("cannotEdit"),
+        changes: paragraph.getTrackedChanges().load("type,text"),
+        comments: commented.has(pid) ? paragraph.getComments().load("id") : undefined,
+      };
+      return [pid, read] as const;
+    }),
+  );
+}
+
+async function rejectBatch(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  records: AppliedRecord[],
+  caps: Capabilities,
+  state: RejectState,
+): Promise<void> {
+  // 1. Locate the paragraphs and read their text, lock, tracked changes and comments.
+  const found = await locateParagraphs(ctx, sync, new Set(records.map((r) => r.pid)), "uniqueLocalId");
+  if (found.size === 0) return;
+  const commented = new Set(records.filter((r) => r.commentIds.length > 0).map((r) => r.pid));
+  const reads = queueRejectReads(found, commented, caps);
+  await sync();
+  for (const [pid, read] of reads) {
+    read.check();
+    state.before.set(pid, { text: read.text(), changes: changesOf(read.changes) });
+  }
+
+  // 2. Claim each record's changes. A record with a change that's gone, or in a locked paragraph, is left alone.
+  const queued: QueuedReject[] = [];
+  const used = new Map<string, Set<number>>();
+  records.forEach((record, index) => {
+    const read = reads.get(record.pid);
+    const before = state.before.get(record.pid);
+    if (!read || !before || (!read.control.isNullObject && read.control.cannotEdit)) return;
+    const taken = used.get(record.pid) ?? new Set<number>();
+    const claimed = claimChanges(before.changes, record.fingerprints, taken);
+    if (claimed === undefined) return;
+    for (const k of claimed) taken.add(k);
+    used.set(record.pid, taken);
+    const ids = new Set(record.commentIds);
+    const comments = (read.comments?.items ?? []).filter((c) => ids.has(c.id));
+    const changes = claimed.flatMap((k) => read.changes.items[k] ?? []);
+    queued.push({ index, record, changes, comments, commentIds: comments.map((c) => c.id) });
+  });
+  if (queued.length === 0) return;
+
+  // 3. Record by record (so a failed sync cuts at most one record short), delete the comments, then reject the
+  // changes: Word may drop a comment along with the insertion it sits on. Then read back.
+  for (const q of queued) {
+    for (const comment of q.comments) comment.delete();
+    for (const change of q.changes) change.reject();
+  }
+  const after = new Map(
+    [...reads]
+      .filter(([pid]) => queued.some((q) => q.record.pid === pid))
+      .map(([pid, read]) => [pid, queueCanonicalText(read.paragraph, caps)] as const),
+  );
+  state.queued = queued;
+  await sync();
+  for (const [pid, text] of after) {
+    const group = queued.filter((q) => q.record.pid === pid);
+    const outcome = verifyRejected(state.before.get(pid)?.text, text(), group);
+    for (const q of group) state.outcomes[q.index] = outcome;
+  }
+}
+
+/**
+ * One paragraph's rejected records. When it read exactly as they left it, it must now read as before them, or the
+ * text wasn't restored; once the lawyer has edited it since, there is nothing to compare.
+ */
+function verifyRejected(before: string | undefined, after: string, group: QueuedReject[]): keyof RejectReport {
+  const records = group.map((q) => q.record);
+  const expected = before === undefined ? undefined : textBeforeRecords(before, records);
+  return expected === undefined || after === expected ? "restored" : "unverified";
+}
+
+/**
+ * After the write sync failed, re-reads the queued records' paragraphs. Word kept the commands queued before the
+ * failure, so the records up to some point landed. A record whose changes (counted against the paragraph's changes
+ * before rejecting, in queue order) and comments are all gone was rejected, and is verified as usual when every
+ * queued record of its paragraph was. Any other record is still in the document, at least in part: left alone.
+ * `landed`: any of the queued changes or comments is gone.
+ */
+async function recoverReject(
+  queued: QueuedReject[],
+  before: RejectState["before"],
+  caps: Capabilities,
+  runDeps: RunWordDeps,
+): Promise<{ outcomes: (keyof RejectReport)[]; landed: boolean }> {
+  return runWord(
+    "reject_recover",
+    async (ctx, sync) => {
+      const found = await locateParagraphs(ctx, sync, new Set(queued.map((q) => q.record.pid)), "uniqueLocalId");
+      const commented = new Set(queued.filter((q) => q.commentIds.length > 0).map((q) => q.record.pid));
+      const reads = queueRejectReads(found, commented, caps);
+      if (reads.size > 0) await sync();
+
+      const gone = new Map<string, Map<string, number>>();
+      for (const [pid, read] of reads) {
+        read.check();
+        const counts = new Map<string, number>();
+        const count = (change: Change, n: number) => counts.set(keyOf(change), (counts.get(keyOf(change)) ?? 0) + n);
+        for (const change of before.get(pid)?.changes ?? []) count(change, 1);
+        for (const change of changesOf(read.changes)) count(change, -1);
+        gone.set(pid, counts);
+      }
+      let landed = false;
+      const rejected = queued.map((q) => {
+        const read = reads.get(q.record.pid);
+        const counts = gone.get(q.record.pid);
+        if (!read || !counts) return false;
+        let all = true;
+        for (const fingerprint of q.record.fingerprints) {
+          const n = counts.get(keyOf(fingerprint)) ?? 0;
+          if (n > 0) counts.set(keyOf(fingerprint), n - 1);
+          all &&= n > 0;
+          landed ||= n > 0;
+        }
+        const left = new Set((read.comments?.items ?? []).map((c) => c.id));
+        for (const id of q.commentIds) {
+          all &&= !left.has(id);
+          landed ||= !left.has(id);
+        }
+        return all;
+      });
+      const outcomes = queued.map((q, k): keyof RejectReport => {
+        if (!rejected[k]) return "leftAlone";
+        const pid = q.record.pid;
+        const whole = queued.every((other, j) => other.record.pid !== pid || rejected[j]);
+        const text = reads.get(pid)?.text();
+        if (!whole || text === undefined) return "unverified";
+        return verifyRejected(
+          before.get(pid)?.text,
+          text,
+          queued.filter((other) => other.record.pid === pid),
+        );
+      });
+      return { outcomes, landed };
+    },
+    runDeps,
+  );
+}
+
+/** Highlights each target whose paragraph still reads as its `baseText`, in one batch. */
+async function highlightBatch(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  targets: HighlightTarget[],
+  caps: Capabilities,
+): Promise<void> {
+  const found = await locateParagraphs(ctx, sync, new Set(targets.map((t) => t.pid)), "uniqueLocalId");
+  if (found.size === 0) return;
+  const reads = new Map(
+    [...found].map(([pid, located]) => {
+      const read = { check: queueIdentityCheck(located), text: queueCanonicalText(located.paragraph, caps) };
+      return [pid, { ...read, paragraph: located.paragraph }] as const;
+    }),
+  );
+  await sync();
+  const searches: { range: SearchRange; hits: Word.RangeCollection }[] = [];
+  for (const target of targets) {
+    const read = reads.get(target.pid);
+    if (!read) continue;
+    read.check();
+    if (read.text() !== target.baseText) continue;
+    for (const range of planHighlight(target) ?? []) searches.push({ range, hits: queueSearch(read.paragraph, range) });
+  }
+  if (searches.length === 0) return;
+  await sync();
+  const hits = searches.flatMap(({ range, hits }) => placedHit(range, hits) ?? []);
+  if (hits.length === 0) return;
+  for (const hit of hits) hit.highlight();
+  await sync();
+}
+
+/**
+ * Removes highlights from the body's whole range, then from each target's ranges that Word still finds in its
+ * paragraph (whatever the paragraph reads now), in one batch.
+ */
+async function clearBatch(ctx: Word.RequestContext, sync: Sync, targets: HighlightTarget[]): Promise<void> {
+  ctx.document.body.getRange("Whole").removeHighlight();
+  const pids = new Set(targets.map((t) => t.pid));
+  if (pids.size === 0) {
+    await sync();
+    return;
+  }
+  // The lookup's first sync also sends the removal.
+  const found = await locateParagraphs(ctx, sync, pids, "uniqueLocalId");
+  const searches = targets.flatMap((target) => {
+    const located = found.get(target.pid);
+    if (!located) return [];
+    return (planHighlight(target) ?? []).map((range) => ({ range, hits: queueSearch(located.paragraph, range) }));
+  });
+  if (searches.length === 0) return;
+  const checks = [...found.values()].map(queueIdentityCheck);
+  await sync();
+  for (const check of checks) check();
+  const hits = searches.flatMap(({ range, hits }) => placedHit(range, hits) ?? []);
+  if (hits.length === 0) return;
+  for (const hit of hits) hit.removeHighlight();
+  await sync();
 }

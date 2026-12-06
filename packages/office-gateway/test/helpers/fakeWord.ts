@@ -4,8 +4,8 @@
  * effect on `sync()`, in order; reading a property that wasn't loaded and synced throws `PropertyNotLoaded`, and a
  * `ClientResult` has no value until the next sync. Ranges are live: a write moves the ranges after it. Under a
  * tracking mode other than `Off` a write records `Deleted` and `Added` tracked changes and `Paragraph.text` keeps
- * the deleted text. `office-addin-mock` can't model collection paging (`load({ select, top, skip })`), collection
- * items, `ClientResult`s or search results, so it isn't used here.
+ * the deleted text; rejecting such a change undoes it. `office-addin-mock` can't model collection paging
+ * (`load({ select, top, skip })`), collection items, `ClientResult`s or search results, so it isn't used here.
  */
 
 export type FakeParagraph = {
@@ -54,10 +54,17 @@ export type FakeWordInit = {
   failOnSync?: number;
   keepWrites?: number;
   /**
-   * Every write (`insertText`, `delete`, `insertComment`) fails at sync with this Office error code, as in a
-   * read-only document. The commands queued before it are kept; the rest of the batch is dropped.
+   * Every write (`insertText`, `delete`, `insertComment`, `TrackedChange.reject`, `Comment.delete`) fails at sync
+   * with this Office error code, as in a read-only document. The commands queued before it are kept; the rest of
+   * the batch is dropped.
    */
   writeError?: string;
+  /**
+   * `false`: rejecting a tracked change removes it but leaves the text as it is, as on the web (probe). Default
+   * `true`: rejecting a change a write made here undoes its text. A change from `paragraphs` has no position, so
+   * rejecting it never changes text.
+   */
+  rejectRestoresText?: boolean;
 };
 
 export type TrackingMode = "Off" | "TrackAll" | "TrackMineOnly";
@@ -80,9 +87,16 @@ export type FakeWordLog = {
   searches: { scope: string; text: string; options: unknown }[];
   selected: { pid: string; text: string } | null;
   highlighted: { pid: string; text: string } | null;
+  /** The text of every range `highlight()` marked, in order. */
+  highlights: string[];
+  /** The text of every range `removeHighlight()` cleared, in order; `"Whole"` for the body's whole range. */
+  removed: string[];
   /** Every `document.changeTrackingMode` set, in order. */
   trackingModes: string[];
-  /** Writes that reached the document: `insertText`, `delete` and `insertComment`. */
+  /**
+   * Writes that reached the document: `insertText`, `delete`, `insertComment`, `TrackedChange.reject` and
+   * `Comment.delete`.
+   */
   writes: number;
 };
 
@@ -130,6 +144,11 @@ type Deletion = { at: number; text: string };
 
 type CommentModel = { id: string; text: string; anchor: Anchor };
 
+type TrackedChangeModel = NonNullable<FakeParagraph["trackedChanges"]>[number];
+
+/** Where a change a write made sits: an insertion's live range, or a deletion's deleted text. */
+type ChangePosition = { anchor: Anchor } | { deletion: Deletion };
+
 function anchorText({ paragraph, start, end }: Anchor): string {
   return canonicalOf(paragraph).slice(start, end);
 }
@@ -158,6 +177,8 @@ class World {
     searches: [],
     selected: null,
     highlighted: null,
+    highlights: [],
+    removed: [],
     trackingModes: [],
     writes: 0,
   };
@@ -166,6 +187,8 @@ class World {
   readonly comments: CommentModel[] = [];
   readonly #anchors = new Set<Anchor>();
   readonly #deletions = new Map<FakeParagraph, Deletion[]>();
+  readonly #positions = new WeakMap<TrackedChangeModel, ChangePosition>();
+  #commentCount = 0;
   trackingMode: TrackingMode;
 
   constructor(readonly init: FakeWordInit) {
@@ -180,8 +203,9 @@ class World {
     }
   }
 
+  /** Ids are never reused, even once a comment is deleted. */
   #nextCommentId(): string {
-    return `c${this.comments.length + 1}`;
+    return `c${++this.#commentCount}`;
   }
 
   paragraph(pid: string): FakeParagraph {
@@ -198,6 +222,56 @@ class World {
 
   /** Replaces canonical `[start, end)` of `p` with `insert` and returns the inserted range. */
   write(p: FakeParagraph, start: number, end: number, insert: string): Anchor {
+    const removed = canonicalOf(p).slice(start, end);
+    const tracked = this.trackingMode !== "Off";
+    const { inserted, deletion } = this.#replace(p, start, end, insert, tracked);
+    if (tracked) {
+      const changes: TrackedChangeModel[] = [];
+      if (deletion) {
+        const change = { type: "Deleted" as const, text: removed };
+        this.#positions.set(change, { deletion });
+        changes.push(change);
+      }
+      if (insert !== "") {
+        const change = { type: "Added" as const, text: insert };
+        this.#positions.set(change, { anchor: inserted });
+        changes.push(change);
+      }
+      p.trackedChanges = [...(p.trackedChanges ?? []), ...changes];
+    }
+    this.log.writes++;
+    return inserted;
+  }
+
+  /** Rejects `change`, one of `p`'s tracked changes, undoing its text unless `rejectRestoresText` is `false`. */
+  reject(p: FakeParagraph, change: TrackedChangeModel): void {
+    const changes = p.trackedChanges ?? [];
+    if (!changes.includes(change)) throw officeError("ItemNotFound", "fake Word: the tracked change is gone");
+    p.trackedChanges = changes.filter((c) => c !== change);
+    this.log.writes++;
+    const position = this.#positions.get(change);
+    if (position === undefined || this.init.rejectRestoresText === false) return;
+    if ("anchor" in position) {
+      this.#replace(p, position.anchor.start, position.anchor.end, "", false);
+      return;
+    }
+    const deletions = this.#deletions.get(p) ?? [];
+    const i = deletions.indexOf(position.deletion);
+    if (i !== -1) deletions.splice(i, 1);
+    this.#replace(p, position.deletion.at, position.deletion.at, position.deletion.text, false);
+  }
+
+  /**
+   * Replaces canonical `[start, end)` of `p` with `insert`, moving the ranges and deleted text after it. When
+   * `track`, the removed text stays in `Paragraph.text` as `deletion`.
+   */
+  #replace(
+    p: FakeParagraph,
+    start: number,
+    end: number,
+    insert: string,
+    track: boolean,
+  ): { inserted: Anchor; deletion?: Deletion } {
     let deletions = this.#deletions.get(p);
     if (deletions === undefined) {
       if (canonicalOf(p) !== p.text) {
@@ -209,22 +283,15 @@ class World {
     const canonical = canonicalOf(p);
     const removed = canonical.slice(start, end);
     const delta = insert.length - removed.length;
-    const tracked = this.trackingMode !== "Off";
 
     for (const d of deletions) {
       if (d.at >= end) d.at += delta;
       else if (d.at > start) d.at = start;
     }
-    if (tracked && removed !== "") deletions.push({ at: start, text: removed });
+    const deletion = track && removed !== "" ? { at: start, text: removed } : undefined;
+    if (deletion) deletions.push(deletion);
     p.canonical = canonical.slice(0, start) + insert + canonical.slice(end);
     p.text = withDeletions(p.canonical, deletions);
-    if (tracked) {
-      p.trackedChanges = [
-        ...(p.trackedChanges ?? []),
-        ...(removed === "" ? [] : [{ type: "Deleted" as const, text: removed }]),
-        ...(insert === "" ? [] : [{ type: "Added" as const, text: insert }]),
-      ];
-    }
 
     for (const a of this.#anchors) {
       if (a.paragraph !== p || a.end <= start) continue;
@@ -236,8 +303,7 @@ class World {
         a.end = Math.max(a.end, end) + delta;
       }
     }
-    this.log.writes++;
-    return this.anchor(p, start, start + insert.length);
+    return { inserted: this.anchor(p, start, start + insert.length), ...(deletion ? { deletion } : {}) };
   }
 
   addComment(anchor: Anchor, text: string): CommentModel {
@@ -245,6 +311,13 @@ class World {
     this.comments.push(comment);
     this.log.writes++;
     return comment;
+  }
+
+  deleteComment(comment: CommentModel): void {
+    const i = this.comments.indexOf(comment);
+    if (i === -1) throw officeError("ItemNotFound", "fake Word: the comment is gone");
+    this.comments.splice(i, 1);
+    this.log.writes++;
   }
 }
 
@@ -518,8 +591,11 @@ class FakeParagraphCollection {
   }
 }
 
-/** A range's paragraphs and text; a range inside one paragraph also has a live `anchor`, which is its text. */
-type RangeSpec = { paragraphs: FakeParagraph[]; text: string; anchor?: Anchor };
+/**
+ * A range's paragraphs and text; a range inside one paragraph also has a live `anchor`, which is its text. `whole`:
+ * the body's whole range, logged as `"Whole"`.
+ */
+type RangeSpec = { paragraphs: FakeParagraph[]; text: string; anchor?: Anchor; whole?: true };
 
 function rangeText(spec: RangeSpec): string {
   return spec.anchor ? anchorText(spec.anchor) : spec.text;
@@ -587,7 +663,15 @@ class FakeRange {
 
   highlight(): void {
     this.ctx.queue(() => {
-      this.ctx.world.log.highlighted = this.#mark();
+      const mark = this.#mark();
+      this.ctx.world.log.highlighted = mark;
+      this.ctx.world.log.highlights.push(this.#resolved.whole ? "Whole" : mark.text);
+    });
+  }
+
+  removeHighlight(): void {
+    this.ctx.queue(() => {
+      this.ctx.world.log.removed.push(this.#resolved.whole ? "Whole" : rangeText(this.#resolved));
     });
   }
 
@@ -643,6 +727,13 @@ class FakeCommentProxy {
 
   get id(): string {
     return this.#loaded.get("id");
+  }
+
+  delete(): void {
+    this.ctx.queue(() => {
+      if (!this.#model) throw new Error("fake Word: comment deleted before it was inserted");
+      this.ctx.world.deleteComment(this.#model);
+    }, true);
   }
 }
 
@@ -743,7 +834,13 @@ function findHits(
   return hits;
 }
 
-type TrackedChangeSpec = { paragraphs: FakeParagraph[]; type: "Added" | "Deleted"; text: string };
+/** A tracked change as listed: the paragraphs it spans, and its model in the first of them. */
+type TrackedChangeSpec = {
+  paragraphs: FakeParagraph[];
+  type: "Added" | "Deleted";
+  text: string;
+  model: TrackedChangeModel;
+};
 
 function pageOf<T>(all: T[], load: FakeLoad): T[] {
   const skip = load.skip ?? 0;
@@ -773,6 +870,12 @@ class FakeTrackedChange {
   getRange(): FakeRange {
     return new FakeRange(this.ctx, { paragraphs: this.spec.paragraphs, text: this.spec.text });
   }
+
+  reject(): void {
+    const owner = this.spec.paragraphs[0];
+    if (!owner) throw new Error("fake Word: tracked change without paragraphs");
+    this.ctx.queue(() => this.ctx.world.reject(owner, this.spec.model), true);
+  }
 }
 
 class FakeTrackedChangeCollection {
@@ -790,10 +893,11 @@ class FakeTrackedChangeCollection {
       const all = this.ctx.world.paragraphs
         .flatMap((paragraph, i, paragraphs) =>
           (paragraph.trackedChanges ?? []).map(
-            ({ type, text, spans }): TrackedChangeSpec => ({
-              paragraphs: paragraphs.slice(i, i + (spans ?? 1)),
-              type,
-              text,
+            (model): TrackedChangeSpec => ({
+              paragraphs: paragraphs.slice(i, i + (model.spans ?? 1)),
+              type: model.type,
+              text: model.text,
+              model,
             }),
           ),
         )
@@ -901,6 +1005,12 @@ class FakeBody {
 
   getTrackedChanges(): FakeTrackedChangeCollection {
     return new FakeTrackedChangeCollection(this.ctx);
+  }
+
+  getRange(location: "Whole"): FakeRange {
+    if (location !== "Whole") throw new Error(`fake Word: body.getRange "${String(location)}" is not modelled`);
+    const { paragraphs } = this.ctx.world;
+    return new FakeRange(this.ctx, { paragraphs, text: paragraphs.map(canonicalOf).join("\r"), whole: true });
   }
 
   search(text: string, options?: { matchCase?: boolean }): FakeRangeCollection {

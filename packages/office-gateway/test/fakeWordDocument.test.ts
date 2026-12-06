@@ -1,8 +1,8 @@
-import { WordSnapshot } from "@counsel/shared";
+import { WordSnapshot, type TextOp } from "@counsel/shared";
 import { afterEach, expect, test, vi } from "vitest";
 import { createFakeWordDocument } from "../src/fake/fakeWordDocument";
 import { mutualNda, northwindMsa } from "../src/fake/fixtures";
-import type { ApplyTarget } from "../src/word/editor/editorPort";
+import type { ApplyResult, ApplyTarget, HighlightTarget } from "../src/word/editor/editorPort";
 
 const THIRTY_DAYS = "thirty (30) days";
 
@@ -135,15 +135,16 @@ test("latencyMs delays each call", async () => {
 
 const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
 const PAYMENT_45 = "Customer shall pay each invoice within forty-five (45) days of receipt.";
+const PAY_OPS: TextOp[] = [
+  { start: 39, end: 45, insert: "forty-five" },
+  { start: 47, end: 49, insert: "45" },
+];
 const payTo45 = (over: Partial<Extract<ApplyTarget, { kind: "edit" }>> = {}): ApplyTarget => ({
   kind: "edit",
   suggestionId: "s1",
   pid: "nw-payment",
   baseText: PAYMENT,
-  ops: [
-    { start: 39, end: 45, insert: "forty-five" },
-    { start: 47, end: 49, insert: "45" },
-  ],
+  ops: PAY_OPS,
   mode: "rebase",
   ...over,
 });
@@ -225,4 +226,61 @@ test("the fake decides conflict, blocked and not_placed as Word does, and a flag
   expect(doc.trackedChanges("a")).toEqual([]);
   expect(doc.comments("a")).toEqual([{ id: "c1", text: "Counsel: The term sheet sets Net 45." }]);
   expect(doc.paragraphText("l")).toBe(PAYMENT);
+});
+
+function recordOf(r: ApplyResult | undefined) {
+  if (r?.status !== "applied") throw new Error(`expected applied, got ${r?.status}`);
+  return r.record;
+}
+
+test("the fake rejects a run: Counsel's changes and comment go, the lawyer's edit stays", async () => {
+  const doc = createFakeWordDocument(northwindMsa);
+  const pid = "nw-payment";
+  const record = recordOf((await doc.apply([payTo45({ comment: "Counsel: Net 45." })]))[0]);
+  doc.replaceText(pid, `Promptly, ${PAYMENT_45}`);
+
+  expect(await doc.rejectRun([record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [] });
+  expect(doc.paragraphText(pid)).toBe(`Promptly, ${PAYMENT}`);
+  expect(doc.trackedChanges(pid)).toEqual([]);
+  expect(doc.comments(pid)).toEqual([]);
+  // Its changes are gone, so rejecting again leaves it alone.
+  expect(await doc.rejectRun([record])).toEqual({ restored: [], leftAlone: ["s1"], unverified: [] });
+});
+
+test("the fake undoes several records in a paragraph and leaves an overwritten one alone", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: PAYMENT },
+      { pid: "b", text: PAYMENT },
+    ],
+  });
+  const at = PAYMENT.indexOf("receipt");
+  const results = await doc.apply([
+    payTo45({ pid: "a" }),
+    payTo45({ suggestionId: "s2", pid: "a", ops: [{ start: at, end: at + 7, insert: "the invoice date" }] }),
+    { kind: "flag", suggestionId: "f1", pid: "a", baseText: PAYMENT, quote: "each invoice", comment: "Counsel: Hm." },
+    payTo45({ suggestionId: "s3", pid: "b" }),
+  ]);
+  // The lawyer types over Counsel's "forty-five" in b: in Word its fingerprint no longer matches.
+  doc.replaceText("b", PAYMENT_45.replace("forty-five", "fifty"));
+
+  expect(await doc.rejectRun(results.map(recordOf))).toEqual({
+    restored: ["s1", "s2", "f1"],
+    leftAlone: ["s3"],
+    unverified: [],
+  });
+  expect(doc.paragraphText("a")).toBe(PAYMENT);
+  expect(doc.trackedChanges("a")).toEqual([]);
+  expect(doc.comments("a")).toEqual([]);
+  expect(doc.paragraphText("b")).toBe(PAYMENT_45.replace("forty-five", "fifty"));
+  expect(doc.trackedChanges("b")).toHaveLength(4);
+});
+
+test("the fake highlights pending targets and clears them", async () => {
+  const doc = createFakeWordDocument(northwindMsa);
+  const target: HighlightTarget = { pid: "nw-payment", baseText: PAYMENT, ops: PAY_OPS, quote: THIRTY_DAYS };
+  await doc.highlight([target, { ...target, ops: [] }, { ...target, baseText: "stale" }, { ...target, pid: "gone" }]);
+  expect(doc.highlights()).toEqual(["thirty", "30", THIRTY_DAYS]);
+  await doc.clearHighlights([target]);
+  expect(doc.highlights()).toEqual([]);
 });

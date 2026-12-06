@@ -1,6 +1,17 @@
-import { applyOps, type SnapshotParagraph, type WordSnapshot } from "@counsel/shared";
+import { applyOps, diffWords, rebaseOps, type SnapshotParagraph, type WordSnapshot } from "@counsel/shared";
 import type { CitationOutcome, WordDocumentPort } from "../word/documentPort";
-import { planTarget, type ApplyResult, type ChangeFingerprint, type WordEditorPort } from "../word/editor/editorPort";
+import {
+  claimChanges,
+  planHighlight,
+  planTarget,
+  textBeforeRecords,
+  toRejectReport,
+  type AppliedRecord,
+  type ApplyResult,
+  type ChangeFingerprint,
+  type RejectReport,
+  type WordEditorPort,
+} from "../word/editor/editorPort";
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
 
@@ -22,7 +33,8 @@ export type FakeDocument = { paragraphs: FakeParagraph[] };
 /**
  * An in-memory `WordDocumentPort` and `WordEditorPort` over a plain paragraph list; it never touches Office.js. Its
  * `apply` decides as Word's editor does (conflict, locked, not placed) and records the tracked changes and comments
- * it makes, for tests to inspect.
+ * it makes, for tests to inspect. `rejectRun` claims them by fingerprint as Word's editor does and always restores
+ * the text (as on Mac); `highlight` records the texts it would highlight.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -42,6 +54,8 @@ export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   trackedChanges(pid: string): ChangeFingerprint[];
   /** The comments `apply` inserted on the paragraph. Throws on an unknown pid. */
   comments(pid: string): { id: string; text: string }[];
+  /** The texts `highlight` marked since `clearHighlights` last ran, in order. */
+  highlights(): string[];
 }
 
 /** Like the Office implementation, the Normal style is left out. `tracked`: `apply` made changes in it. */
@@ -66,6 +80,26 @@ function changesOf(op: RangeOp): ChangeFingerprint[] {
   return op.insert === op.search ? [] : [{ type: "Deleted", text: op.search }, ...added];
 }
 
+/**
+ * Undoes `records` on `text`, which the lawyer has edited since they were applied, in whatever order they can be
+ * undone. `stuck` are those that can't be: Word would no longer match the fingerprints of a change the lawyer's
+ * edit touches, so they are left alone.
+ */
+function undoOnEditedText(text: string, records: AppliedRecord[]): { text: string; stuck: AppliedRecord[] } {
+  let stuck = [...records];
+  for (let progress = true; progress; ) {
+    progress = false;
+    for (const record of stuck) {
+      const undo = rebaseOps(record.postText, text, diffWords(record.postText, record.preText));
+      if (!undo.ok) continue;
+      text = applyOps(text, undo.ops);
+      stuck = stuck.filter((r) => r !== record);
+      progress = true;
+    }
+  }
+  return { text, stuck };
+}
+
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /** `doc` is copied, so edits never reach the caller's object (or a shared fixture). */
@@ -77,6 +111,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
   const changes = new Map<string, ChangeFingerprint[]>();
   const comments = new Map<string, { id: string; text: string }[]>();
   let commentCount = 0;
+  let highlighted: string[] = [];
 
   const find = (pid: string) => paragraphs.find((p) => p.pid === pid);
   const existing = (pid: string): FakeParagraph => {
@@ -115,6 +150,8 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     comments: (pid) => [...(comments.get(existing(pid).pid) ?? [])],
 
+    highlights: () => [...highlighted],
+
     apply: (targets) =>
       call(() =>
         targets.map((target): ApplyResult => {
@@ -145,6 +182,59 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
           };
         }),
       ),
+
+    rejectRun: (records) =>
+      call(() => {
+        const outcomes = records.map((): keyof RejectReport => "leftAlone");
+        for (const pid of new Set(records.map((r) => r.pid))) {
+          const p = find(pid);
+          if (!p || p.lockedControl === true) continue;
+          const list = changes.get(pid) ?? [];
+          const used = new Set<number>();
+          // Each claimed record's index in `records`, with the indexes into `list` of the changes it claimed.
+          const claims = new Map<number, number[]>();
+          records.forEach((record, index) => {
+            if (record.pid !== pid) return;
+            const claimed = claimChanges(list, record.fingerprints, used);
+            if (claimed === undefined) return;
+            for (const k of claimed) used.add(k);
+            claims.set(index, claimed);
+          });
+          const claimed = [...claims.keys()].flatMap((index) => records[index] ?? []);
+          const before = textBeforeRecords(p.text, claimed);
+          if (before !== undefined) {
+            p.text = before;
+          } else {
+            const undone = undoOnEditedText(p.text, claimed);
+            p.text = undone.text;
+            for (const index of claims.keys()) {
+              const record = records[index];
+              if (record && undone.stuck.includes(record)) claims.delete(index);
+            }
+          }
+          const rejected = new Set([...claims.values()].flat());
+          const deleted = new Set([...claims.keys()].flatMap((index) => records[index]?.commentIds ?? []));
+          const keptChanges = list.filter((_, k) => !rejected.has(k));
+          const keptComments = (comments.get(pid) ?? []).filter((c) => !deleted.has(c.id));
+          changes.set(pid, keptChanges);
+          comments.set(pid, keptComments);
+          for (const index of claims.keys()) outcomes[index] = "restored";
+        }
+        return toRejectReport(records, outcomes);
+      }),
+
+    highlight: (targets) =>
+      call(() => {
+        for (const target of targets) {
+          if (find(target.pid)?.text !== target.baseText) continue;
+          highlighted.push(...(planHighlight(target) ?? []).map((range) => range.search));
+        }
+      }),
+
+    clearHighlights: () =>
+      call(() => {
+        highlighted = [];
+      }),
 
     captureSnapshot: () =>
       call((): WordSnapshot => {
