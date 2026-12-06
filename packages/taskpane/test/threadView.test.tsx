@@ -226,6 +226,14 @@ describe("ThreadView", () => {
     expect(screen.queryByText(paymentSuggestion.title)).toBeNull();
   });
 
+  it("the thread takes keyboard focus, so it can be scrolled from the keyboard", () => {
+    renderThreadView();
+    const thread = screen.getByRole("region", { name: t("thread.label") });
+    expect(thread.tabIndex).toBe(0);
+    act(() => thread.focus());
+    expect(document.activeElement).toBe(thread);
+  });
+
   it("follows new content unless the lawyer scrolled up; a new run scrolls back down", async () => {
     const { store, feed, frames } = renderThreadView();
     const thread = screen.getByRole("region", { name: t("thread.label") });
@@ -337,6 +345,7 @@ describe("App", () => {
   it("@ picks an agent from the service's catalog and the run is sent with it", async () => {
     const { api, feed } = renderApp();
     await settle();
+    act(() => prompt().focus());
     fireEvent.change(prompt(), { target: { value: "@term" } });
     fireEvent.keyDown(prompt(), { key: "Enter" });
     await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
@@ -379,6 +388,7 @@ describe("App", () => {
 
     await settle(() => catalog.resolve({ agents: [conformer] }));
     expect(prompt().readOnly).toBe(false);
+    act(() => prompt().focus());
     fireEvent.change(prompt(), { target: { value: "@term" } });
     expect(screen.getByRole("listbox", { name: "Agents" })).toBeTruthy();
   });

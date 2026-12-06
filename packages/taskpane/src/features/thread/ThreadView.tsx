@@ -10,7 +10,14 @@ import { RunBlock } from "./RunBlock";
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", flexGrow: 1, minHeight: 0 },
-  scroller: { flexGrow: 1, minHeight: 0, overflowY: "auto", padding: "4px 14px 16px" },
+  // Focusable, so the keyboard can scroll it: WebKit (Word on Mac) doesn't focus scroll containers by itself.
+  scroller: {
+    flexGrow: 1,
+    minHeight: 0,
+    overflowY: "auto",
+    padding: "4px 14px 16px",
+    ":focus-visible": { outline: "2px solid var(--c-ink)", outlineOffset: "-2px" },
+  },
   runs: { display: "flex", flexDirection: "column", gap: "28px" },
   visuallyHidden: {
     position: "absolute",
@@ -75,7 +82,13 @@ export function ThreadView({ store, actions, doc, onPickPrompt = ignorePrompt }:
   const announcement = announcementKey(runs.at(-1)?.status);
   return (
     <div className={styles.root}>
-      <section ref={scroller} className={styles.scroller} aria-label={t("thread.label")} onScroll={onScroll}>
+      <section
+        ref={scroller}
+        className={styles.scroller}
+        aria-label={t("thread.label")}
+        tabIndex={0}
+        onScroll={onScroll}
+      >
         {runs.length === 0 ? (
           <EmptyState onPick={onPickPrompt} />
         ) : (

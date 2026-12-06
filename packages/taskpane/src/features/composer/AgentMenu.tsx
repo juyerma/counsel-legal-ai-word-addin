@@ -40,7 +40,8 @@ const useStyles = makeStyles({
     borderRadius: "var(--c-radius-btn)",
     cursor: "pointer",
   },
-  active: { backgroundColor: "var(--c-soft)" },
+  // Not by colour alone: the active option is also outlined in ink (an outline survives forced colours).
+  active: { backgroundColor: "var(--c-soft)", outline: "2px solid var(--c-ink)", outlineOffset: "-2px" },
   name: { color: "var(--c-chip-ink)", fontSize: "13px", fontWeight: 600, lineHeight: "18px" },
   description: { color: "var(--c-muted)", fontSize: "12px", lineHeight: "16px" },
 });
@@ -58,8 +59,8 @@ export type AgentMenuProps = {
 };
 
 /**
- * The `@` menu above the composer. Focus stays in the textbox, which moves the active option with ↑↓ and picks it
- * with Enter; a click picks too.
+ * The `@` menu above the composer, while the textbox has focus. Focus stays in the textbox, which moves the active
+ * option with ↑↓ and picks it with Enter; pressing an option picks it too.
  */
 export function AgentMenu({ id, agents, activeIndex, onPick, onActivate }: AgentMenuProps) {
   const styles = useStyles();
@@ -82,8 +83,12 @@ export function AgentMenu({ id, agents, activeIndex, onPick, onActivate }: Agent
             role="option"
             aria-selected={index === activeIndex}
             className={mergeClasses(styles.option, index === activeIndex && styles.active)}
-            // Keeps focus (and the caret) in the textbox.
-            onMouseDown={(event) => event.preventDefault()}
+            // Picks on press and keeps focus (and the caret) in the textbox, which would otherwise blur and close the
+            // menu before the click. Assistive technology may send only a click, which picks too.
+            onMouseDown={(event) => {
+              event.preventDefault();
+              if (event.button === 0) onPick(agent);
+            }}
             onMouseEnter={() => onActivate(index)}
             onClick={() => onPick(agent)}
           >

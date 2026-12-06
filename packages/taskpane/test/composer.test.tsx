@@ -1,6 +1,6 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import type { AgentInfo } from "@counsel/shared";
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { Composer, type ComposerProps } from "../src/features/composer/Composer";
 import { t } from "../src/strings/t";
@@ -47,8 +47,11 @@ function renderComposer(props: Partial<ComposerProps> = {}) {
 }
 
 const textbox = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Ask Counsel anything" });
-/** Sets the textbox's value as typing would, with the caret at the end. */
-const type = (el: HTMLTextAreaElement, value: string) => fireEvent.change(el, { target: { value } });
+/** Focuses the textbox and sets its value as typing would, with the caret at the end. */
+function type(el: HTMLTextAreaElement, value: string) {
+  act(() => el.focus());
+  fireEvent.change(el, { target: { value } });
+}
 const menu = () => screen.queryByRole("listbox", { name: "Agents" });
 const optionNames = () => within(menu()!).getAllByRole("option").map((o) => o.textContent);
 const selectedOption = () =>
@@ -112,6 +115,31 @@ describe("Composer", () => {
     fireEvent.click(within(menu()!).getByRole("option"));
     expect(chip("NDA Reviewer")).not.toBeNull();
     expect(textbox().value).toBe("Review this NDA against our playbook.");
+  });
+
+  test("the menu closes when focus leaves the composer; a mouse pick keeps focus in the textbox", () => {
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <Composer agents={[conformer, ndaReviewer]} active={false} onSend={vi.fn()} onStop={vi.fn()} />
+        <button type="button">Elsewhere</button>
+      </FluentProvider>,
+    );
+    type(textbox(), "@");
+    expect(menu()).not.toBeNull();
+
+    act(() => screen.getByRole("button", { name: "Elsewhere" }).focus());
+    expect(menu()).toBeNull();
+
+    // Back in the textbox with the caret still after the @, the menu is offered again.
+    act(() => textbox().focus());
+    expect(menu()).not.toBeNull();
+
+    const option = within(menu()!).getAllByRole("option")[1]!;
+    const notPrevented = fireEvent.mouseDown(option);
+    expect(notPrevented).toBe(false);
+    expect(chip("NDA Reviewer")).not.toBeNull();
+    expect(textbox().value).toBe("Review this NDA against our playbook.");
+    expect(document.activeElement).toBe(textbox());
   });
 
   test("picking an agent keeps the prompt already written, without the @ text", () => {

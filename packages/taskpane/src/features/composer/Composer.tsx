@@ -115,6 +115,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const [caret, setCaret] = useState(0);
   const [agent, setAgent] = useState<AgentInfo>();
   const [highlight, setHighlight] = useState(0);
+  /** The menu is only offered while the textbox has focus. */
+  const [focused, setFocused] = useState(false);
   /** Where the `@` is whose menu Esc closed; that menu stays closed. */
   const [dismissedAt, setDismissedAt] = useState<number>();
   /** The caret to restore after the next render, once React has written the new text. */
@@ -123,7 +125,9 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
   const wordAgents = useMemo(() => (agents ?? []).filter((a) => a.hosts.includes("word")), [agents]);
   const mention = mentionAt(text, caret);
   const options =
-    mention === undefined || mention.start === dismissedAt ? [] : wordAgents.filter((a) => matches(a, mention.query));
+    !focused || mention === undefined || mention.start === dismissedAt
+      ? []
+      : wordAgents.filter((a) => matches(a, mention.query));
   const menuOpen = options.length > 0;
   const activeIndex = Math.min(highlight, options.length - 1);
   const activeOption = menuOpen ? options[activeIndex] : undefined;
@@ -262,6 +266,8 @@ export const Composer = forwardRef<ComposerHandle, ComposerProps>(function Compo
           aria-activedescendant={activeOption === undefined ? undefined : agentOptionId(menuId, activeOption)}
           onChange={onChange}
           onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
           onKeyDown={onKeyDown}
         />
         <div className={styles.toolbar}>
