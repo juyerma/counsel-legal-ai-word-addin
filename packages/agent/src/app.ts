@@ -1,7 +1,10 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import type { AgentCatalog } from "./catalog/agentCatalog";
 import type { AgentConfig } from "./config";
 import { sendApiError } from "./http/apiError";
+import type { Library } from "./library/library";
+import { registerAgentRoutes } from "./routes/agents";
 import { registerProviderRoutes } from "./routes/providers";
 import { registerRunRoutes } from "./runs/routes";
 import type { RunnerRegistry } from "./runner/types";
@@ -10,6 +13,8 @@ export interface AppDeps {
   config: AgentConfig;
   token: string;
   runners: RunnerRegistry;
+  catalog: AgentCatalog;
+  library: Library;
   /** Fastify logger options; off unless the caller turns it on (server.ts does). */
   logger?: FastifyServerOptions["logger"];
 }
@@ -74,6 +79,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
 
   app.get("/v1/health", () => ({ ok: true }));
   registerProviderRoutes(app, deps);
+  registerAgentRoutes(app, deps);
   registerRunRoutes(app, deps);
 
   return app;

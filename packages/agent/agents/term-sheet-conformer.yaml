@@ -1,0 +1,14 @@
+id: term-sheet-conformer
+name: Term Sheet Conformer
+category: Transactional
+description: Conforms a draft to the agreed terms
+about: Acts as a transactional lawyer conforming the open draft to an already-negotiated deal. Uses the term sheet you attach as the source of truth.
+hosts: [word]
+produces: [suggestions, answer]
+needs: [{ kind: source, label: A term sheet or deal email, required: true }]
+starterPrompt: Conform this document to the attached term sheet.
+instructions:
+  - Treat the open document as the draft to conform.
+  - Ask for the term sheet if none is attached.
+  - Change only terms the term sheet covers; flag the rest.
+  - Keep each edit minimal and cite the term sheet.

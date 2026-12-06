@@ -1,8 +1,6 @@
-import type { FastifyInstance, FastifyServerOptions } from "fastify";
-import { buildApp } from "./app";
+import type { FastifyInstance } from "fastify";
+import { buildApp, type AppDeps } from "./app";
 import { generateDevToken, removeDevToken, writeDevToken } from "./auth/devToken";
-import type { AgentConfig } from "./config";
-import type { RunnerRegistry } from "./runner/types";
 
 export interface RunningAgent {
   app: FastifyInstance;
@@ -10,14 +8,10 @@ export interface RunningAgent {
   stop(): Promise<void>;
 }
 
-export async function startAgent(deps: {
-  config: AgentConfig;
-  runners: RunnerRegistry;
-  logger?: FastifyServerOptions["logger"];
-}): Promise<RunningAgent> {
+export async function startAgent(deps: Omit<AppDeps, "token">): Promise<RunningAgent> {
   const { config } = deps;
   const token = generateDevToken();
-  const app = buildApp({ config, token, runners: deps.runners, logger: deps.logger });
+  const app = buildApp({ ...deps, token });
 
   // The token file is written only once listening succeeds, so an instance that can't bind (e.g. a second
   // `npm run dev`) never overwrites or deletes the running instance's token.

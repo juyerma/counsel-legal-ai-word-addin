@@ -1,3 +1,4 @@
+import path from "node:path";
 import {
   ApiError,
   CreateRunResponse,
@@ -11,12 +12,16 @@ import {
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
-import { loadConfig, type AgentConfig } from "../src/config";
+import { loadAgentCatalog } from "../src/catalog/agentCatalog";
+import { loadConfig, packageDir, type AgentConfig } from "../src/config";
+import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext, ToolOutcome } from "../src/runner/types";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const auth = { authorization: `Bearer ${TOKEN}` };
+const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
+const library = loadLibrary(path.join(packageDir, "library"));
 
 const runRequest: CreateRunRequest = {
   mode: "ask",
@@ -61,6 +66,8 @@ async function start(overrides: Partial<AgentConfig> = {}): Promise<FastifyInsta
     config: loadConfig({}, { heartbeatMs: 60_000, toolTimeoutMs: 10_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
     runners: createRunnerRegistry({ mock: runner }),
+    catalog,
+    library,
   });
   app = started;
   await started.listen({ port: 0, host: "127.0.0.1" });

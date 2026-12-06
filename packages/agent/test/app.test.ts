@@ -1,13 +1,18 @@
-import { ApiError, ProvidersResponse } from "@counsel/shared";
+import path from "node:path";
+import { AgentsResponse, ApiError, ProvidersResponse } from "@counsel/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
 import { buildApp } from "../src/app";
-import { loadConfig } from "../src/config";
+import { loadAgentCatalog } from "../src/catalog/agentCatalog";
+import { loadConfig, packageDir } from "../src/config";
+import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunnerRegistry } from "../src/runner/types";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const runner: AgentRunner = { run: () => Promise.resolve() };
+const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
+const library = loadLibrary(path.join(packageDir, "library"));
 
 let app: FastifyInstance | undefined;
 
@@ -15,7 +20,7 @@ function makeApp(
   env: NodeJS.ProcessEnv = {},
   runners: RunnerRegistry = createRunnerRegistry({ mock: runner }),
 ): FastifyInstance {
-  app = buildApp({ config: loadConfig(env), token: TOKEN, runners });
+  app = buildApp({ config: loadConfig(env), token: TOKEN, runners, catalog, library });
   return app;
 }
 
@@ -151,5 +156,14 @@ describe("GET /v1/providers", () => {
         { id: "openai", available: false, models: [] },
       ],
     });
+  });
+});
+
+describe("GET /v1/agents", () => {
+  it("lists agents without their mock scripts", async () => {
+    const res = await makeApp().inject({ method: "GET", url: "/v1/agents", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(AgentsResponse.parse(res.json()).agents[0]?.name).toBe("Term Sheet Conformer");
+    expect(res.body).not.toContain("rules");
   });
 });

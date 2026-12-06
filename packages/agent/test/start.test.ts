@@ -4,12 +4,16 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { loadConfig } from "../src/config";
+import { loadAgentCatalog } from "../src/catalog/agentCatalog";
+import { loadConfig, packageDir } from "../src/config";
+import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import { handleShutdownSignals } from "../src/shutdown";
 import { startAgent, type RunningAgent } from "../src/startAgent";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
+const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
+const library = loadLibrary(path.join(packageDir, "library"));
 
 let dir: string;
 let tokenFile: string;
@@ -33,6 +37,8 @@ function start(port: number): Promise<RunningAgent> {
   return startAgent({
     config: loadConfig({}, { port, devTokenFile: tokenFile }),
     runners: createRunnerRegistry({}),
+    catalog,
+    library,
   });
 }
 
