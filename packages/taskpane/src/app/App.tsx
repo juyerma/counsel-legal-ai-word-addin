@@ -17,6 +17,7 @@ import { createMatterStore, type MatterState } from "../matter/matterStore";
 import { createLocalStore, type KeyValueStore } from "../platform/storage";
 import { t } from "../strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../thread/suggestionActions";
+import { createThreadSync } from "../thread/threadSync";
 import {
   canStartNewThread,
   createThreadStore,
@@ -80,21 +81,23 @@ export type AppProps = {
 type Thread = { store: StoreApi<ThreadState>; actions: SuggestionActions };
 
 /**
- * One thread store, with its suggestion actions, per mount. They are created in the effect so that a remount
- * (Strict Mode, Fast Refresh) gets fresh ones rather than ones its own cleanup disposed. Unmounting stops an active
- * run.
+ * One thread store, with its suggestion actions and the sync that saves its suggestions' statuses, per mount. They
+ * are created in the effect so that a remount (Strict Mode, Fast Refresh) gets fresh ones rather than ones its own
+ * cleanup disposed. Unmounting stops an active run.
  */
 function useThread(host: HostContext, api: ApiClient, scenario: string | undefined): Thread | undefined {
   const [thread, setThread] = useState<Thread>();
   useEffect(() => {
     const store = createThreadStore({ api, host, scenario });
     const actions = createSuggestionActions({ store, host });
+    const sync = createThreadSync({ store, api });
     setThread({ store, actions });
     return () => {
       const state = store.getState();
       if (state.active) void state.cancel();
       state.dispose();
       actions.dispose();
+      sync.dispose();
     };
   }, [host, api, scenario]);
   return thread;

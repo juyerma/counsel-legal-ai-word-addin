@@ -12,7 +12,7 @@ type OfficeStub = {
     diagnostics: { version: string };
     requirements: { isSetSupported(name: string, version: string): boolean };
     officeTheme?: { isDarkTheme: boolean };
-    document?: { settings: { get(name: string): unknown } };
+    document?: { settings: { get(name: string): unknown }; url?: string };
   };
 };
 
@@ -193,6 +193,7 @@ describe("bootHost", () => {
     installOffice("Word", (name, version) => name === "WordApi" && ["1.6", "1.7"].includes(version));
     testWindow.Office!.context.document = {
       settings: { get: (name) => (name === "counsel.matter" ? "harbor-lane" : null) },
+      url: "https://contoso.sharepoint.com/sites/legal/Northwind MSA.docx",
     };
 
     const host = await bootHost(window);
@@ -201,7 +202,17 @@ describe("bootHost", () => {
     expect(host.caps).toMatchObject({ host: "word", platform: "Mac", build: "16.0.1", minimumMet: true });
     expect(host.caps.word?.highlight).toBe(false);
     expect(host.settings.get("counsel.matter")).toBe("harbor-lane");
+    expect(host.documentUrl).toBe("https://contoso.sharepoint.com/sites/legal/Northwind MSA.docx");
     expect(window.__counselFake).toBeUndefined();
+  });
+
+  it("a document that was never saved has no URL, nor has the fake document", async () => {
+    installOffice("Word", () => true);
+    testWindow.Office!.context.document = { settings: { get: () => null }, url: "" };
+    expect((await bootHost(window)).documentUrl).toBeUndefined();
+
+    setSearch("?fake=1");
+    expect((await bootHost(window)).documentUrl).toBeUndefined();
   });
 });
 

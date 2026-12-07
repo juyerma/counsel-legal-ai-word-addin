@@ -2,7 +2,7 @@ import { CounselError } from "@counsel/office-gateway";
 import { encodeSseEvent, type RunEvent, type StartRunRequest } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
 import { correlationIdOf, createApiClient, createSwitchableApiClient } from "../src/api/apiClient";
-import { fakeService } from "./threadHarness";
+import { fakeService, savedRun, savedThread, THREAD_ID } from "./threadHarness";
 
 const TOKEN = "test-token";
 
@@ -481,5 +481,126 @@ describe("Library", () => {
     expect(before.getMatters).not.toHaveBeenCalled();
     expect(before.searchLibrary).not.toHaveBeenCalled();
     expect(before.getLibraryDoc).not.toHaveBeenCalled();
+  });
+});
+
+describe("threads", () => {
+  const thread = savedThread([savedRun()]);
+  const summary = {
+    id: thread.id,
+    docKey: thread.docKey,
+    title: thread.title,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt,
+    runs: [
+      { runId: "run-1", agentId: "term-sheet-conformer", startedAt: "2026-12-01T10:00:00.000Z", status: "completed" },
+    ],
+  };
+
+  /** The request's query parameters, in order. */
+  const paramsOf = (url: string | undefined) => [...new URL(url ?? "", "https://pane.test").searchParams];
+
+  it("createRun resolves the thread the run joined", async () => {
+    const created = () => Response.json({ runId: "r1", threadId: THREAD_ID }, { status: 201 });
+    const { fetchImpl, calls } = mockFetch([created]);
+    const request: StartRunRequest = { ...runRequest, threadId: THREAD_ID, docKey: "doc-key-1" };
+
+    const res = await client(fetchImpl).createRun(request);
+
+    expect(res).toEqual({ runId: "r1", threadId: THREAD_ID });
+    expect(bodyOf(calls[0]?.init ?? {})).toEqual(request);
+  });
+
+  it("listThreads gets the threads, sending only the filters it is given", async () => {
+    const listed = () => Response.json({ threads: [summary] });
+    const { fetchImpl, calls } = mockFetch([listed, listed, listed]);
+
+    const res = await client(fetchImpl).listThreads();
+    await client(fetchImpl).listThreads({ docKey: "doc key/1", agentId: "" });
+    await client(fetchImpl).listThreads({ docKey: "doc-key-1", agentId: "term-sheet-conformer" });
+
+    expect(res).toEqual({ threads: [summary] });
+    expect(calls.map((call) => call.url.split("?")[0])).toEqual(Array(3).fill("/api/v1/threads"));
+    expect(calls.map((call) => paramsOf(call.url))).toEqual([
+      [],
+      [["docKey", "doc key/1"]],
+      [
+        ["docKey", "doc-key-1"],
+        ["agentId", "term-sheet-conformer"],
+      ],
+    ]);
+    expect(headerOf(calls[0]?.init ?? {}, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("getThread gets the thread by its id, and rejects one that isn't valid", async () => {
+    const { fetchImpl, calls } = mockFetch([
+      () => Response.json(thread),
+      () => Response.json({ ...thread, runs: [{ runId: "run-1" }] }),
+    ]);
+
+    expect(await client(fetchImpl).getThread(THREAD_ID)).toEqual(thread);
+    expect(calls[0]?.url).toBe(`/api/v1/threads/${THREAD_ID}`);
+    expect(headerOf(calls[0]?.init ?? {}, "authorization")).toBe(`Bearer ${TOKEN}`);
+
+    const error = await rejection(client(fetchImpl).getThread(THREAD_ID));
+    expect(error.kind).toBe("protocol");
+  });
+
+  it("deleteThread sends DELETE without a body", async () => {
+    const { fetchImpl, calls } = mockFetch([() => new Response(null, { status: 204 })]);
+
+    await client(fetchImpl).deleteThread(THREAD_ID);
+
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe(`/api/v1/threads/${THREAD_ID}`);
+    expect(init.method).toBe("DELETE");
+    expect(init.body).toBeUndefined();
+    expect(headerOf(init, "content-type")).toBeNull();
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+  });
+
+  it("updateSuggestion posts the suggestion's view as JSON", async () => {
+    const { fetchImpl, calls } = mockFetch([() => new Response(null, { status: 204 })]);
+
+    const view = { status: "failed", messageKey: "suggestion.failed.office_error" } as const;
+    await client(fetchImpl).updateSuggestion(THREAD_ID, "r-s1 /x", view);
+
+    const init = calls[0]?.init ?? {};
+    expect(calls[0]?.url).toBe(`/api/v1/threads/${THREAD_ID}/suggestions/r-s1%20%2Fx`);
+    expect(init.method).toBe("POST");
+    expect(headerOf(init, "content-type")).toBe("application/json");
+    expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+    expect(bodyOf(init)).toEqual(view);
+  });
+
+  it("updateSuggestion rejects with the service's status and code", async () => {
+    const body = { code: "protocol_error", message: "Unknown suggestion", correlationId: "req-4" };
+    const { fetchImpl } = mockFetch([() => Response.json(body, { status: 404 })]);
+
+    const error = await rejection(client(fetchImpl).updateSuggestion(THREAD_ID, "r-s9", { status: "discarded" }));
+
+    expect(error.kind).toBe("api");
+    expect(error.debug).toEqual({ status: 404, code: "protocol_error", correlationId: "req-4" });
+  });
+
+  it("the switchable client sends the thread calls to the client it uses now", async () => {
+    const before = fakeService().api;
+    const after = fakeService().api;
+    after.getThread.mockResolvedValue(thread);
+    const api = createSwitchableApiClient(before);
+    api.use(after);
+
+    await api.listThreads({ agentId: "term-sheet-conformer" });
+    await api.getThread(THREAD_ID);
+    await api.deleteThread(THREAD_ID);
+    await api.updateSuggestion(THREAD_ID, "r-s1", { status: "discarded" });
+
+    expect(after.listThreads).toHaveBeenCalledWith({ agentId: "term-sheet-conformer" });
+    expect(after.getThread).toHaveBeenCalledWith(THREAD_ID);
+    expect(after.deleteThread).toHaveBeenCalledWith(THREAD_ID);
+    expect(after.updateSuggestion).toHaveBeenCalledWith(THREAD_ID, "r-s1", { status: "discarded" });
+    for (const fn of [before.listThreads, before.getThread, before.deleteThread, before.updateSuggestion]) {
+      expect(fn).not.toHaveBeenCalled();
+    }
   });
 });

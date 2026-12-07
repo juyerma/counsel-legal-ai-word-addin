@@ -33,6 +33,7 @@ import {
   suggestionEvent,
   termSheetV2,
   termSheetV3,
+  THREAD_ID,
 } from "./threadHarness";
 
 const step = (stepId: string, label: string, status: "started" | "done" | "failed"): RunEvent => ({
@@ -588,6 +589,24 @@ describe("App", () => {
 
     expect(api.cancelRun).toHaveBeenCalledWith("run-1");
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("an applied suggestion's status is saved in its thread", async () => {
+    const { api, feed } = renderApp({ document: createFakeWordDocument(northwindMsa) });
+    await settle();
+    await ask("Conform this document.");
+    await settle(() => feed().push([1, suggestionEvent(paymentSuggestion)], [2, completed]));
+    expect(api.updateSuggestion).not.toHaveBeenCalled();
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Apply" })));
+
+    expect(screen.getByTestId("suggestion").getAttribute("data-status")).toBe("applied");
+    expect(api.updateSuggestion).toHaveBeenCalledTimes(1);
+    expect(api.updateSuggestion).toHaveBeenCalledWith(
+      THREAD_ID,
+      "r-s1",
+      expect.objectContaining({ status: "applied", verified: true }),
+    );
   });
 });
 

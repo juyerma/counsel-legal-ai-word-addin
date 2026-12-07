@@ -110,6 +110,7 @@
   "suggestion.discarded": "Discarded",
   "suggestion.rejected": "Rejected",
   "suggestion.conflict": "This text changed after Counsel read it.",
+  "suggestion.conflictParagraph": "Counsel couldn't place this paragraph as drafted, or it's already in the document. Check the document before copying it.",
   "suggestion.failed.not_placed": "Counsel couldn't place this change. Copy it instead.",
   "suggestion.failed.office_error": "Word couldn't apply this change.",
   "suggestion.blocked.locked": "This text is in a locked field.",
@@ -164,5 +165,6 @@
   "run.failed.provider_error": "Counsel couldn't finish. Your document wasn't changed.",
   "run.failed.generic": "Something went wrong. Your document wasn't changed.",
   "run.serviceLost": "Counsel lost its connection to the Counsel service, so this run stopped. Your document wasn't changed.",
+  "run.interrupted": "This run was interrupted. Its saved suggestions are below.",
   "run.cancelled": "Stopped."
 }

@@ -1,6 +1,8 @@
 import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
 import type { RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
+import { DOC_KEY_SETTING } from "../src/thread/docKey";
+import { createSuggestionActions } from "../src/thread/suggestionActions";
 import { canStartNewThread, openQuestions, type RunStatus } from "../src/thread/threadStore";
 import {
   askingStep,
@@ -14,6 +16,8 @@ import {
   ordinalOf,
   paymentSuggestion,
   questionEvent,
+  savedRun,
+  savedThread,
   settle,
   setupThread,
   sourceOf,
@@ -21,6 +25,7 @@ import {
   termSheetOptions,
   termSheetV2,
   termSheetV3,
+  THREAD_ID,
 } from "./threadHarness";
 
 const RUN_ID = "run-1";
@@ -80,6 +85,7 @@ describe("thread store", () => {
     expect(run.error).toBeUndefined();
     expect(api.createRun).toHaveBeenCalledWith(
       {
+        docKey: ctx.host.settings.get(DOC_KEY_SETTING),
         prompt: "What is the term?",
         sourceIds: [],
         snapshot: await snapshotOf(ctx.document),
@@ -611,6 +617,151 @@ describe("thread store", () => {
 
     expect(ctx.streamSignal().aborted).toBe(true);
     expect(ctx.run().error).toBeUndefined();
+  });
+});
+
+describe("saved threads", () => {
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const OTHER_THREAD = "7d1e4c2a-9b3f-4e8d-a6c5-1f2e3d4c5b6a";
+
+  /** Sends `prompt` and lets its run (the thread's nth) complete. */
+  async function completeRun(ctx: Ctx, n: number, prompt = "What is the term?") {
+    const done = ctx.store.getState().send({ prompt });
+    await settle();
+    ctx.feed(`run-${n}`).push([1, completed]);
+    await done;
+  }
+
+  const createdWith = (ctx: Ctx) => ctx.api.createRun.mock.calls.map(([body]) => body);
+
+  it("send passes the document key and, after the first run, the thread id", async () => {
+    const ctx = setupThread();
+    expect(ctx.store.getState().threadId).toBeUndefined();
+
+    await completeRun(ctx, 1, "first");
+    const docKey = ctx.host.settings.get(DOC_KEY_SETTING);
+    expect(docKey).toMatch(UUID);
+    expect(ctx.store.getState().threadId).toBe(THREAD_ID);
+    await completeRun(ctx, 2, "second");
+
+    const [first, second] = createdWith(ctx);
+    expect(first).toMatchObject({ docKey, prompt: "first" });
+    expect(first).not.toHaveProperty("threadId");
+    expect(second).toMatchObject({ docKey, threadId: THREAD_ID, prompt: "second" });
+  });
+
+  it("a document key that can't be saved stays the same for every run", async () => {
+    const ctx = setupThread();
+    const set = vi.spyOn(ctx.host.settings, "set").mockRejectedValue(new Error("Document settings weren't saved"));
+
+    await completeRun(ctx, 1);
+    await completeRun(ctx, 2);
+
+    const [first, second] = createdWith(ctx);
+    expect(first?.docKey).toMatch(UUID);
+    expect(second?.docKey).toBe(first?.docKey);
+    expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it("a reply without a thread id keeps the store's", async () => {
+    const ctx = setupThread();
+    await completeRun(ctx, 1);
+    ctx.api.createRun.mockResolvedValueOnce({ runId: "run-2" });
+
+    await completeRun(ctx, 2);
+
+    expect(ctx.store.getState().threadId).toBe(THREAD_ID);
+  });
+
+  it("the thread title comes from the first run", async () => {
+    const ctx = setupThread();
+    const { store, feed } = ctx;
+    expect(store.getState().title).toBeUndefined();
+
+    const first = store.getState().send({ prompt: "Conform", agent: conformer });
+    await settle();
+    expect(store.getState().title).toBe("Term Sheet Conformer");
+    feed("run-1").push([1, completed]);
+    await first;
+    await completeRun(ctx, 2, "And the renewal?");
+    expect(store.getState().title).toBe("Term Sheet Conformer");
+
+    // A run the service never created doesn't name the thread: the first one it creates does, as the service does.
+    store.getState().newThread();
+    expect(store.getState().title).toBeUndefined();
+    ctx.api.createRun.mockRejectedValueOnce(new Error("refused"));
+    await store.getState().send({ prompt: "Lost" });
+    expect(store.getState().title).toBeUndefined();
+    await completeRun(ctx, 3, "What is the term?\nAnd the renewal?");
+    expect(store.getState().title).toBe("What is the term?");
+  });
+
+  it("open is ignored while a run is active", async () => {
+    const ctx = setupThread();
+    const thread = savedThread([savedRun({ prompt: "Saved prompt" })], { id: OTHER_THREAD, title: "Saved title" });
+    const { done } = await startStreaming(ctx, "live");
+
+    ctx.store.getState().open(thread, [conformer]);
+    expect(ctx.store.getState().runs.map((run) => run.prompt)).toEqual(["live"]);
+    expect(ctx.store.getState().threadId).toBe(THREAD_ID);
+
+    ctx.feed().push([1, completed]);
+    await done;
+    ctx.store.getState().open(thread, [conformer]);
+    expect(ctx.store.getState()).toMatchObject({ threadId: OTHER_THREAD, title: "Saved title", active: false });
+    expect(ctx.store.getState().runs.map((run) => [run.prompt, run.agent?.id])).toEqual([
+      ["Saved prompt", conformer.id],
+    ]);
+  });
+
+  it("newThread clears the thread id", () => {
+    const ctx = setupThread();
+    ctx.store.getState().open(savedThread([savedRun()]), [conformer]);
+    expect(ctx.store.getState()).toMatchObject({ threadId: THREAD_ID, title: "Term Sheet Conformer" });
+
+    ctx.store.getState().newThread();
+
+    expect(ctx.store.getState().runs).toEqual([]);
+    expect(ctx.store.getState().threadId).toBeUndefined();
+    expect(ctx.store.getState().title).toBeUndefined();
+  });
+
+  it("a run sent after open continues the saved thread", async () => {
+    const ctx = setupThread();
+    ctx.store.getState().open(savedThread([savedRun()], { id: OTHER_THREAD }), [conformer]);
+    ctx.api.createRun.mockResolvedValueOnce({ runId: "run-1", threadId: OTHER_THREAD });
+
+    await completeRun(ctx, 1, "And the renewal?");
+
+    expect(createdWith(ctx)[0]).toMatchObject({ threadId: OTHER_THREAD });
+    expect(ctx.store.getState().runs.map((run) => run.prompt)).toEqual([conformer.starterPrompt, "And the renewal?"]);
+    expect(ctx.store.getState()).toMatchObject({ threadId: OTHER_THREAD, title: "Term Sheet Conformer" });
+  });
+
+  it("opening a saved thread restores records that reject", async () => {
+    // A previous pane applied the conformer's payment change; the document was saved and reopened.
+    const before = createFakeWordDocument(northwindMsa);
+    const original = before.paragraphText("nw-payment");
+    const { id: suggestionId, pid, baseText, ordinal, ops } = paymentSuggestion;
+    const [result] = await before.apply([{ kind: "edit", suggestionId, pid, baseText, ordinal, ops, mode: "rebase" }]);
+    if (result?.status !== "applied") throw new Error("The payment change wasn't applied");
+    const reopened = createFakeWordDocument(northwindMsa, { state: before.state() });
+    expect(reopened.paragraphText("nw-payment")).toContain("forty-five (45)");
+    const { verified, record, appliedOps } = result;
+    const thread = savedThread([
+      savedRun({ suggestions: [{ suggestion: paymentSuggestion, status: "applied", verified, record, appliedOps }] }),
+    ]);
+
+    const ctx = setupThread({ document: reopened });
+    ctx.store.getState().open(thread, [conformer]);
+    const actions = createSuggestionActions({ store: ctx.store, host: ctx.host });
+    await actions.rejectRun(ctx.run().localId);
+
+    expect(ctx.run().suggestions.map((item) => item.status)).toEqual(["rejected"]);
+    expect(ctx.run().rejectNotice).toBeUndefined();
+    expect(reopened.paragraphText("nw-payment")).toBe(original);
+    expect(reopened.trackedChanges("nw-payment")).toEqual([]);
+    actions.dispose();
   });
 });
 

@@ -389,12 +389,25 @@ describe("paragraph rows", () => {
 
     for (const id of ["p-s1", "p-s2"]) {
       const r = row(id);
-      expect(within(r).getByText("This text changed after Counsel read it.")).toBeTruthy();
       expect(preview(id)).toBeTruthy();
       expect(within(r).getAllByRole("button").map((b) => b.textContent)).toEqual(["Discard", "Copy"]);
     }
     await settle(() => fireEvent.click(within(row("p-s2")).getByRole("button", { name: "Copy" })));
     expect(actions.copy).toHaveBeenCalledWith(RUN, "p-s2");
+  });
+
+  test("a paragraph suggestion in conflict says it may already be there, before the lawyer copies it", () => {
+    renderCard([item(noticesInsert, "conflict"), item(lateInterestDelete, "conflict"), item(edit("s1"), "conflict")]);
+
+    const paragraphConflict =
+      "Counsel couldn't place this paragraph as drafted, or it's already in the document. " +
+      "Check the document before copying it.";
+    for (const id of ["p-s1", "p-s2"]) {
+      expect(within(row(id)).getByText(paragraphConflict)).toBeTruthy();
+      expect(within(row(id)).queryByText(t("suggestion.conflict"))).toBeNull();
+    }
+    expect(within(row("s1")).getByText("This text changed after Counsel read it.")).toBeTruthy();
+    expect(within(row("s1")).queryByText(paragraphConflict)).toBeNull();
   });
 });
 

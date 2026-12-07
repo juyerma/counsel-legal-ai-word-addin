@@ -12,6 +12,9 @@ import {
   RunEvent,
   SseParser,
   type StartRunRequest,
+  type SuggestionStatusUpdate,
+  Thread,
+  ThreadsResponse,
 } from "@counsel/shared";
 import type { z } from "zod";
 
@@ -19,6 +22,9 @@ export type StreamedEvent = { id: number; event: RunEvent };
 
 /** A Library search: `q` may be empty; each filter is left out when unset. */
 export type LibrarySearchQuery = { q: string; matter?: string; type?: LibraryDocumentType; limit?: number };
+
+/** Which saved threads to list: those of one document, or that ran one agent; each filter is left out when unset. */
+export type ThreadFilter = { docKey?: string; agentId?: string };
 
 export interface ApiClient {
   createRun(req: StartRunRequest, opts?: { scenario?: string }): Promise<CreateRunResponse>;
@@ -38,6 +44,13 @@ export interface ApiClient {
   searchLibrary(query: LibrarySearchQuery): Promise<LibrarySearchResponse>;
   /** A Library document with its text. */
   getLibraryDoc(id: string): Promise<LibraryDoc>;
+  /** The saved threads, the most recently updated first. */
+  listThreads(filter?: ThreadFilter): Promise<ThreadsResponse>;
+  getThread(id: string): Promise<Thread>;
+  /** Deletes the saved thread; the changes its runs applied stay in the document. */
+  deleteThread(id: string): Promise<void>;
+  /** Saves a suggestion's view in its thread, replacing the one saved: send it whole. */
+  updateSuggestion(threadId: string, suggestionId: string, body: SuggestionStatusUpdate): Promise<void>;
 }
 
 export type ApiClientOptions = {
@@ -170,6 +183,10 @@ export function createSwitchableApiClient(initial: ApiClient): SwitchableApiClie
     getMatters: () => current.getMatters(),
     searchLibrary: (query) => current.searchLibrary(query),
     getLibraryDoc: (id) => current.getLibraryDoc(id),
+    listThreads: (filter) => current.listThreads(filter),
+    getThread: (id) => current.getThread(id),
+    deleteThread: (id) => current.deleteThread(id),
+    updateSuggestion: (threadId, suggestionId, body) => current.updateSuggestion(threadId, suggestionId, body),
   };
 }
 
@@ -180,6 +197,7 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
   const sleep = opts.sleep ?? defaultSleep;
   const auth = { authorization: `Bearer ${opts.token}` };
   const runUrl = (runId: string, rest: string) => `${baseUrl}/runs/${encodeURIComponent(runId)}${rest}`;
+  const threadPath = (threadId: string, rest = "") => `/threads/${encodeURIComponent(threadId)}${rest}`;
   const getJson = <S extends z.ZodType>(schema: S, path: string) =>
     sendJson(schema, `${baseUrl}${path}`, { headers: auth });
 
@@ -291,5 +309,21 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       return getJson(LibrarySearchResponse, `/library/search?${params.toString()}`);
     },
     getLibraryDoc: (id) => getJson(LibraryDoc, `/library/docs/${encodeURIComponent(id)}`),
+    listThreads({ docKey, agentId } = {}) {
+      // The service refuses an empty filter, so an unset one is left out rather than sent empty.
+      const params = new URLSearchParams();
+      if (docKey) params.set("docKey", docKey);
+      if (agentId) params.set("agentId", agentId);
+      const query = params.toString();
+      return getJson(ThreadsResponse, query === "" ? "/threads" : `/threads?${query}`);
+    },
+    getThread: (id) => getJson(Thread, threadPath(id)),
+    async deleteThread(id) {
+      await send(`${baseUrl}${threadPath(id)}`, { method: "DELETE", headers: auth });
+    },
+    async updateSuggestion(threadId, suggestionId, body) {
+      const path = threadPath(threadId, `/suggestions/${encodeURIComponent(suggestionId)}`);
+      await send(`${baseUrl}${path}`, postJson(body));
+    },
   };
 }

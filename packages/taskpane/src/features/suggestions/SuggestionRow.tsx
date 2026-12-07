@@ -171,6 +171,13 @@ const riskTagsOf = ({ kind, riskTags }: Suggestion): RiskTag[] =>
 const problemKey = (item: SuggestionItem) =>
   item.messageKey !== undefined && hasString(item.messageKey) ? item.messageKey : "suggestion.failed.office_error";
 
+/**
+ * The message for a conflict. A paragraph suggestion's may mean an earlier Apply already landed, so the lawyer is told
+ * to look before pasting a second copy.
+ */
+const conflictKey = ({ kind }: Suggestion) =>
+  kind === "insertParagraph" || kind === "deleteParagraph" ? "suggestion.conflictParagraph" : "suggestion.conflict";
+
 type ApplyOptions = { withComment?: boolean; reanchor?: boolean };
 
 export type SuggestionRowProps = {
@@ -346,7 +353,7 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
             </button>
           )}
           {(status === "applying" || status === "conflict") && <div className={styles.preview}>{preview}</div>}
-          {status === "conflict" && message(t("suggestion.conflict"))}
+          {status === "conflict" && message(t(conflictKey(suggestion)))}
           {(status === "failed" || status === "blocked") && message(t(problemKey(item)))}
           {status === "pending" && (
             <div className={styles.actions}>

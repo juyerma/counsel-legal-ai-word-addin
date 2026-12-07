@@ -1,14 +1,17 @@
 import { CounselError, type AppliedRecord, type Capabilities } from "@counsel/office-gateway";
-import type {
-  AgentInfo,
-  AgentStepEvent,
-  CitationEvent,
-  HostInfo,
-  QuestionAnswer,
-  QuestionEvent,
-  RunEvent,
-  Suggestion,
-  TextOp,
+import {
+  threadTitle,
+  type AgentInfo,
+  type AgentStepEvent,
+  type CitationEvent,
+  type HostInfo,
+  type QuestionAnswer,
+  type QuestionEvent,
+  type RunEvent,
+  type Suggestion,
+  type SuggestionStatus,
+  type TextOp,
+  type Thread,
 } from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { correlationIdOf, isServiceLost, type ApiClient, type ApiErrorDebug } from "../api/apiClient";
@@ -16,6 +19,8 @@ import type { HostContext } from "../boot/boot";
 import type { SourceRef } from "../composer/composerStore";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
 import { hasString } from "../strings/t";
+import { ensureDocKey } from "./docKey";
+import { restoreRuns } from "./restore";
 
 export type RunStatus = "idle" | "starting" | "streaming" | "completed" | "failed" | "cancelled";
 export type RunStep = Pick<AgentStepEvent, "stepId" | "kind" | "label" | "status">;
@@ -23,15 +28,8 @@ export type RunCitation = Pick<CitationEvent, "citationId" | "pid" | "quote">;
 /** `key` is a string key for `t`. */
 export type RunError = { key: string; correlationId?: string };
 
-export type SuggestionStatus =
-  | "pending"
-  | "applying"
-  | "applied"
-  | "discarded"
-  | "conflict"
-  | "failed"
-  | "blocked"
-  | "rejected";
+/** The shared contract's statuses: a saved thread holds every one but `applying`. */
+export type { SuggestionStatus };
 
 /**
  * A suggestion and where it stands. `verified`, `record` and `appliedOps` come from the apply that wrote it;
@@ -101,6 +99,13 @@ export type ThreadState = {
   /** Oldest first. */
   runs: ThreadRun[];
   /**
+   * The saved thread the runs belong to: the one the service put the first run in, or the one opened. Every run sent
+   * continues it.
+   */
+  threadId?: string;
+  /** The thread's title: the saved thread's, or computed like the service's (`threadTitle`) from its first run. */
+  title?: string;
+  /**
    * A run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
    * restarted): asking again needs a fresh service config. The thread and its suggestions stay usable meanwhile.
    */
@@ -114,8 +119,9 @@ export type ThreadState = {
   actionsBusy: boolean;
   /**
    * Captures the whole document and starts a run on it after the thread's earlier runs, with the sources' ids and the
-   * matter. Throws while a run is active. The promise settles once the run stops streaming and never rejects: failures
-   * land in the run's `status` and `error`.
+   * matter, the document's key (see `ensureDocKey`; found once per store) and the saved thread's id once there is one.
+   * Throws while a run is active. The promise settles once the run stops streaming and never rejects: failures land in
+   * the run's `status` and `error`.
    */
   send(input: SendInput): Promise<void>;
   /**
@@ -124,8 +130,16 @@ export type ThreadState = {
    * fails, the run's `error` is set (until it completes or is cancelled) and it carries on. Never rejects.
    */
   cancel(): Promise<void>;
-  /** Empties the thread. Does nothing unless `canStartNewThread`. A lost service stays lost. */
+  /**
+   * Empties the thread and forgets the saved one it was. Does nothing unless `canStartNewThread`. A lost service stays
+   * lost.
+   */
   newThread(): void;
+  /**
+   * Shows the saved `thread` in place of this one, its runs as they were saved (see `restoreRuns`), with `agents`
+   * the catalog that names their agents; runs sent next continue it. Does nothing unless `canStartNewThread`.
+   */
+  open(thread: Thread, agents: readonly AgentInfo[]): void;
   /** The pane has a fresh service config: asking works again. */
   serviceRestored(): void;
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
@@ -154,7 +168,8 @@ const GENERIC_ERROR_KEY = "run.failed.generic";
 const SERVICE_LOST_KEY = "run.serviceLost";
 export const QUESTION_FAILED_KEY = "question.failed";
 
-const failedEventKey = (code: string): string => {
+/** The message key for a run that failed with the service's error `code`. */
+export const failedEventKey = (code: string): string => {
   const key = `run.failed.${code}`;
   return hasString(key) ? key : GENERIC_ERROR_KEY;
 };
@@ -233,14 +248,17 @@ export function mapRun(runs: ThreadRun[], localId: string, fn: (run: ThreadRun) 
 }
 
 /**
- * The task pane's thread: its runs, oldest first. Each run captures the whole document, starts on it and consumes
- * its events; only the last can be active. The agent reads only that snapshot, so citation ordinals come from it
- * too.
+ * The task pane's thread: its runs, oldest first, and the saved thread the service keeps them in. Each run captures
+ * the whole document, starts on it and consumes its events; only the last can be active. The agent reads only that
+ * snapshot, so citation ordinals come from it too.
  */
 export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> {
   const { api, host, scenario, raf } = deps;
   let session: Session | undefined;
   let runCount = 0;
+  let docKey: Promise<string> | undefined;
+  /** The document's key, found or made on the first run and kept for every later one. */
+  const documentKey = () => (docKey ??= ensureDocKey({ settings: host.settings, documentUrl: host.documentUrl }));
 
   return createStore<ThreadState>()((set, get) => {
     /** Merges `fn(run)` into the session's run only while `s` is the live session. */
@@ -343,6 +361,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
     const run = async (s: Session, input: SendInput): Promise<void> => {
       try {
         const snapshot = await host.document.captureSnapshot();
+        const key = await documentKey();
         if (s.ended) return;
         // Stop came while the document was being captured: nothing has left the pane, so there is nothing to cancel.
         if (s.cancelOnCreate) {
@@ -352,8 +371,11 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
         s.snapshotOrdinals = new Map(snapshot.paragraphs.map((p) => [p.pid, p.ordinal]));
         // A snapshot the service rejects (too large, or past the contract's limits) fails the run like any other
         // rejected request: the generic message, and nothing was written.
-        const { runId } = await api.createRun(
+        const { threadId } = get();
+        const created = await api.createRun(
           {
+            ...(threadId === undefined ? {} : { threadId }),
+            docKey: key,
             ...(input.agent === undefined ? {} : { agentId: input.agent.id }),
             ...(input.matterId === undefined ? {} : { matterId: input.matterId }),
             prompt: input.prompt,
@@ -364,8 +386,18 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           { scenario },
         );
         if (s.ended) return;
+        const { runId } = created;
         s.runId = runId;
-        update(s, () => ({ runId, status: "streaming" }));
+        // The service names the thread after the first run it creates in it; a reply without a thread id keeps ours.
+        if (session === s) {
+          set({
+            runs: mapRun(get().runs, s.localId, () => ({ runId, status: "streaming" })),
+            ...(created.threadId === undefined ? {} : { threadId: created.threadId }),
+            ...(get().title === undefined
+              ? { title: threadTitle({ prompt: input.prompt, agentName: input.agent?.name }) }
+              : {}),
+          });
+        }
         if (s.cancelOnCreate) void requestCancel(s, runId);
 
         const events = api.streamEvents(runId, { lastEventId: s.lastEventId, signal: s.controller.signal });
@@ -476,7 +508,12 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
 
       newThread() {
         if (!canStartNewThread(get())) return;
-        set({ runs: [] });
+        set({ runs: [], threadId: undefined, title: undefined });
+      },
+
+      open(thread, agents) {
+        if (!canStartNewThread(get())) return;
+        set({ runs: restoreRuns(thread, agents), threadId: thread.id, title: thread.title });
       },
 
       serviceRestored() {

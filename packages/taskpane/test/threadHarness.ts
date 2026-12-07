@@ -9,12 +9,14 @@ import {
 import {
   compileQuotedEdit,
   Suggestion,
+  Thread,
   type AgentInfo,
   type LibraryDocSummary,
   type LibrarySearchResult,
   type QuestionEvent,
   type QuestionOption,
   type RunEvent,
+  type ThreadRunRecord,
 } from "@counsel/shared";
 import { vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
@@ -389,9 +391,45 @@ export const lateInterestDelete = deleteSuggestion({
   rationale: "The clause bank has no late payment interest on the customer side.",
 });
 
+/** The saved thread every run of `fakeService` joins. */
+export const THREAD_ID = "0b7f3b9e-5c1d-4f7a-9e2b-6a4c8d1e2f30";
+
+/** A run of the conformer on the Northwind MSA as the service saves it: completed, with its term sheet and no more. */
+export function savedRun(init: Partial<ThreadRunRecord> = {}): ThreadRunRecord {
+  return {
+    runId: "run-1",
+    startedAt: "2026-12-01T10:00:00.000Z",
+    prompt: conformer.starterPrompt,
+    agentId: conformer.id,
+    sources: [sourceOf(termSheetV3)],
+    status: "completed",
+    steps: [],
+    answer: "",
+    citations: [],
+    questions: [],
+    suggestions: [],
+    ...init,
+  };
+}
+
+/** A saved thread with `runs`, as the service sends it: JSON, parsed with the contract. */
+export function savedThread(runs: ThreadRunRecord[], init: Partial<Thread> = {}): Thread {
+  const thread: Thread = {
+    id: THREAD_ID,
+    docKey: "doc-key-1",
+    title: "Term Sheet Conformer",
+    createdAt: "2026-12-01T10:00:00.000Z",
+    updatedAt: "2026-12-01T10:05:00.000Z",
+    runs,
+    ...init,
+  };
+  return Thread.parse(JSON.parse(JSON.stringify(thread)));
+}
+
 /**
- * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`. It lists `agents` (the
- * conformer by default), and no matters or Library documents.
+ * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`, in the saved thread
+ * `THREAD_ID`. It lists `agents` (the conformer by default), and no matters, Library documents or saved threads; it
+ * accepts every suggestion status.
  */
 export function fakeService(agents: AgentInfo[] = [conformer]) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
@@ -405,7 +443,7 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
   };
   let runs = 0;
   const api = {
-    createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}` })),
+    createRun: vi.fn<ApiClient["createRun"]>(() => Promise.resolve({ runId: `run-${++runs}`, threadId: THREAD_ID })),
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
     answerQuestion: vi.fn<ApiClient["answerQuestion"]>(() => Promise.resolve()),
@@ -414,6 +452,10 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     getMatters: vi.fn<ApiClient["getMatters"]>(() => Promise.resolve({ matters: [] })),
     searchLibrary: vi.fn<ApiClient["searchLibrary"]>(() => Promise.resolve({ results: [] })),
     getLibraryDoc: vi.fn<ApiClient["getLibraryDoc"]>(() => Promise.reject(new Error("unused"))),
+    listThreads: vi.fn<ApiClient["listThreads"]>(() => Promise.resolve({ threads: [] })),
+    getThread: vi.fn<ApiClient["getThread"]>(() => Promise.reject(new Error("unused"))),
+    deleteThread: vi.fn<ApiClient["deleteThread"]>(() => Promise.resolve()),
+    updateSuggestion: vi.fn<ApiClient["updateSuggestion"]>(() => Promise.resolve()),
   } satisfies ApiClient;
   return { api, feed };
 }

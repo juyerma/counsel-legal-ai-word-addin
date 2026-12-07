@@ -34,6 +34,8 @@ export type HostContext = {
   theme: "light" | "dark";
   /** The open document's settings (saved in the document in Office, in the fake document's state in fake mode). */
   settings: DocumentSettingsPort;
+  /** Where the open document is saved, when Office knows (never in fake mode). */
+  documentUrl?: string;
 };
 
 export type ServiceConfig = { apiBase: string; devToken: string };
@@ -126,7 +128,10 @@ export async function bootHost(win: Window, session?: KeyValueStore): Promise<Ho
   const caps = detectCapabilities(env);
   const queue = new WriteQueue();
   // Only hosts the pane blocks have no document settings (Outlook, or Office.js in a plain browser).
-  const documentSettings = (office.context as Office.Context | undefined)?.document?.settings;
+  const officeDocument = (office.context as Office.Context | undefined)?.document;
+  const documentSettings = officeDocument?.settings;
+  // Empty for a document that was never saved.
+  const documentUrl: unknown = officeDocument?.url;
   return {
     mode: "office",
     caps,
@@ -138,6 +143,7 @@ export async function bootHost(win: Window, session?: KeyValueStore): Promise<Ho
       documentSettings === undefined
         ? createMemoryDocumentSettings()
         : createOfficeDocumentSettings(documentSettings),
+    ...(typeof documentUrl === "string" && documentUrl !== "" ? { documentUrl } : {}),
   };
 }
 
