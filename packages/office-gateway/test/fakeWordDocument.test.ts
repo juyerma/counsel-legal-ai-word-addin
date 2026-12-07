@@ -1,6 +1,11 @@
 import { WordSnapshot, type TextOp } from "@counsel/shared";
 import { afterEach, expect, test, vi } from "vitest";
-import { createFakeWordDocument } from "../src/fake/fakeWordDocument";
+import {
+  createFakeWordDocument,
+  type FakeParagraph,
+  type FakeState,
+  type FakeWordDocument,
+} from "../src/fake/fakeWordDocument";
 import { mutualNda, northwindMsa } from "../src/fake/fixtures";
 import type { ApplyResult, ApplyTarget, HighlightTarget } from "../src/word/editor/editorPort";
 
@@ -395,4 +400,386 @@ test("the fake leaves alone records sharing an identical change and keeps a comm
   expect(doc.trackedChanges("a")).toHaveLength(6);
   expect(doc.paragraphText("b")).toBe(PAYMENT);
   expect(doc.comments("b")).toEqual([{ id: "c1", text: "Counsel: Net 45.", replies: ["Lawyer: agreed."] }]);
+});
+
+const CLAUSE = "The Supplier shall keep the Customer's data confidential.";
+const NOTICE = "The Supplier shall notify the Customer of any breach within 72 hours.";
+const AUDIT = "The Customer may audit the Supplier once a year.";
+type InsertTarget = Extract<ApplyTarget, { kind: "insertParagraph" }>;
+type DeleteTarget = Extract<ApplyTarget, { kind: "deleteParagraph" }>;
+const insert = (over: Partial<InsertTarget> = {}): ApplyTarget => ({
+  kind: "insertParagraph",
+  suggestionId: "i1",
+  pid: "a",
+  baseText: CLAUSE,
+  position: "after",
+  text: NOTICE,
+  ...over,
+});
+const remove = (over: Partial<DeleteTarget> = {}): ApplyTarget => ({
+  kind: "deleteParagraph",
+  suggestionId: "d1",
+  pid: "p1",
+  baseText: PAYMENT,
+  ...over,
+});
+const clause = (over: Partial<FakeParagraph> = {}): FakeParagraph => ({ pid: "a", text: CLAUSE, ...over });
+const payment = (over: Partial<FakeParagraph> = {}): FakeParagraph => ({ pid: "p1", text: PAYMENT, ...over });
+const textsOf = async (doc: FakeWordDocument) => (await doc.captureSnapshot()).paragraphs.map((p) => [p.pid, p.text]);
+
+test("inserts a tracked paragraph after the anchor and rejects it", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [clause({ styleBuiltIn: "ListParagraph", listLevel: 1, listString: "2.1" }), payment()],
+  });
+  const comment = "Counsel: The DPA requires notice of a breach.";
+  const [r] = await doc.apply([insert({ comment })]);
+  expect(r).toEqual({
+    suggestionId: "i1",
+    status: "applied",
+    verified: true,
+    appliedOps: [],
+    record: {
+      kind: "insertParagraph",
+      suggestionId: "i1",
+      pid: "a+1",
+      fingerprints: [{ type: "Added", text: NOTICE }],
+      commentIds: ["c1"],
+      preText: "",
+      postText: NOTICE,
+      keyCounts: { [`Added:${NOTICE}`]: 1 },
+    },
+  });
+  expect(await textsOf(doc)).toEqual([
+    ["a", CLAUSE],
+    ["a+1", NOTICE],
+    ["p1", PAYMENT],
+  ]);
+  // It takes the anchor's style and list level, but not its number.
+  expect((await doc.captureSnapshot()).paragraphs[1]).toMatchObject({
+    style: "ListParagraph",
+    listLevel: 1,
+    listString: "",
+    flags: { trackedChanges: true, lockedControl: false },
+  });
+  expect(doc.trackedChanges("a+1")).toEqual([{ type: "Added", text: NOTICE }]);
+  expect(doc.comments("a+1")).toEqual([{ id: "c1", text: comment }]);
+
+  expect(await doc.rejectRun([recordOf(r)])).toEqual({
+    restored: ["i1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(await textsOf(doc)).toEqual([
+    ["a", CLAUSE],
+    ["p1", PAYMENT],
+  ]);
+  expect(() => doc.paragraphText("a+1")).toThrow(/a\+1/);
+});
+
+test("inserts before the anchor, at the start of the document too", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  const [r] = await doc.apply([insert({ pid: "p1", baseText: PAYMENT, position: "before" })]);
+  expect(r).toMatchObject({ status: "applied", record: { kind: "insertParagraph", pid: "p1+1" } });
+  const [first] = await doc.apply([insert({ suggestionId: "i2", position: "before", text: AUDIT })]);
+  expect(first).toMatchObject({ status: "applied", record: { pid: "a+2" } });
+  expect(await textsOf(doc)).toEqual([
+    ["a+2", AUDIT],
+    ["a", CLAUSE],
+    ["p1+1", NOTICE],
+    ["p1", PAYMENT],
+  ]);
+});
+
+test("deletes a paragraph as tracked and restores it on reject", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  const [r] = await doc.apply([remove({ comment: "Counsel: Schedule 2 sets payment." })]);
+  expect(r).toEqual({
+    suggestionId: "d1",
+    status: "applied",
+    verified: true,
+    appliedOps: [],
+    record: {
+      kind: "deleteParagraph",
+      suggestionId: "d1",
+      pid: "p1",
+      fingerprints: [{ type: "Deleted", text: PAYMENT }],
+      commentIds: ["c1"],
+      preText: PAYMENT,
+      postText: "",
+      keyCounts: { [`Deleted:${PAYMENT}`]: 1 },
+    },
+  });
+  // The paragraph stays, its text tracked as deleted.
+  expect(await textsOf(doc)).toEqual([
+    ["a", CLAUSE],
+    ["p1", ""],
+  ]);
+  expect(doc.trackedChanges("p1")).toEqual([{ type: "Deleted", text: PAYMENT }]);
+  expect(doc.comments("p1")).toEqual([{ id: "c1", text: "Counsel: Schedule 2 sets payment." }]);
+
+  expect(await doc.rejectRun([recordOf(r)])).toEqual({
+    restored: ["d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(doc.paragraphText("p1")).toBe(PAYMENT);
+  expect(doc.trackedChanges("p1")).toEqual([]);
+  expect(doc.comments("p1")).toEqual([]);
+});
+
+test("an insert whose text already follows the anchor is a conflict", async () => {
+  // The earlier Apply landed but its status was lost: applying again never writes a second copy, even once another
+  // paragraph went in between.
+  const after = createFakeWordDocument({
+    paragraphs: [clause(), payment({ pid: "p0" }), { pid: "x", text: NOTICE }, payment()],
+  });
+  const texts = await textsOf(after);
+  expect(await after.apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+  expect(await textsOf(after)).toEqual(texts);
+  const before = createFakeWordDocument({
+    paragraphs: [payment(), { pid: "x", text: NOTICE }, payment({ pid: "p2" }), clause()],
+  });
+  expect(await before.apply([insert({ position: "before" })])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+});
+
+test("an insert looks for its text in the 10 paragraphs on its side", async () => {
+  const filler = Array.from({ length: 10 }, (_, i) => payment({ pid: `f${i}` }));
+  const doc = createFakeWordDocument({ paragraphs: [clause(), ...filler, { pid: "x", text: NOTICE }] });
+  expect(await doc.apply([insert()])).toMatchObject([{ status: "applied", record: { pid: "a+1" } }]);
+});
+
+test.each(["after", "before"] as const)(
+  "two inserts %s one anchor keep their order in one call; applying them again is two conflicts",
+  async (position) => {
+    const paragraphs = position === "after" ? [clause(), payment()] : [payment(), clause()];
+    const doc = createFakeWordDocument({ paragraphs });
+    const targets = [insert({ position }), insert({ suggestionId: "i2", position, text: AUDIT })];
+    const results = await doc.apply(targets);
+    expect(results.map((r) => [r.status, recordOf(r).pid])).toEqual([
+      ["applied", "a+1"],
+      ["applied", "a+2"],
+    ]);
+    const pids = (await doc.captureSnapshot()).paragraphs.map((p) => p.pid);
+    expect(pids).toEqual(position === "after" ? ["a", "a+1", "a+2", "p1"] : ["p1", "a+1", "a+2", "a"]);
+    expect(await doc.apply(targets)).toEqual([
+      { suggestionId: "i1", status: "conflict" },
+      { suggestionId: "i2", status: "conflict" },
+    ]);
+  },
+);
+
+test("inserts after one anchor in separate calls each go right after it", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  await doc.apply([insert()]);
+  await doc.apply([insert({ suggestionId: "i2", text: AUDIT })]);
+  expect((await doc.captureSnapshot()).paragraphs.map((p) => p.pid)).toEqual(["a", "a+2", "a+1", "p1"]);
+});
+
+test("inserting after the last paragraph is not placed", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [payment(), clause()] });
+  expect(await doc.apply([insert()])).toEqual([{ suggestionId: "i1", status: "failed", reason: "not_placed" }]);
+  expect(await textsOf(doc)).toEqual([
+    ["p1", PAYMENT],
+    ["a", CLAUSE],
+  ]);
+});
+
+test.each([
+  ["the anchor is", [clause({ tableNesting: 1 }), payment()], "after"],
+  ["the next paragraph is", [clause(), payment({ tableNesting: 1 })], "after"],
+  ["the previous paragraph is", [payment({ tableNesting: 1 }), clause()], "before"],
+] as const)("inserting next to a table is not placed: %s in one", async (_, paragraphs, position) => {
+  const doc = createFakeWordDocument({ paragraphs: [...paragraphs] });
+  expect(await doc.apply([insert({ position })])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "not_placed" },
+  ]);
+  expect((await doc.captureSnapshot()).paragraphs).toHaveLength(2);
+});
+
+const LINE_BREAKS = ["\n", "\r", "\v", "\u2028", "\u2029"];
+
+test.each(LINE_BREAKS)("an insert whose text holds a line break is not placed (%j)", async (br) => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  expect(await doc.apply([insert({ text: `First.${br}Second.` })])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "not_placed" },
+  ]);
+  expect((await doc.captureSnapshot()).paragraphs).toHaveLength(2);
+});
+
+test.each([
+  ["an insert whose anchor is locked", [clause({ lockedControl: true }), payment()], insert()],
+  ["an insert before a locked next paragraph", [clause(), payment({ lockedControl: true })], insert()],
+  ["a delete of a locked paragraph", [clause(), payment({ lockedControl: true })], remove()],
+] as const)("%s is blocked", async (_, paragraphs, target) => {
+  const doc = createFakeWordDocument({ paragraphs: [...paragraphs] });
+  expect(await doc.apply([target])).toEqual([
+    { suggestionId: target.suggestionId, status: "blocked", reason: "locked" },
+  ]);
+  expect(await textsOf(doc)).toEqual(paragraphs.map((p) => [p.pid, p.text]));
+});
+
+test("a delete whose paragraph changed is a conflict; one in a table is not placed", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [clause(), payment({ text: PAYMENT_45 }), payment({ pid: "t", tableNesting: 1 })],
+  });
+  expect(await doc.apply([remove(), remove({ suggestionId: "d2", pid: "t" })])).toEqual([
+    { suggestionId: "d1", status: "conflict" },
+    { suggestionId: "d2", status: "failed", reason: "not_placed" },
+  ]);
+  expect(doc.paragraphText("p1")).toBe(PAYMENT_45);
+  expect(doc.paragraphText("t")).toBe(PAYMENT);
+});
+
+test("an insert next to an anchor found by its id goes in even after the anchor changed", async () => {
+  // An insert writes over nobody's text, so an edit or a delete of its anchor earlier in the call doesn't stop it.
+  for (const first of [payTo45({ pid: "p1" }), remove()]) {
+    const doc = createFakeWordDocument({ paragraphs: [payment(), clause()] });
+    const [anchor, inserted] = await doc.apply([first, insert({ pid: "p1", baseText: PAYMENT })]);
+    expect([anchor?.status, inserted?.status]).toEqual(["applied", "applied"]);
+    expect((await doc.captureSnapshot()).paragraphs.map((p) => p.pid)).toEqual(["p1", "p1+1", "a"]);
+  }
+});
+
+test("an insert whose anchor was found again by its text is a conflict once that text changed", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [payment({ pid: "p1~r1" }), clause()] });
+  const results = await doc.apply([payTo45({ pid: "p1" }), insert({ pid: "p1", baseText: PAYMENT })]);
+  expect(results.map((r) => [r.suggestionId, r.status])).toEqual([
+    ["s1", "applied"],
+    ["i1", "conflict"],
+  ]);
+  expect((await doc.captureSnapshot()).paragraphs.map((p) => p.pid)).toEqual(["p1~r1", "a"]);
+});
+
+test("paragraph targets whose ids are gone are found by their text", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause({ pid: "a~r1" }), payment({ pid: "p1~r1" })] });
+  const [inserted, deleted] = await doc.apply([insert({ ordinal: 0 }), remove({ ordinal: 1 })]);
+  expect(inserted).toMatchObject({ status: "applied", record: { pid: "a~r1+1" } });
+  expect(deleted).toMatchObject({ status: "applied", record: { kind: "deleteParagraph", pid: "p1~r1" } });
+  expect(await textsOf(doc)).toEqual([
+    ["a~r1", CLAUSE],
+    ["a~r1+1", NOTICE],
+    ["p1~r1", ""],
+  ]);
+});
+
+test("applies the call's text targets before its paragraph targets, as Word does, in input order", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  expect((await doc.apply([remove(), payTo45({ pid: "p1" })])).map((r) => [r.suggestionId, r.status])).toEqual([
+    ["d1", "conflict"],
+    ["s1", "applied"],
+  ]);
+  expect(doc.paragraphText("p1")).toBe(PAYMENT_45);
+});
+
+test("reject this run leaves an inserted paragraph alone when the lawyer replied to its comment", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  const record = recordOf((await doc.apply([insert({ comment: "Counsel: Notify." })]))[0]);
+  doc.replyToComment("c1", "Lawyer: agreed.");
+  // Rejecting the insertion would remove the paragraph, and the comment and its reply with it.
+  expect(await doc.rejectRun([record])).toEqual({
+    restored: [],
+    leftAlone: ["i1"],
+    unverified: [],
+    commentsKept: ["i1"],
+  });
+  expect(doc.paragraphText("a+1")).toBe(NOTICE);
+  expect(doc.trackedChanges("a+1")).toEqual([{ type: "Added", text: NOTICE }]);
+  expect(doc.comments("a+1")).toEqual([{ id: "c1", text: "Counsel: Notify.", replies: ["Lawyer: agreed."] }]);
+});
+
+test("reject this run leaves an inserted paragraph alone when someone else commented on it", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  const record = recordOf((await doc.apply([insert({ comment: "Counsel: Notify." })]))[0]);
+  // The lawyer comments on the new paragraph (the fake has no call for it, so it goes into the saved state).
+  const state = doc.state();
+  state.comments = state.comments.map(([pid, list]) => [pid, [...list, { id: "lawyer-1", text: "Lawyer: why?" }]]);
+  const reopened = createFakeWordDocument({ paragraphs: [] }, { state });
+  expect(await reopened.rejectRun([record])).toEqual({
+    restored: [],
+    leftAlone: ["i1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(reopened.comments("a+1").map((c) => c.text)).toEqual(["Counsel: Notify.", "Lawyer: why?"]);
+});
+
+test("state() round-trips through createFakeWordDocument", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment(), payment({ pid: "p2" })] });
+  const records = (
+    await doc.apply([
+      payTo45({ pid: "p2", comment: "Counsel: Net 45." }),
+      insert({ comment: "Counsel: Notify." }),
+      remove(),
+    ])
+  ).map(recordOf);
+  doc.replyToComment("c1", "Lawyer: agreed.");
+  await doc.settings.set("counsel.matter", "northwind");
+
+  const state = doc.state();
+  const reopened = createFakeWordDocument({ paragraphs: [] }, { state });
+  expect(reopened.state()).toEqual(state);
+  expect(await reopened.captureSnapshot()).toEqual(await doc.captureSnapshot());
+  for (const pid of ["a", "a+1", "p1", "p2"]) {
+    expect(reopened.trackedChanges(pid)).toEqual(doc.trackedChanges(pid));
+    expect(reopened.comments(pid)).toEqual(doc.comments(pid));
+  }
+  expect(reopened.settings.get("counsel.matter")).toBe("northwind");
+  // The state is a copy: changing it changes neither document.
+  state.paragraphs[0]!.text = "Changed.";
+  expect(doc.paragraphText("a")).toBe(CLAUSE);
+  expect(reopened.paragraphText("a")).toBe(CLAUSE);
+
+  // Reopened, the run still rejects, and new paragraphs and comments get new ids.
+  expect(await reopened.rejectRun(records)).toEqual({
+    restored: ["s1", "i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: ["s1"],
+  });
+  expect(recordOf((await reopened.apply([insert({ comment: "Counsel: Again." })]))[0])).toMatchObject({
+    pid: "a+2",
+    commentIds: ["c3"],
+  });
+});
+
+test("new paragraphs never take an id a renumbered one has", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  await doc.apply([insert()]);
+  doc.renumber();
+  await doc.apply([insert({ suggestionId: "i2", text: AUDIT })]);
+  const pids = (await doc.captureSnapshot()).paragraphs.map((p) => p.pid);
+  expect(pids).toEqual(["a~r1", "a~r1+2", "a+1~r1", "p1~r1"]);
+});
+
+test("every mutation reports the new state", async () => {
+  const onChange = vi.fn<(state: FakeState) => void>();
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment(), payment({ pid: "p2" })] }, { onChange });
+  const reported = () => onChange.mock.lastCall?.[0];
+
+  await doc.captureSnapshot();
+  doc.setSelection(["a"]);
+  await doc.highlight([{ pid: "a", baseText: CLAUSE, ops: [], quote: "Supplier" }]);
+  expect(onChange).not.toHaveBeenCalled();
+
+  const [r] = await doc.apply([insert({ comment: "Counsel: Notify." })]);
+  expect(reported()).toEqual(doc.state());
+  expect(reported()?.paragraphs.map((p) => p.pid)).toEqual(["a", "a+1", "p1", "p2"]);
+  doc.replyToComment("c1", "Lawyer: agreed.");
+  expect(reported()?.comments).toEqual([
+    ["a+1", [{ id: "c1", text: "Counsel: Notify.", replies: ["Lawyer: agreed."] }]],
+  ]);
+  await doc.rejectRun([recordOf(r)]);
+  doc.replaceText("p1", PAYMENT_45);
+  expect(reported()?.paragraphs.find((p) => p.pid === "p1")?.text).toBe(PAYMENT_45);
+  doc.deleteParagraph("p2");
+  doc.renumber();
+  expect(reported()?.renumbers).toBe(1);
+  await doc.settings.set("counsel.docKey", "doc-1");
+  expect(reported()?.settings).toEqual({ "counsel.docKey": "doc-1" });
+  await doc.settings.set("counsel.docKey", undefined);
+  expect(reported()?.settings).toEqual({});
+  expect(onChange).toHaveBeenCalledTimes(8);
+  expect(reported()).toEqual(doc.state());
 });

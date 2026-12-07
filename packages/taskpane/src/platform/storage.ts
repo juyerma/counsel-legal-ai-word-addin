@@ -5,9 +5,9 @@ export interface KeyValueStore {
   set(key: string, value: string): void;
 }
 
-function pageLocalStorage(): Storage | undefined {
+function pageStorage(name: "localStorage" | "sessionStorage"): Storage | undefined {
   try {
-    return globalThis.localStorage;
+    return globalThis[name];
   } catch {
     return undefined;
   }
@@ -19,26 +19,38 @@ function pageLocalStorage(): Storage | undefined {
  * instead. It never throws.
  */
 export function createLocalStore(storage?: Storage): KeyValueStore {
-  let local = storage ?? pageLocalStorage();
+  return storeFallingBackToMemory(storage ?? pageStorage("localStorage"));
+}
+
+/**
+ * The page's session storage, which lasts as long as the tab: a reload keeps it. Like `createLocalStore`, it falls
+ * back to memory and never throws.
+ */
+export function createSessionStore(): KeyValueStore {
+  return storeFallingBackToMemory(pageStorage("sessionStorage"));
+}
+
+function storeFallingBackToMemory(storage: Storage | undefined): KeyValueStore {
+  let web = storage;
   const memory = new Map<string, string>();
   return {
     get(key) {
-      if (local !== undefined) {
+      if (web !== undefined) {
         try {
-          return local.getItem(key) ?? undefined;
+          return web.getItem(key) ?? undefined;
         } catch {
-          local = undefined;
+          web = undefined;
         }
       }
       return memory.get(key);
     },
     set(key, value) {
-      if (local !== undefined) {
+      if (web !== undefined) {
         try {
-          local.setItem(key, value);
+          web.setItem(key, value);
           return;
         } catch {
-          local = undefined;
+          web = undefined;
         }
       }
       memory.set(key, value);

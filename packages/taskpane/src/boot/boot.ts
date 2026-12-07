@@ -13,11 +13,14 @@ import {
   type Capabilities,
   type CapabilityEnv,
   type DocumentSettingsPort,
+  type FakeState,
   type FakeWordDocument,
   type WordDocumentPort,
   type WordEditorPort,
 } from "@counsel/office-gateway";
+import { ChangeFingerprint } from "@counsel/shared";
 import { z } from "zod";
+import { createSessionStore, type KeyValueStore } from "../platform/storage";
 
 export type HostContext = {
   mode: "office" | "fake";
@@ -29,7 +32,7 @@ export type HostContext = {
   queue: WriteQueue;
   /** Office's theme when known; the components choose their Fluent theme from it. */
   theme: "light" | "dark";
-  /** The open document's settings (saved in the document in Office, in memory in fake mode). */
+  /** The open document's settings (saved in the document in Office, in the fake document's state in fake mode). */
   settings: DocumentSettingsPort;
 };
 
@@ -60,16 +63,72 @@ export function isOfficeNotLoaded(error: unknown): boolean {
   return error instanceof CounselError && error.userMessageKey === OFFICE_NOT_LOADED_KEY;
 }
 
+const FakeStateSchema: z.ZodType<FakeState> = z.object({
+  paragraphs: z.array(
+    z.object({
+      pid: z.string(),
+      text: z.string(),
+      styleBuiltIn: z.string().optional(),
+      listLevel: z.number().optional(),
+      listString: z.string().optional(),
+      tableNesting: z.number().optional(),
+      trackedChanges: z.boolean().optional(),
+      lockedControl: z.boolean().optional(),
+    }),
+  ),
+  changes: z.array(z.tuple([z.string(), z.array(ChangeFingerprint)])),
+  comments: z.array(
+    z.tuple([
+      z.string(),
+      z.array(z.object({ id: z.string(), text: z.string(), replies: z.array(z.string()).optional() })),
+    ]),
+  ),
+  commentCount: z.number(),
+  renumbers: z.number(),
+  inserts: z.number(),
+  settings: z.record(z.string(), z.string()),
+});
+
+/** The fake document saved under `key`, or undefined when there is none or it can't be read. */
+function savedFakeState(session: KeyValueStore, key: string): FakeState | undefined {
+  const saved = session.get(key);
+  if (saved === undefined) return undefined;
+  try {
+    const parsed = FakeStateSchema.safeParse(JSON.parse(saved));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Fake mode applies only with `?fake=1`; it opens the Mutual NDA with `?doc=nda` and the Northwind MSA otherwise.
+ * The fake document: the Mutual NDA with `?doc=nda`, the Northwind MSA otherwise. Each is saved in `session` under
+ * `counsel.fake.<nda|northwind>` after every change, settings included, so a reload of the pane reopens it as it was
+ * saved; `?fresh=1` starts from the sample again, saved over what the tab had.
+ */
+function bootFakeDocument(params: URLSearchParams, session: KeyValueStore): FakeWordDocument {
+  const doc = params.get("doc") === "nda" ? "nda" : "northwind";
+  const key = `counsel.fake.${doc}`;
+  const fresh = params.get("fresh") === "1";
+  const save = (state: FakeState) => session.set(key, JSON.stringify(state));
+  const fakeDocument = createFakeWordDocument(doc === "nda" ? mutualNda : northwindMsa, {
+    state: fresh ? undefined : savedFakeState(session, key),
+    onChange: save,
+  });
+  if (fresh) save(fakeDocument.state());
+  return fakeDocument;
+}
+
+/**
+ * Fake mode applies only with `?fake=1` (see `bootFakeDocument`; `session` defaults to the page's session storage).
  * Without Office.js (its CDN is unreachable, or a plain browser) boot fails: the fake would let Counsel answer about
  * a contract that isn't the open document.
  */
-export async function bootHost(win: Window): Promise<HostContext> {
+export async function bootHost(win: Window, session?: KeyValueStore): Promise<HostContext> {
   const office = (win as Window & { Office?: typeof Office }).Office;
   const params = new URLSearchParams(win.location.search);
   if (params.get("fake") === "1") {
-    const fakeDocument = createFakeWordDocument(params.get("doc") === "nda" ? mutualNda : northwindMsa);
+    const fakeDocument = bootFakeDocument(params, session ?? createSessionStore());
     win.__counselFake = fakeDocument;
     return {
       mode: "fake",
@@ -78,7 +137,7 @@ export async function bootHost(win: Window): Promise<HostContext> {
       editor: fakeDocument,
       queue: new WriteQueue(),
       theme: "light",
-      settings: createMemoryDocumentSettings(),
+      settings: fakeDocument.settings,
     };
   }
 

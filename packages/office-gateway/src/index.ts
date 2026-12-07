@@ -39,6 +39,7 @@ export {
   createFakeWordDocument,
   type FakeDocument,
   type FakeParagraph,
+  type FakeState,
   type FakeWordDocument,
 } from "./fake/fakeWordDocument";
 export { mutualNda, northwindMsa } from "./fake/fixtures";

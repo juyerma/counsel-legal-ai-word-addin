@@ -1,7 +1,9 @@
 import { applyOps, diffWords, rebaseOps, type SnapshotParagraph, type WordSnapshot } from "@counsel/shared";
+import type { DocumentSettingsPort } from "../settings/documentSettings";
 import type { CitationOutcome, WordDocumentPort } from "../word/documentPort";
 import {
   claimChanges,
+  holdsLineBreak,
   isParagraphTarget,
   keyCountsOf,
   planHighlight,
@@ -13,9 +15,12 @@ import {
   type AppliedRecord,
   type ApplyResult,
   type ChangeFingerprint,
+  type ParagraphTarget,
   type RejectOutcome,
+  type TextTarget,
   type WordEditorPort,
 } from "../word/editor/editorPort";
+import { INSERT_SCAN, removedByReject, removesOthersComments } from "../word/editor/paragraphEdits";
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
 import { refindMissing, type ParagraphWant } from "../word/refind";
@@ -34,13 +39,32 @@ export type FakeParagraph = {
   lockedControl?: boolean;
 };
 export type FakeDocument = { paragraphs: FakeParagraph[] };
+type FakeComment = { id: string; text: string; replies?: string[] };
+
+/**
+ * Everything the fake document keeps, as plain data: what a saved document holds, so a fake made from it behaves
+ * like the document reopened. `commentCount`, `renumbers` and `inserts` count the comments, renumbers and inserted
+ * paragraphs so far, so new ids never repeat one; `settings` are the document's settings.
+ */
+export type FakeState = {
+  paragraphs: FakeParagraph[];
+  changes: [pid: string, changes: ChangeFingerprint[]][];
+  comments: [pid: string, comments: FakeComment[]][];
+  commentCount: number;
+  renumbers: number;
+  inserts: number;
+  settings: Record<string, string>;
+};
 
 /**
  * An in-memory `WordDocumentPort` and `WordEditorPort` over a plain paragraph list; it never touches Office.js. Its
- * `apply` decides as Word's editor does (conflict, locked, not placed) and records the tracked changes and comments
- * it makes, for tests to inspect. `rejectRun` decides which records it may touch and keeps comments with replies as
- * Word's editor does, and always restores the text (as on Mac); `highlight` records the texts it would highlight.
- * Like Word's editor, `apply`, `rejectRun` and `highlight` find a paragraph whose pid is gone by its text.
+ * `apply` decides as Word's editor does (conflict, locked, not placed), and records the tracked changes and comments
+ * it makes, for tests to inspect. An inserted paragraph gets the pid `${anchorPid}+<n>`, where n counts the
+ * paragraphs this document has inserted; a deleted one stays, reading `""`. `rejectRun` decides which records it may
+ * touch and keeps comments with replies as Word's editor does, removes an inserted paragraph, and always restores
+ * the text (as on Mac); `highlight` records the texts it would highlight. Like Word's editor, `apply`, `rejectRun`
+ * and `highlight` find a paragraph whose pid is gone by its text. Every change to the document, its comments or its
+ * settings is reported to `onChange` with the new `state()`.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -59,7 +83,7 @@ export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The tracked changes `apply` made in the paragraph, in the order it made them. Throws on an unknown pid. */
   trackedChanges(pid: string): ChangeFingerprint[];
   /** The comments `apply` inserted on the paragraph, with the lawyer's replies if any. Throws on an unknown pid. */
-  comments(pid: string): { id: string; text: string; replies?: string[] }[];
+  comments(pid: string): FakeComment[];
   /** Simulates the lawyer replying to a comment. Throws on an unknown comment id. */
   replyToComment(commentId: string, text: string): void;
   /** The texts `highlight` marked since `clearHighlights` last ran, in order. */
@@ -69,6 +93,10 @@ export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
    * counts renumbers (1 for the first), and keeps its text, tracked changes and comments.
    */
   renumber(): void;
+  /** The document's settings, kept in its state. */
+  readonly settings: DocumentSettingsPort;
+  /** A copy of everything the document keeps, to make it again from (`createFakeWordDocument`'s `state`). */
+  state(): FakeState;
 }
 
 /** Like the Office implementation, the Normal style is left out. `tracked`: `apply` made changes in it. */
@@ -115,17 +143,76 @@ function undoOnEditedText(text: string, records: AppliedRecord[]): { text: strin
 
 const delay = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
-/** `doc` is copied, so edits never reach the caller's object (or a shared fixture). */
-export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: number } = {}): FakeWordDocument {
+type InsertTarget = Extract<ParagraphTarget, { kind: "insertParagraph" }>;
+type DeleteTarget = Extract<ParagraphTarget, { kind: "deleteParagraph" }>;
+/** A target's paragraph as `locate` found it: `"ambiguous"` or absent is a conflict. */
+type Located = FakeParagraph | "ambiguous" | undefined;
+
+const inTable = (p: FakeParagraph | undefined) => (p?.tableNesting ?? 0) > 0;
+
+/**
+ * A paragraph target's result, always verified: an insert's record names the new paragraph and reads `""` before; a
+ * delete's reads `""` after. `changes`: the paragraph's tracked changes after writing, for the record's `keyCounts`.
+ */
+function paragraphApplied(
+  target: ParagraphTarget,
+  pid: string,
+  fingerprints: ChangeFingerprint[],
+  commentIds: string[],
+  changes: ChangeFingerprint[],
+): ApplyResult {
+  const { suggestionId } = target;
+  const inserted = target.kind === "insertParagraph";
+  return {
+    suggestionId,
+    status: "applied",
+    verified: true,
+    appliedOps: [],
+    record: {
+      kind: target.kind,
+      suggestionId,
+      pid,
+      fingerprints,
+      commentIds,
+      preText: inserted ? "" : target.baseText,
+      postText: inserted ? target.text : "",
+      keyCounts: keyCountsOf(fingerprints, changes),
+    },
+  };
+}
+
+/**
+ * `doc` is copied, so edits never reach the caller's object (or a shared fixture). With `state`, the document is
+ * made from a copy of it instead, as that document reopened. `onChange` hears the new state after every change.
+ */
+export function createFakeWordDocument(
+  doc: FakeDocument,
+  opts: { latencyMs?: number; state?: FakeState; onChange?: (state: FakeState) => void } = {},
+): FakeWordDocument {
   const latencyMs = opts.latencyMs ?? 0;
-  const paragraphs: FakeParagraph[] = doc.paragraphs.map((p) => ({ ...p }));
+  const saved = opts.state === undefined ? undefined : structuredClone(opts.state);
+  const paragraphs: FakeParagraph[] = saved?.paragraphs ?? doc.paragraphs.map((p) => ({ ...p }));
   let selection = new Set<string>();
   let lastSelected: FakeWordDocument["lastSelected"] = null;
-  const changes = new Map<string, ChangeFingerprint[]>();
-  const comments = new Map<string, { id: string; text: string; replies?: string[] }[]>();
-  let commentCount = 0;
+  const changes = new Map<string, ChangeFingerprint[]>(saved?.changes);
+  const comments = new Map<string, FakeComment[]>(saved?.comments);
+  let commentCount = saved?.commentCount ?? 0;
   let highlighted: string[] = [];
-  let renumbers = 0;
+  let renumbers = saved?.renumbers ?? 0;
+  let inserts = saved?.inserts ?? 0;
+  const settingValues = new Map(Object.entries(saved?.settings ?? {}));
+
+  const state = (): FakeState =>
+    structuredClone({
+      paragraphs,
+      changes: [...changes],
+      comments: [...comments],
+      commentCount,
+      renumbers,
+      inserts,
+      settings: Object.fromEntries(settingValues),
+    });
+  const changed = () => opts.onChange?.(state());
 
   const find = (pid: string) => paragraphs.find((p) => p.pid === pid);
   const existing = (pid: string): FakeParagraph => {
@@ -162,6 +249,103 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     if (latencyMs > 0) await delay(latencyMs);
     return fn();
   };
+  /** Comments `text`, if any, on the paragraph; the ids of the comments added. */
+  const addComment = (pid: string, text: string | undefined): string[] => {
+    if (text === undefined) return [];
+    const comment = { id: `c${++commentCount}`, text };
+    comments.set(pid, [...(comments.get(pid) ?? []), comment]);
+    return [comment.id];
+  };
+
+  const applyText = (target: TextTarget, p: Located): ApplyResult => {
+    const { suggestionId } = target;
+    if (p === undefined || p === "ambiguous") return { suggestionId, status: "conflict" };
+    // The id it has now, which differs from the target's when it was found by its text.
+    const { pid } = p;
+    if (p.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
+    const plan = planTarget(target, p.text);
+    if (plan.kind === "conflict") return { suggestionId, status: "conflict" };
+    if (plan.kind === "not_placed") return { suggestionId, status: "failed", reason: "not_placed" };
+
+    const preText = p.text;
+    p.text = applyOps(preText, plan.ops);
+    const fingerprints = target.kind === "flag" ? [] : plan.rangeOps.flatMap(changesOf);
+    const after = [...(changes.get(pid) ?? []), ...fingerprints];
+    changes.set(pid, after);
+    return {
+      suggestionId,
+      status: "applied",
+      verified: true,
+      appliedOps: plan.ops,
+      record: {
+        kind: "text",
+        suggestionId,
+        pid,
+        fingerprints,
+        commentIds: addComment(pid, target.comment),
+        preText,
+        postText: p.text,
+        keyCounts: keyCountsOf(fingerprints, after),
+      },
+    };
+  };
+
+  /**
+   * Inserts a paragraph next to the anchor as Word's editor does, taking the anchor's style and list level. A later
+   * insert after the same anchor in one call goes after the one before it (`insertedAfter`: target pid → the
+   * paragraph this call last inserted after it), so suggestions keep their order.
+   */
+  const applyInsert = (
+    target: InsertTarget,
+    anchor: Located,
+    insertedAfter: Map<string, FakeParagraph>,
+  ): ApplyResult => {
+    const { suggestionId } = target;
+    if (holdsLineBreak(target.text)) return { suggestionId, status: "failed", reason: "not_placed" };
+    if (anchor === undefined || anchor === "ambiguous") return { suggestionId, status: "conflict" };
+    // An insert writes over nobody's text: an anchor found by its id may have changed; one found again by its text
+    // must still read it.
+    if (anchor.pid !== target.pid && anchor.text !== target.baseText) return { suggestionId, status: "conflict" };
+    if (anchor.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
+    const after = target.position === "after";
+    const at = paragraphs.indexOf(anchor);
+    const index = after ? paragraphs.indexOf(insertedAfter.get(target.pid) ?? anchor) + 1 : at;
+    const neighbour = paragraphs[after ? index : at - 1];
+    if ((after && neighbour === undefined) || inTable(anchor) || inTable(neighbour)) {
+      return { suggestionId, status: "failed", reason: "not_placed" };
+    }
+    if (after && neighbour?.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
+    // An earlier apply of it landed, though its status may have been lost: never a second copy.
+    const near = after
+      ? paragraphs.slice(at + 1, at + 1 + INSERT_SCAN)
+      : paragraphs.slice(Math.max(0, at - INSERT_SCAN), at);
+    if (near.some((p) => p.text === target.text)) return { suggestionId, status: "conflict" };
+
+    const created: FakeParagraph = {
+      pid: `${anchor.pid}+${++inserts}`,
+      text: target.text,
+      ...(anchor.styleBuiltIn === undefined ? {} : { styleBuiltIn: anchor.styleBuiltIn }),
+      ...(anchor.listLevel === undefined ? {} : { listLevel: anchor.listLevel }),
+    };
+    paragraphs.splice(index, 0, created);
+    if (after) insertedAfter.set(target.pid, created);
+    const fingerprints: ChangeFingerprint[] = [{ type: "Added", text: target.text }];
+    changes.set(created.pid, [...fingerprints]);
+    return paragraphApplied(target, created.pid, fingerprints, addComment(created.pid, target.comment), fingerprints);
+  };
+
+  /** Deletes a paragraph as a tracked change: it stays, reading `""`, and its old text is a `Deleted` change. */
+  const applyDelete = (target: DeleteTarget, p: Located): ApplyResult => {
+    const { suggestionId } = target;
+    if (p === undefined || p === "ambiguous" || p.text !== target.baseText) return { suggestionId, status: "conflict" };
+    if (p.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
+    if (inTable(p)) return { suggestionId, status: "failed", reason: "not_placed" };
+    p.text = "";
+    const fingerprints: ChangeFingerprint[] = [{ type: "Deleted", text: target.baseText }];
+    const after = [...(changes.get(p.pid) ?? []), ...fingerprints];
+    changes.set(p.pid, after);
+    return paragraphApplied(target, p.pid, fingerprints, addComment(p.pid, target.comment), after);
+  };
 
   return {
     get lastSelected() {
@@ -175,10 +359,12 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     replaceText(pid, text) {
       existing(pid).text = text;
+      changed();
     },
 
     deleteParagraph(pid) {
       paragraphs.splice(paragraphs.indexOf(existing(pid)), 1);
+      changed();
     },
 
     paragraphText: (pid) => existing(pid).text,
@@ -191,6 +377,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
       const comment = [...comments.values()].flat().find((c) => c.id === commentId);
       if (!comment) throw new Error(`No comment with id ${commentId}`);
       comment.replies = [...(comment.replies ?? []), text];
+      changed();
     },
 
     highlights: () => [...highlighted],
@@ -208,52 +395,37 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
       rekey(comments);
       selection = new Set([...selection].map(next));
       for (const p of paragraphs) p.pid = next(p.pid);
+      changed();
     },
+
+    settings: {
+      get: (key) => settingValues.get(key),
+      set(key, value) {
+        if (value === undefined) settingValues.delete(key);
+        else settingValues.set(key, value);
+        changed();
+        return Promise.resolve();
+      },
+    },
+
+    state,
 
     apply: (targets) =>
       call(() => {
         const located = locate(targetWants(targets));
-        return targets.map((target): ApplyResult => {
-          const { suggestionId } = target;
-          const p = located.get(target.pid);
-          if (p === undefined || p === "ambiguous") return { suggestionId, status: "conflict" };
-          // The id it has now, which differs from the target's when it was found by its text.
-          const { pid } = p;
-          if (p.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
-          // The fake doesn't write paragraph targets yet; they can be copied.
-          if (isParagraphTarget(target)) return { suggestionId, status: "failed", reason: "not_placed" };
-          const plan = planTarget(target, p.text);
-          if (plan.kind === "conflict") return { suggestionId, status: "conflict" };
-          if (plan.kind === "not_placed") return { suggestionId, status: "failed", reason: "not_placed" };
-
-          const preText = p.text;
-          p.text = applyOps(preText, plan.ops);
-          const fingerprints = target.kind === "flag" ? [] : plan.rangeOps.flatMap(changesOf);
-          const after = [...(changes.get(pid) ?? []), ...fingerprints];
-          changes.set(pid, after);
-          const commentIds: string[] = [];
-          if (target.comment !== undefined) {
-            const comment = { id: `c${++commentCount}`, text: target.comment };
-            comments.set(pid, [...(comments.get(pid) ?? []), comment]);
-            commentIds.push(comment.id);
-          }
-          return {
-            suggestionId,
-            status: "applied",
-            verified: true,
-            appliedOps: plan.ops,
-            record: {
-              kind: "text",
-              suggestionId,
-              pid,
-              fingerprints,
-              commentIds,
-              preText,
-              postText: p.text,
-              keyCounts: keyCountsOf(fingerprints, after),
-            },
-          };
+        const results: ApplyResult[] = [];
+        // As in Word's editor: the call's text targets first, then each paragraph target, in input order.
+        targets.forEach((target, i) => {
+          if (!isParagraphTarget(target)) results[i] = applyText(target, located.get(target.pid));
         });
+        const insertedAfter = new Map<string, FakeParagraph>();
+        targets.forEach((target, i) => {
+          const p = located.get(target.pid);
+          if (target.kind === "insertParagraph") results[i] = applyInsert(target, p, insertedAfter);
+          else if (target.kind === "deleteParagraph") results[i] = applyDelete(target, p);
+        });
+        changed();
+        return results;
       }),
 
     rejectRun: (records) =>
@@ -268,39 +440,51 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
           if (p === undefined || p === "ambiguous" || p.lockedControl === true) continue;
           const { pid } = p;
           const list = changes.get(pid) ?? [];
+          const onIt = comments.get(pid) ?? [];
+          // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept.
+          const replied = (id: string) => onIt.some((c) => c.id === id && (c.replies?.length ?? 0) > 0);
           const mine = recordsOf(wanted);
           const clear = new Set(unambiguousRecords(list, mine));
           const used = new Set<number>();
           // The records it rejects, with the indexes into `list` of the changes each claimed.
           const claims = new Map<AppliedRecord, number[]>();
           for (const record of mine) {
+            if (removesOthersComments(record, onIt.map((c) => c.id))) continue;
             const claimed = clear.has(record) ? claimChanges(list, record.fingerprints, used) : undefined;
             if (claimed === undefined) continue;
             for (const k of claimed) used.add(k);
-            claims.set(record, claimed);
+            // Rejecting its insertion would remove the paragraph with a replied comment: it is left alone.
+            if (removedByReject(record) && record.commentIds.some(replied)) kept[records.indexOf(record)] = true;
+            else claims.set(record, claimed);
           }
-          const before = textBeforeRecords(p.text, [...claims.keys()]);
-          if (before !== undefined) {
-            p.text = before;
+          if (claims.size === 0) continue;
+          if ([...claims.keys()].some(removedByReject)) {
+            // Rejecting its insertion removes the paragraph, with its changes and comments.
+            paragraphs.splice(paragraphs.indexOf(p), 1);
+            changes.delete(pid);
+            comments.delete(pid);
+            selection.delete(pid);
           } else {
-            const undone = undoOnEditedText(p.text, [...claims.keys()]);
-            p.text = undone.text;
-            for (const record of undone.stuck) claims.delete(record);
+            const before = textBeforeRecords(p.text, [...claims.keys()]);
+            if (before !== undefined) {
+              p.text = before;
+            } else {
+              const undone = undoOnEditedText(p.text, [...claims.keys()]);
+              p.text = undone.text;
+              for (const record of undone.stuck) claims.delete(record);
+            }
+            const rejected = new Set([...claims.values()].flat());
+            const ids = new Set([...claims.keys()].flatMap((record) => record.commentIds));
+            changes.set(pid, list.filter((_, k) => !rejected.has(k)));
+            comments.set(pid, onIt.filter((c) => !ids.has(c.id) || replied(c.id)));
           }
-          const rejected = new Set([...claims.values()].flat());
-          const ids = new Set([...claims.keys()].flatMap((record) => record.commentIds));
-          // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept.
-          const replied = (c: { id: string; replies?: string[] }) => ids.has(c.id) && (c.replies?.length ?? 0) > 0;
-          const keptComments = (comments.get(pid) ?? []).filter((c) => !ids.has(c.id) || replied(c));
-          const keptChanges = list.filter((_, k) => !rejected.has(k));
-          changes.set(pid, keptChanges);
-          comments.set(pid, keptComments);
           for (const record of claims.keys()) {
             const index = records.indexOf(record);
             outcomes[index] = "restored";
-            kept[index] = keptComments.some((c) => record.commentIds.includes(c.id));
+            kept[index] = record.commentIds.some(replied);
           }
         }
+        changed();
         return toRejectReport(records, outcomes, kept);
       }),
 

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BootGate } from "../src/app/BootGate";
 import { bootHost, loadServiceConfig, type HostContext } from "../src/boot/boot";
 import { t } from "../src/strings/t";
+import { memoryStore } from "./threadHarness";
 
 type OfficeStub = {
   onReady(): Promise<{ host: string | null; platform: string | null }>;
@@ -16,6 +17,23 @@ type OfficeStub = {
 };
 
 const testWindow = window as unknown as { Office?: OfficeStub };
+
+const PAYMENT_45 = "Customer shall pay each invoice within forty-five (45) days of receipt.";
+
+/** A `Storage` that keeps its values in memory. */
+function workingStorage(): Storage {
+  const values = new Map<string, string>();
+  return {
+    get length() {
+      return values.size;
+    },
+    clear: () => values.clear(),
+    getItem: (key) => values.get(key) ?? null,
+    key: (index) => [...values.keys()][index] ?? null,
+    removeItem: (key) => void values.delete(key),
+    setItem: (key, value) => void values.set(key, value),
+  };
+}
 
 function installOffice(host: string, supported: (name: string, version: string) => boolean): void {
   testWindow.Office = {
@@ -40,8 +58,12 @@ function configFetch(initialStatus: number) {
 }
 
 // The pane keeps agent prefs in local storage; under Node 25, Vitest's global one is Node's own, which warns. Without
-// one the pane keeps them in memory.
-beforeEach(() => vi.stubGlobal("localStorage", undefined));
+// one the pane keeps them in memory. Fake mode saves its document in session storage: without one it keeps it in
+// memory for the one boot, so tests don't share it.
+beforeEach(() => {
+  vi.stubGlobal("localStorage", undefined);
+  vi.stubGlobal("sessionStorage", undefined);
+});
 
 afterEach(() => {
   cleanup();
@@ -87,13 +109,76 @@ describe("bootHost", () => {
     expect((await host.document.captureSnapshot()).paragraphs[0]?.pid).toBe("nw-01");
   });
 
-  it("keeps document settings in memory in fake mode", async () => {
+  it("keeps document settings in the fake document in fake mode", async () => {
     setSearch("?fake=1");
     const host = await bootHost(window);
 
     expect(host.settings.get("counsel.matter")).toBeUndefined();
     await host.settings.set("counsel.matter", "harbor-lane");
     expect(host.settings.get("counsel.matter")).toBe("harbor-lane");
+  });
+
+  it("fake mode restores the saved document after a reload", async () => {
+    setSearch("?fake=1");
+    const session = memoryStore();
+    await bootHost(window, session);
+    window.__counselFake?.replaceText("nw-payment", PAYMENT_45);
+
+    const reloaded = await bootHost(window, session);
+
+    expect(window.__counselFake).toBe(reloaded.document);
+    expect(window.__counselFake?.paragraphText("nw-payment")).toBe(PAYMENT_45);
+    // Each sample keeps its own document.
+    setSearch("?fake=1&doc=nda");
+    await bootHost(window, session);
+    expect(window.__counselFake?.paragraphText("nda-15")).toContain("two (2) years");
+  });
+
+  it("?fresh=1 starts from the fixture", async () => {
+    setSearch("?fake=1");
+    const session = memoryStore();
+    await bootHost(window, session);
+    window.__counselFake?.replaceText("nw-payment", PAYMENT_45);
+
+    setSearch("?fake=1&fresh=1");
+    await bootHost(window, session);
+    expect(window.__counselFake?.paragraphText("nw-payment")).toContain("thirty (30) days");
+
+    // The edit is gone for good: a later reload opens the fixture too.
+    setSearch("?fake=1");
+    await bootHost(window, session);
+    expect(window.__counselFake?.paragraphText("nw-payment")).toContain("thirty (30) days");
+  });
+
+  it("fake settings survive a reload", async () => {
+    setSearch("?fake=1");
+    const session = memoryStore();
+    await (await bootHost(window, session)).settings.set("counsel.matter", "harbor-lane");
+
+    const reloaded = await bootHost(window, session);
+
+    expect(reloaded.settings.get("counsel.matter")).toBe("harbor-lane");
+  });
+
+  it("keeps the fake document in the page's session storage", async () => {
+    vi.stubGlobal("sessionStorage", workingStorage());
+    setSearch("?fake=1");
+    await bootHost(window);
+    window.__counselFake?.replaceText("nw-payment", PAYMENT_45);
+
+    await bootHost(window);
+
+    expect(window.__counselFake?.paragraphText("nw-payment")).toBe(PAYMENT_45);
+  });
+
+  it("a saved document that can't be read opens the fixture", async () => {
+    setSearch("?fake=1");
+    const session = memoryStore();
+    session.set("counsel.fake.northwind", JSON.stringify({ paragraphs: "not a list" }));
+
+    await bootHost(window, session);
+
+    expect(window.__counselFake?.paragraphText("nw-payment")).toContain("thirty (30) days");
   });
 
   it("without ?fake=1 and Office.js, fails with boot.officeNotLoaded and never boots the fake", async () => {

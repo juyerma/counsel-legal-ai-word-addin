@@ -32,9 +32,10 @@ npm run dev:fake
 Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certificate. Fake mode replaces Word
 with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`); open
 <https://localhost:3000/word.html?fake=1&doc=nda> for the Harbor Lane mutual NDA (`test-docs/harbor-lane-nda.docx`)
-instead. The agent answers with its mock runner. Its scenarios are `happy` (the default), `slow` (a slow answer, to
-try Stop) and `error` (the run fails after its first step); add `&scenario=slow` or `&scenario=error` to the URL to
-try them (fake mode only).
+instead. The tab keeps each fake document as you leave it, with its tracked changes, comments and matter: reloading
+the page reopens it like a saved document. Add `&fresh=1` to start again from the sample. The agent answers with
+its mock runner. Its scenarios are `happy` (the default), `slow` (a slow answer, to try Stop) and `error` (the run
+fails after its first step); add `&scenario=slow` or `&scenario=error` to the URL to try them (fake mode only).
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 

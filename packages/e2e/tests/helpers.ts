@@ -7,13 +7,21 @@ export type CounselFake = {
   trackedChanges(pid: string): { type: "Added" | "Deleted"; text: string }[];
   comments(pid: string): { id: string; text: string; replies?: string[] }[];
   replaceText(pid: string, text: string): void;
+  /** Gives every paragraph a new id (`${pid}~r<n>`), as reopening the document does. */
+  renumber(): void;
   readonly lastSelected: { pid: string; quote: string | null } | null;
 };
 type FakeWindow = Window & { __counselFake?: CounselFake };
 
-/** Opens the pane on the fake Word host: the Northwind MSA, or the Mutual NDA with `"nda"`. */
-export async function openPane(page: Page, doc?: "nda"): Promise<void> {
-  await page.goto(doc === undefined ? "/word.html?fake=1" : `/word.html?fake=1&doc=${doc}`);
+/**
+ * Opens the pane on the fake Word host: the Northwind MSA, or the Mutual NDA with `"nda"`. The tab keeps the fake
+ * document it saved, so a reload reopens it; `fresh` opens the sample as it ships instead.
+ */
+export async function openPane(page: Page, doc?: "nda", options: { fresh?: boolean } = {}): Promise<void> {
+  const params = new URLSearchParams({ fake: "1" });
+  if (doc !== undefined) params.set("doc", doc);
+  if (options.fresh === true) params.set("fresh", "1");
+  await page.goto(`/word.html?${params.toString()}`);
 }
 
 /** Runs `fn` in the page on `window.__counselFake`; `text` carries a value from the test, as closures can't. */
