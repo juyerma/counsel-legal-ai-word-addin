@@ -1,6 +1,6 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { createFakeWordDocument, northwindMsa } from "@counsel/office-gateway";
-import type { AgentInfo } from "@counsel/shared";
+import type { AgentInfo, ThreadSummary } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
@@ -8,7 +8,16 @@ import { createAgentsStore, type AgentPrefs } from "../src/agents/agentsStore";
 import { App } from "../src/app/App";
 import { AgentDetails, type AgentDetailsProps } from "../src/features/agents/AgentDetails";
 import { AgentsTab } from "../src/features/agents/AgentsTab";
-import { completed, delta, fakeHost, fakeService, memoryStore } from "./threadHarness";
+import {
+  completed,
+  delta,
+  fakeHost,
+  fakeService,
+  memoryStore,
+  savedRun,
+  savedThread,
+  THREAD_ID,
+} from "./threadHarness";
 
 // The service's five Word agents, as their files define them.
 const clauseBenchmarking: AgentInfo = {
@@ -217,6 +226,55 @@ function pressTab() {
 }
 const nameOf = (el: Element | null) => el?.getAttribute("aria-label") ?? el?.textContent ?? "";
 
+/** When the details are shown: 6 December 2026, 3 pm. */
+const NOW = new Date(2026, 11, 6, 15, 0);
+
+/** The details page alone, of Key Terms Summary by default, on a fake service listing no saved threads. */
+function renderDetails(props: Partial<AgentDetailsProps> = {}) {
+  const all: AgentDetailsProps = {
+    agent: keyTerms,
+    prefs: { starred: [], usage: {} },
+    canRun: true,
+    api: fakeService(CATALOG).api,
+    currentThreadId: undefined,
+    onBack: vi.fn(),
+    onToggleStar: vi.fn(),
+    onRun: vi.fn(),
+    onOpenThread: vi.fn(),
+    onShowThread: vi.fn(),
+    now: () => NOW,
+    ...props,
+  };
+  const view = render(
+    <FluentProvider theme={webLightTheme}>
+      <AgentDetails {...all} />
+    </FluentProvider>,
+  );
+  const rerender = (next: Partial<AgentDetailsProps>) =>
+    view.rerender(
+      <FluentProvider theme={webLightTheme}>
+        <AgentDetails {...all} {...next} />
+      </FluentProvider>,
+    );
+  return { ...all, rerender };
+}
+
+/** The pane on a fake service with the five agents. */
+async function renderApp() {
+  const { api, feed } = fakeService(CATALOG);
+  render(
+    <FluentProvider theme={webLightTheme}>
+      <App host={fakeHost(createFakeWordDocument(northwindMsa))} api={api} storage={memoryStore()} />
+    </FluentProvider>,
+  );
+  await settle();
+  return { api, feed };
+}
+
+const tab = (name: string) => screen.getByRole("tab", { name });
+const isSelected = (name: string) => tab(name).getAttribute("aria-selected") === "true";
+const prompt = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Ask Counsel anything" });
+
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
@@ -381,33 +439,6 @@ describe("Agents list", () => {
 });
 
 describe("Agent details", () => {
-  const NOW = new Date(2026, 11, 6, 15, 0);
-
-  function renderDetails(props: Partial<AgentDetailsProps> = {}) {
-    const all: AgentDetailsProps = {
-      agent: keyTerms,
-      prefs: { starred: [], usage: {} },
-      canRun: true,
-      onBack: vi.fn(),
-      onToggleStar: vi.fn(),
-      onRun: vi.fn(),
-      now: () => NOW,
-      ...props,
-    };
-    const view = render(
-      <FluentProvider theme={webLightTheme}>
-        <AgentDetails {...all} />
-      </FluentProvider>,
-    );
-    const rerender = (next: Partial<AgentDetailsProps>) =>
-      view.rerender(
-        <FluentProvider theme={webLightTheme}>
-          <AgentDetails {...all} {...next} />
-        </FluentProvider>,
-      );
-    return { ...all, rerender };
-  }
-
   /** The values listed under a fact's label. */
   function fact(label: string): (string | null)[] {
     const term = screen.getByText(label, { selector: "dt" });
@@ -498,19 +529,7 @@ describe("Run", () => {
     expect(onRun).not.toHaveBeenCalled();
     cleanup();
 
-    const onRunAgent = vi.fn();
-    render(
-      <FluentProvider theme={webLightTheme}>
-        <AgentDetails
-          agent={ndaReview}
-          prefs={{ starred: [], usage: {} }}
-          canRun={false}
-          onBack={vi.fn()}
-          onToggleStar={vi.fn()}
-          onRun={onRunAgent}
-        />
-      </FluentProvider>,
-    );
+    const { onRun: onRunAgent } = renderDetails({ agent: ndaReview, canRun: false });
     const runAgent = screen.getByRole("button", { name: "Run agent" });
     expect(runAgent.getAttribute("aria-disabled")).toBe("true");
     expect(descriptionOf(runAgent)).toBe(BUSY);
@@ -552,22 +571,6 @@ describe("Run", () => {
     await wait();
     expect(screen.getByRole("tooltip").textContent).toBe(BUSY);
   });
-
-  /** The pane on a fake service with the five agents. */
-  async function renderApp() {
-    const { api, feed } = fakeService(CATALOG);
-    render(
-      <FluentProvider theme={webLightTheme}>
-        <App host={fakeHost(createFakeWordDocument(northwindMsa))} api={api} storage={memoryStore()} />
-      </FluentProvider>,
-    );
-    await settle();
-    return { api, feed };
-  }
-
-  const tab = (name: string) => screen.getByRole("tab", { name });
-  const isSelected = (name: string) => tab(name).getAttribute("aria-selected") === "true";
-  const prompt = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Ask Counsel anything" });
 
   test("Run agent opens Threads with the chip and the starter prompt", async () => {
     await renderApp();
@@ -640,5 +643,224 @@ describe("Run", () => {
     expect(screen.queryAllByTestId("run")).toHaveLength(0);
     expect(prompt().value).toBe("Review this NDA against the attached playbook.");
     expect(screen.getByRole("button", { name: "Remove NDA Review" })).toBeTruthy();
+  });
+});
+
+describe("Activity", () => {
+  /** The nth made-up saved thread id. */
+  const threadId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+
+  /** A saved thread as the service lists it, with a completed run of each agent given, started when given. */
+  function summary(id: string, title: string, runs: [AgentInfo, Date][]): ThreadSummary {
+    const starts = runs.map(([, at]) => at.toISOString()).sort();
+    return {
+      id,
+      docKey: "doc-key-1",
+      title,
+      createdAt: starts[0] ?? "2026-11-01T09:00:00.000Z",
+      updatedAt: starts.at(-1) ?? "2026-11-01T09:00:00.000Z",
+      runs: runs.map(([agent, at], index) => ({
+        runId: `run-${index + 1}`,
+        agentId: agent.id,
+        startedAt: at.toISOString(),
+        status: "completed" as const,
+      })),
+    };
+  }
+
+  const activity = () => screen.getByRole("tabpanel", { name: "Activity" });
+  const activityRows = () =>
+    within(activity())
+      .getAllByRole("listitem")
+      .map((row) => row.textContent);
+  /** A row's first button is its title, which opens it. */
+  const openButton = (title: string) => {
+    const found = within(activity())
+      .getAllByRole("listitem")
+      .find((row) => within(row).getAllByRole("button")[0]?.textContent === title);
+    const button = found === undefined ? undefined : within(found).getAllByRole("button")[0];
+    if (button === undefined) throw new Error(`No thread ${title}`);
+    return button;
+  };
+
+  test("Activity lists the agent's threads, newest run first", async () => {
+    const { api } = fakeService(CATALOG);
+    const older = Array.from({ length: 9 }, (_, index) =>
+      summary(threadId(10 + index), `Older thread ${index + 1}`, [[keyTerms, new Date(2026, 10, 20 - index, 9, 0)]]),
+    );
+    api.listThreads.mockResolvedValue({
+      threads: [
+        ...older,
+        // Its latest run is another agent's: it sorts by this agent's.
+        summary(threadId(1), "Summarize the MSA", [
+          [keyTerms, new Date(2026, 11, 5, 10, 0)],
+          [documentReview, new Date(2026, 11, 6, 14, 58)],
+        ]),
+        summary(threadId(2), "Key Terms Summary", [
+          [keyTerms, new Date(2026, 11, 4, 9, 0)],
+          [keyTerms, new Date(2026, 11, 6, 13, 0)],
+        ]),
+        summary(threadId(3), "What is the term?", [[keyTerms, new Date(2026, 11, 6, 14, 55)]]),
+      ],
+    });
+    renderDetails({ api });
+
+    // Under the facts, Instructions first and shown.
+    expect(screen.getAllByRole("tab")).toEqual([tab("Instructions"), tab("Activity")]);
+    expect(isSelected("Instructions")).toBe(true);
+    expect(
+      screen.getByText("Last used", { selector: "dt" }).compareDocumentPosition(screen.getByRole("tablist")) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    expect(
+      within(screen.getByRole("tabpanel", { name: "Instructions" })).getByRole("list", { name: "Instructions" }),
+    ).toBeTruthy();
+    expect(api.listThreads).not.toHaveBeenCalled();
+
+    fireEvent.click(tab("Activity"));
+    expect(within(activity()).getByRole("progressbar", { name: "Loading activity" })).toBeTruthy();
+    await settle();
+    expect(api.listThreads).toHaveBeenCalledWith({ agentId: "key-terms-summary" });
+    expect(screen.queryByRole("list", { name: "Instructions" })).toBeNull();
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    // At most 10, each with when this agent last ran in it.
+    const rows = activityRows();
+    expect(rows.slice(0, 3)).toEqual([
+      "What is the term?5 minutes ago",
+      "Key Terms Summary2 hours ago",
+      "Summarize the MSAYesterday",
+    ]);
+    expect(rows).toHaveLength(10);
+    expect(rows[3]).toContain("Older thread 1");
+    expect(rows[9]).toContain("Older thread 7");
+    expect(screen.queryByText("Older thread 8")).toBeNull();
+
+    // It loads again each time it is chosen.
+    fireEvent.click(tab("Instructions"));
+    expect(screen.getByRole("list", { name: "Instructions" })).toBeTruthy();
+    await settle(() => fireEvent.click(tab("Activity")));
+    expect(api.listThreads).toHaveBeenCalledTimes(2);
+    expect(activityRows()).toHaveLength(10);
+  });
+
+  test("Activity says when there are no runs, and retries a failed load", async () => {
+    const { api } = fakeService(CATALOG);
+    let failLoad!: (error: unknown) => void;
+    api.listThreads
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          failLoad = reject;
+        }),
+      )
+      .mockResolvedValueOnce({ threads: [] });
+    renderDetails({ api });
+    await settle(() => fireEvent.click(tab("Activity")));
+    expect(screen.getByRole("progressbar", { name: "Loading activity" })).toBeTruthy();
+
+    await settle(() => failLoad(new Error("unreachable")));
+    expect(screen.queryByRole("progressbar")).toBeNull();
+    expect(within(activity()).getByText("Counsel couldn't load this agent's activity.")).toBeTruthy();
+
+    const retry = screen.getByRole("button", { name: "Retry" });
+    act(() => retry.focus());
+    await settle(() => fireEvent.click(retry));
+    expect(api.listThreads).toHaveBeenCalledTimes(2);
+    expect(api.listThreads).toHaveBeenLastCalledWith({ agentId: "key-terms-summary" });
+    expect(screen.queryByText("Counsel couldn't load this agent's activity.")).toBeNull();
+    // Retry goes away with the notice: focus moves on to what loaded rather than falling to the page.
+    expect(document.activeElement).toBe(within(activity()).getByText("No runs yet."));
+  });
+
+  test("opening a thread from Activity shows it in Threads", async () => {
+    const { api } = await renderApp();
+    api.listThreads.mockResolvedValue({
+      threads: [summary(THREAD_ID, "Northwind MSA review", [[documentReview, new Date(2026, 11, 1, 10, 0)]])],
+    });
+    api.getThread.mockRejectedValueOnce(new Error("unreachable")).mockResolvedValueOnce(
+      savedThread(
+        [
+          savedRun({
+            agentId: documentReview.id,
+            prompt: documentReview.starterPrompt,
+            sources: [],
+            answer: "The agreement has no notices clause.",
+          }),
+        ],
+        { title: "Northwind MSA review" },
+      ),
+    );
+    // History is open in Threads meanwhile.
+    const historyButton = () => screen.getByRole("button", { name: "History" });
+    await settle(() => fireEvent.click(historyButton()));
+    await settle(() => fireEvent.click(tab("Agents")));
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Document Review" })));
+    await settle(() => fireEvent.click(tab("Activity")));
+    expect(api.listThreads).toHaveBeenLastCalledWith({ agentId: "document-review" });
+
+    // A thread that doesn't load says so; nothing opens.
+    await settle(() => fireEvent.click(openButton("Northwind MSA review")));
+    expect(api.getThread).toHaveBeenCalledWith(THREAD_ID);
+    expect(within(activity()).getByText("Counsel couldn't open this thread.")).toBeTruthy();
+    expect(isSelected("Agents")).toBe(true);
+
+    await settle(() => fireEvent.click(openButton("Northwind MSA review")));
+    expect(api.getThread).toHaveBeenCalledTimes(2);
+    expect(isSelected("Threads")).toBe(true);
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    expect(historyButton().getAttribute("aria-expanded")).toBe("false");
+    expect(screen.getByRole("heading", { name: "Northwind MSA review" })).toBeTruthy();
+    expect(screen.getByText(documentReview.starterPrompt)).toBeTruthy();
+    expect(screen.getByTestId("answer").textContent).toBe("The agreement has no notices clause.");
+    expect(document.activeElement).toBe(prompt());
+
+    // The open thread's row just shows it.
+    await settle(() => fireEvent.click(tab("Agents")));
+    expect(within(activity()).queryByText("Counsel couldn't open this thread.")).toBeNull();
+    await settle(() => fireEvent.click(openButton("Northwind MSA review")));
+    expect(isSelected("Threads")).toBe(true);
+    expect(api.getThread).toHaveBeenCalledTimes(2);
+    expect(document.activeElement).toBe(prompt());
+  });
+
+  test("while a run is active, other threads say why; the open one shows it", async () => {
+    const { api, feed } = await renderApp();
+    api.listThreads.mockResolvedValue({
+      threads: [
+        summary(THREAD_ID, "Document Review", [[documentReview, new Date(2026, 11, 6, 9, 0)]]),
+        summary(threadId(1), "Earlier review", [[documentReview, new Date(2026, 11, 5, 9, 0)]]),
+      ],
+    });
+    await settle(() => fireEvent.click(tab("Agents")));
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Run Document Review" })));
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+    // History is open in Threads meanwhile.
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "History" })));
+    await settle(() => fireEvent.click(tab("Agents")));
+    // Run, it is under Recently used too.
+    await settle(() =>
+      fireEvent.click(within(list("All agents")).getByRole("button", { name: "Document Review" })),
+    );
+    await settle(() => fireEvent.click(tab("Activity")));
+
+    const earlier = openButton("Earlier review");
+    expect(earlier.getAttribute("aria-disabled")).toBe("true");
+    expect(descriptionOf(earlier)).toBe(BUSY);
+    await settle(() => fireEvent.click(earlier));
+    expect(api.getThread).not.toHaveBeenCalled();
+    expect(isSelected("Agents")).toBe(true);
+
+    const current = openButton("Document Review");
+    expect(current.getAttribute("aria-disabled")).toBeNull();
+    await settle(() => fireEvent.click(current));
+    expect(isSelected("Threads")).toBe(true);
+    expect(api.getThread).not.toHaveBeenCalled();
+    expect(screen.queryByRole("heading", { name: "History" })).toBeNull();
+    expect(screen.getAllByTestId("run")).toHaveLength(1);
+    expect(screen.getByRole("button", { name: "Stop" })).toBeTruthy();
+    expect(document.activeElement).toBe(prompt());
+
+    await settle(() => feed().push([1, delta("No issues found.")], [2, completed]));
+    await settle(() => fireEvent.click(tab("Agents")));
+    expect(openButton("Earlier review").getAttribute("aria-disabled")).toBeNull();
   });
 });

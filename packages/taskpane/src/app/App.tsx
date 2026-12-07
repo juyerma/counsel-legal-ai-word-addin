@@ -282,13 +282,20 @@ function ThreadsTab({ thread, stores, host, composer, shown, hidden, onReconnect
 
 type AgentsPanelProps = {
   stores: PaneStores;
-  /** False while a run is active. */
+  api: ApiClient;
+  /** The thread shown in Threads. */
+  currentThreadId: string | undefined;
+  /** False while a run is active or an apply or reject is in flight. */
   canRun: boolean;
   onRun: (agent: AgentInfo) => void;
+  /** A saved thread was loaded from an agent's Activity to be opened in Threads. */
+  onOpenThread: (thread: SavedThread) => void;
+  /** The open thread's row in an agent's Activity was chosen: Threads is to show it. */
+  onShowThread: () => void;
 };
 
 /** The Agents tab: the list, or in its place the details of the agent opened from it, until Back. */
-function AgentsPanel({ stores, canRun, onRun }: AgentsPanelProps) {
+function AgentsPanel({ stores, api, currentThreadId, canRun, onRun, onOpenThread, onShowThread }: AgentsPanelProps) {
   const agents = useStore(stores.agents, catalog);
   const prefs = useStore(stores.agents, agentPrefs);
   const [openId, setOpenId] = useState<string>();
@@ -312,9 +319,13 @@ function AgentsPanel({ stores, canRun, onRun }: AgentsPanelProps) {
           agent={opened}
           prefs={prefs}
           canRun={canRun}
+          api={api}
+          currentThreadId={currentThreadId}
           onBack={back}
           onToggleStar={toggleStar}
           onRun={onRun}
+          onOpenThread={onOpenThread}
+          onShowThread={onShowThread}
         />
       )}
     </>
@@ -359,7 +370,9 @@ type FocusTarget = "composer" | "history";
  * Running an agent from the Agents tab opens Threads (a new thread if this one has runs) with the agent chip and its
  * starter prompt in the composer, which takes focus. History opens on the Threads tab in the thread's place, with the
  * document's key as far as it is known (it never makes one); it closes once a thread is opened from it (focus moves to
- * the composer), with Back or Esc (focus returns to the History button), with New thread, or when an agent is run.
+ * the composer), with Back or Esc (focus returns to the History button), with New thread, or when an agent is run. A
+ * thread opened from an agent's Activity, or the open thread's row there, shows in Threads in History's place, and
+ * focus moves to the composer.
  */
 function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }: PaneProps) {
   const styles = useStyles();
@@ -414,6 +427,19 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
       closeHistory("composer");
     },
     [thread, stores, closeHistory],
+  );
+  // From an agent's Activity: Threads shows the thread, in place of History if it is open.
+  const showThread = useCallback(() => {
+    setTab("threads");
+    closeHistory("composer");
+  }, [closeHistory]);
+  const openFromActivity = useCallback(
+    (saved: SavedThread) => {
+      if (!canStartNewThread(thread.store.getState())) return;
+      setTab("threads");
+      openThread(saved);
+    },
+    [thread, openThread],
   );
   // The open thread is gone: a new one starts, so the next run isn't sent into it.
   const threadDeleted = useCallback(
@@ -477,7 +503,15 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
           )}
         </TabPanel>
         <TabPanel tab="agents" selected={tab}>
-          <AgentsPanel stores={stores} canRun={canStartNew} onRun={runAgent} />
+          <AgentsPanel
+            stores={stores}
+            api={api}
+            currentThreadId={currentThreadId}
+            canRun={canStartNew}
+            onRun={runAgent}
+            onOpenThread={openFromActivity}
+            onShowThread={showThread}
+          />
         </TabPanel>
         <TabPanel tab="library" selected={tab}>
           <LibraryTab api={api} composer={stores.composer} matterId={matterId} matters={matters} />

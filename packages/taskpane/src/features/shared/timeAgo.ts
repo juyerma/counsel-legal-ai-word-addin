@@ -23,3 +23,9 @@ export function timeAgo(then: Date, now: Date): string {
   if (days < 365) return relativeTime.format(-Math.floor(days / 30), "month");
   return relativeTime.format(-Math.floor(days / 365), "year");
 }
+
+/** How long ago `then` was (see `timeAgo`) in sentence case, as a label alone: "Now", "Yesterday", "2 hours ago". */
+export function timeAgoLabel(then: Date, now: Date): string {
+  const phrase = timeAgo(then, now);
+  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
+}

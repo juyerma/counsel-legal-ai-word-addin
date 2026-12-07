@@ -1,7 +1,6 @@
 import {
   Button,
   makeStyles,
-  mergeClasses,
   MessageBar,
   MessageBarActions,
   MessageBarBody,
@@ -12,10 +11,11 @@ import {
 } from "@fluentui/react-components";
 import { ArrowLeft20Regular, Delete20Regular } from "@fluentui/react-icons";
 import type { Thread, ThreadSummary } from "@counsel/shared";
-import { useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { isNotFound, type ApiClient } from "../../api/apiClient";
 import { t, type StringKey } from "../../strings/t";
 import { DisabledReason } from "../shared/DisabledReason";
+import { ThreadRow } from "../shared/ThreadRow";
 import { timeAgo } from "../shared/timeAgo";
 import { DeleteThreadDialog } from "./DeleteThreadDialog";
 
@@ -49,45 +49,6 @@ const useStyles = makeStyles({
   heading: { margin: "6px 0 2px", color: "var(--c-muted)", fontSize: "12px", fontWeight: 600, lineHeight: "16px" },
   list: { display: "flex", flexDirection: "column", gap: "2px", margin: 0, padding: 0, listStyleType: "none" },
   notice: { margin: "8px 0", color: "var(--c-muted)", fontSize: "13px", lineHeight: "20px" },
-  // The title shares its line with Delete; the runs and time run under it.
-  row: {
-    display: "grid",
-    gridTemplateColumns: "minmax(0, 1fr) 32px",
-    columnGap: "10px",
-    rowGap: "2px",
-    alignItems: "center",
-    padding: "8px",
-    borderRadius: "var(--c-radius-btn)",
-    cursor: "pointer",
-    ":hover": { backgroundColor: "var(--c-soft)" },
-    ":focus-within": { backgroundColor: "var(--c-soft)" },
-  },
-  name: {
-    gridColumn: 1,
-    gridRow: 1,
-    justifySelf: "start",
-    justifyContent: "flex-start",
-    minWidth: 0,
-    maxWidth: "100%",
-    height: "auto",
-    padding: 0,
-    color: "var(--c-ink)",
-    fontSize: "13px",
-    fontWeight: 600,
-    lineHeight: "20px",
-    textAlign: "start",
-    overflowWrap: "anywhere",
-    ":hover": { color: "var(--c-ink)" },
-    ":hover:active": { color: "var(--c-ink)" },
-  },
-  // Not by colour alone: it says why when hovered or focused.
-  nameBusy: {
-    color: "var(--c-muted)",
-    ":hover": { color: "var(--c-muted)" },
-    ":hover:active": { color: "var(--c-muted)" },
-  },
-  meta: { gridColumn: 1, gridRow: 2, color: "var(--c-muted)", fontSize: "12px", lineHeight: "16px" },
-  action: { gridColumn: 2, gridRow: "1 / 3" },
   delete: { minWidth: "32px", width: "32px", height: "32px" },
 });
 
@@ -116,31 +77,16 @@ type HistoryRowProps = {
  */
 function HistoryRow({ thread, now, openBusy, deleteBusy, onOpen, onDelete }: HistoryRowProps) {
   const styles = useStyles();
-  const metaId = useId();
-  const action = useRef<HTMLDivElement>(null);
   const restoreFocusTarget = useRestoreFocusTarget();
-  const open = (event: MouseEvent) => {
-    if (event.target instanceof Node && action.current?.contains(event.target)) return;
-    onOpen(thread);
-  };
   return (
-    <li className={styles.row} onClick={open}>
-      <DisabledReason disabled={openBusy} reason={t("history.busy")}>
-        <Button
-          className={mergeClasses(styles.name, openBusy && styles.nameBusy)}
-          appearance="transparent"
-          disabledFocusable={openBusy}
-          data-thread-open={thread.id}
-          // While busy, the reason describes it instead.
-          {...(openBusy ? {} : { "aria-describedby": metaId })}
-        >
-          {thread.title}
-        </Button>
-      </DisabledReason>
-      <span id={metaId} className={styles.meta}>
-        {t("history.runs", { n: thread.runs.length, time: timeAgo(new Date(thread.updatedAt), now) })}
-      </span>
-      <div ref={action} className={styles.action}>
+    <ThreadRow
+      id={thread.id}
+      title={thread.title}
+      meta={t("history.runs", { n: thread.runs.length, time: timeAgo(new Date(thread.updatedAt), now) })}
+      openBusy={openBusy}
+      busyReason={t("history.busy")}
+      onOpen={() => onOpen(thread)}
+      action={
         <DisabledReason disabled={deleteBusy} reason={t("history.busy")}>
           <Button
             className={styles.delete}
@@ -152,8 +98,8 @@ function HistoryRow({ thread, now, openBusy, deleteBusy, onOpen, onDelete }: His
             {...restoreFocusTarget}
           />
         </DisabledReason>
-      </div>
-    </li>
+      }
+    />
   );
 }
 

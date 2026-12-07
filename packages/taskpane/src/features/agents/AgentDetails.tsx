@@ -1,10 +1,12 @@
-import { Button, makeStyles, tokens, Tooltip } from "@fluentui/react-components";
+import { Button, makeStyles, Tab, TabList, tokens, Tooltip } from "@fluentui/react-components";
 import { ArrowLeft20Regular, Play16Filled } from "@fluentui/react-icons";
-import type { AgentHost, AgentInfo } from "@counsel/shared";
+import type { AgentHost, AgentInfo, Thread } from "@counsel/shared";
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentPrefs } from "../../agents/agentsStore";
+import type { ApiClient } from "../../api/apiClient";
 import { t, type StringKey } from "../../strings/t";
-import { timeAgo } from "../shared/timeAgo";
+import { timeAgoLabel } from "../shared/timeAgo";
+import { AgentActivity } from "./AgentActivity";
 import { RunReason, StarButton } from "./AgentRow";
 
 const useStyles = makeStyles({
@@ -33,12 +35,15 @@ const useStyles = makeStyles({
     outlineStyle: "none",
   },
   about: { margin: "8px 0 0", color: "var(--c-ink)", fontSize: "13px", lineHeight: "20px" },
-  more: { alignSelf: "flex-start", minWidth: 0, height: "32px", margin: "0 -8px", padding: "0 8px" },
+  // It never shrinks when the page overflows.
+  more: { alignSelf: "flex-start", flexShrink: 0, minWidth: 0, height: "32px", margin: "0 -8px", padding: "0 8px" },
   facts: { display: "flex", flexDirection: "column", gap: "8px", margin: "12px 0 0" },
   fact: { display: "grid", gridTemplateColumns: "88px minmax(0, 1fr)", columnGap: "12px", fontSize: "13px" },
   term: { color: "var(--c-muted)", lineHeight: "20px" },
   value: { gridColumn: 2, margin: 0, color: "var(--c-ink)", lineHeight: "20px" },
-  heading: { margin: "20px 0 4px", color: "var(--c-ink)", fontSize: "13px", fontWeight: 600, lineHeight: "20px" },
+  // The tabs' text lines up with the page's.
+  tabs: { margin: "12px -10px 0" },
+  panel: { marginTop: "8px" },
   instructions: {
     display: "flex",
     flexDirection: "column",
@@ -75,21 +80,28 @@ const HOST_LABELS: Record<AgentHost, StringKey> = {
   "outlook-compose": "agent.host.outlookCompose",
 };
 
-/** How long ago `then` was (see `timeAgo`), in sentence case: "Now", "Yesterday", "2 hours ago". */
-function lastUsedLabel(then: Date, now: Date): string {
-  const phrase = timeAgo(then, now);
-  return phrase.charAt(0).toUpperCase() + phrase.slice(1);
-}
+type DetailsTab = "instructions" | "activity";
 
 export type AgentDetailsProps = {
   agent: AgentInfo;
   prefs: AgentPrefs;
-  /** False while a run is active: Run agent is disabled, with the reason. */
+  /**
+   * False while a run is active or an apply or reject is in flight: Run agent, and opening another thread from
+   * Activity, are disabled, with the reason.
+   */
   canRun: boolean;
+  /** Where Activity loads the agent's saved threads from. */
+  api: Pick<ApiClient, "listThreads" | "getThread">;
+  /** The thread shown in Threads: its row in Activity shows it there rather than opening it again. */
+  currentThreadId: string | undefined;
   onBack: () => void;
   onToggleStar: (id: string) => void;
   onRun: (agent: AgentInfo) => void;
-  /** The current time, for Last used. */
+  /** A thread was loaded from Activity to be opened in Threads. */
+  onOpenThread: (thread: Thread) => void;
+  /** The open thread's row in Activity was chosen: Threads is to show it. */
+  onShowThread: () => void;
+  /** The current time, for Last used and Activity. */
   now?: () => Date;
 };
 
@@ -97,24 +109,31 @@ const currentTime = () => new Date();
 
 /**
  * An agent's page: Back and the star, its category and name, the description (cut, with Show more, when long), where
- * it works, what it needs, how often and when the lawyer last ran it, its instructions, and Run agent stuck to the
- * bottom. Focus moves to the name when the page opens.
+ * it works, what it needs, how often and when the lawyer last ran it, then the tabs Instructions (shown first) and
+ * Activity, and Run agent stuck to the bottom. Focus moves to the name when the page opens.
  */
 export function AgentDetails({
   agent,
   prefs,
   canRun,
+  api,
+  currentThreadId,
   onBack,
   onToggleStar,
   onRun,
+  onOpenThread,
+  onShowThread,
   now = currentTime,
 }: AgentDetailsProps) {
   const styles = useStyles();
   const titleId = useId();
   const aboutId = useId();
-  const instructionsId = useId();
+  const tabsId = useId();
+  const tabId = (value: DetailsTab) => `${tabsId}-${value}-tab`;
+  const panelId = (value: DetailsTab) => `${tabsId}-${value}-panel`;
   const title = useRef<HTMLHeadingElement>(null);
   const [expanded, setExpanded] = useState(false);
+  const [tab, setTab] = useState<DetailsTab>("instructions");
   useEffect(() => {
     title.current?.focus();
   }, []);
@@ -130,7 +149,7 @@ export function AgentDetails({
     { label: "agent.runs", values: [t("agent.runCount", { n: usage?.runs ?? 0 })] },
     {
       label: "agent.lastUsed",
-      values: [usage === undefined ? t("agent.neverUsed") : lastUsedLabel(new Date(usage.lastUsedAt), now())],
+      values: [usage === undefined ? t("agent.neverUsed") : timeAgoLabel(new Date(usage.lastUsedAt), now())],
     },
   ];
 
@@ -176,18 +195,40 @@ export function AgentDetails({
           </div>
         ))}
       </dl>
-      {agent.instructions.length > 0 && (
-        <>
-          <h3 id={instructionsId} className={styles.heading}>
-            {t("agent.instructions")}
-          </h3>
-          <ul className={styles.instructions} aria-labelledby={instructionsId}>
-            {agent.instructions.map((instruction, index) => (
-              <li key={index}>{instruction}</li>
-            ))}
-          </ul>
-        </>
-      )}
+      <TabList
+        className={styles.tabs}
+        selectedValue={tab}
+        selectTabOnFocus
+        onTabSelect={(_, data) => setTab(data.value === "activity" ? "activity" : "instructions")}
+      >
+        <Tab value="instructions" id={tabId("instructions")} aria-controls={panelId("instructions")}>
+          {t("agent.instructions")}
+        </Tab>
+        <Tab value="activity" id={tabId("activity")} aria-controls={panelId("activity")}>
+          {t("agent.activity")}
+        </Tab>
+      </TabList>
+      <div className={styles.panel} role="tabpanel" id={panelId(tab)} aria-labelledby={tabId(tab)}>
+        {tab === "activity" ? (
+          <AgentActivity
+            api={api}
+            agentId={agent.id}
+            currentThreadId={currentThreadId}
+            canOpen={canRun}
+            onOpenThread={onOpenThread}
+            onShowThread={onShowThread}
+            now={now}
+          />
+        ) : (
+          agent.instructions.length > 0 && (
+            <ul className={styles.instructions} aria-labelledby={tabId("instructions")}>
+              {agent.instructions.map((instruction, index) => (
+                <li key={index}>{instruction}</li>
+              ))}
+            </ul>
+          )
+        )}
+      </div>
       <div className={styles.footer}>
         <RunReason busy={!canRun}>
           <Button
