@@ -1,15 +1,16 @@
 # Counsel
 
 An AI legal-redlining add-in for Word (Outlook later). The task pane talks to a local agent service: when you
-send, it captures the whole document and sends it with the run. This milestone (M3, part 1) runs on a scripted
-mock model. The pane has three tabs: **Threads**, where you ask a question or pick an agent with `@`, answer its
-clarifying questions and apply its suggestions as tracked changes; **Agents**; and the **Library** of firm
-documents you attach as sources. Real providers arrive later (GitHub Copilot in M4).
+send, it captures the whole document and sends it with the run. This milestone (M3) runs on a scripted mock model.
+The pane has three tabs: **Threads**, where you ask a question or pick an agent with `@`, answer its clarifying
+questions and apply its suggestions (edits, new paragraphs and deletions) as tracked changes; **Agents**; and the
+**Library** of firm documents you attach as sources. Every thread is saved, and **History** opens it again later.
+Real providers arrive later (GitHub Copilot in M4).
 
 | Package | What it is |
 |---|---|
-| `packages/shared` | Contracts (runs, snapshots, events) and the SSE encoder/parser |
-| `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000` |
+| `packages/shared` | Contracts (runs, snapshots, events, suggestions, threads) and the SSE encoder/parser |
+| `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000`; saves threads under `.counsel/threads/` |
 | `packages/office-gateway` | Office.js document access (snapshot capture, citation selection), and the fake Word document used in fake mode |
 | `packages/taskpane` | Task pane (React + Fluent UI, Vite) on `https://localhost:3000` |
 | `packages/e2e` | Playwright end-to-end tests |
@@ -33,9 +34,11 @@ Open <https://localhost:3000/word.html?fake=1> and accept the self-signed certif
 with an in-memory copy of the Northwind Supply MSA (`test-docs/northwind-supply-msa.docx`); open
 <https://localhost:3000/word.html?fake=1&doc=nda> for the Harbor Lane mutual NDA (`test-docs/harbor-lane-nda.docx`)
 instead. The tab keeps each fake document as you leave it, with its tracked changes, comments and matter: reloading
-the page reopens it like a saved document. Add `&fresh=1` to start again from the sample. The agent answers with
-its mock runner. Its scenarios are `happy` (the default), `slow` (a slow answer, to try Stop) and `error` (the run
-fails after its first step); add `&scenario=slow` or `&scenario=error` to the URL to try them (fake mode only).
+the page reopens it like a saved document. To start again from a clean sample, add `&fresh=1`
+(<https://localhost:3000/word.html?fake=1&fresh=1>); it replaces what the tab kept for that document, on every load
+that has it, so leave it out to keep your changes across reloads. The agent answers with its mock runner. Its
+scenarios are `happy` (the default), `slow` (a slow answer, to try Stop) and `error` (the run fails after its first
+step); add `&scenario=slow` or `&scenario=error` to the URL to try them (fake mode only).
 
 `dev:fake` sets `COUNSEL_INSECURE=1` with POSIX shell syntax (macOS, Linux).
 
@@ -83,10 +86,12 @@ and a Library search.
 
 - **Threads** is the conversation. Ask a question, or type `@` (or select **+**) to pick an agent or a Library
   document. A picked agent fills in its starter prompt; picked documents become chips and go with the message as
-  its sources (up to 10). Backspace in an empty prompt removes the last chip. **Stop**, or Esc, stops a run.
+  its sources (up to 10). Backspace in an empty prompt removes the last chip. **Stop**, or Esc, stops a run. The
+  header's **History** button lists your saved threads (see below).
 - **Agents** lists the five Word agents, with search, the filters All, Starred, Word and Outlook, stars and
-  Recently used. Select an agent for its details (what it does, what it needs, your runs, its instructions);
-  **Run agent** puts it in the composer. Stars, run counts and last-used times stay in the pane's local storage.
+  Recently used. Select an agent for its details (what it does, what it needs, your runs) and two tabs:
+  **Instructions**, and **Activity**, the threads it ran in, newest first, each opening in Threads. **Run agent**
+  puts it in the composer. Stars, run counts and last-used times stay in the pane's local storage.
 - **Library** holds the firm's documents (on the mock, 15 across three matters and the firm). Search it (each
   result's snippet shows the matching words in bold), narrow it with one of **This matter**, **Precedents**,
   **Playbooks** or **Clause bank**, select a result to preview it, and **Add** it to the composer as a source.
@@ -104,6 +109,40 @@ needs a source you haven't attached asks which Library document to use, offering
 checks, then the others; within each, the matter's documents and the firm's (every matter's when there's no matter),
 newest first. Skip that question, or have no document of that kind, and the run ends saying what it needs. Pick a
 document that backs none of its checks and it says so rather than that the draft already matches.
+
+**New paragraphs and deletions.** Besides edits and flags, an agent can draft a whole new paragraph or propose
+deleting one. The row shows where a new paragraph goes ("After “…”") with its text underlined, or the paragraph to
+delete struck through. Apply writes a new paragraph as a tracked insertion right after (or before) its anchor, with
+the anchor's style and numbering (after 10.2 it becomes 10.3), and a deletion as a tracked deletion; **Reject this
+run** takes both back. A new paragraph that would go after the document's last paragraph or next to a table isn't
+written: use **Copy**. If the paragraph is already there (an earlier Apply landed), Apply shows a conflict rather
+than add a second copy.
+
+## Saved threads and History
+
+The agent service saves every thread on this machine as JSON under `.counsel/threads/` (git-ignored), one
+`<uuid>.json` file per thread; set `COUNSEL_THREADS_DIR` to keep them elsewhere. A thread holds its runs (steps,
+Counsel's answers and citations, your answers to its questions) and each suggestion with its status and what Apply
+wrote. The only document text in it is the text of the paragraphs suggestions target (before and after Apply),
+quotes, prompts and answers; snapshots of the document are never saved. Counsel also saves a random document key in
+the document's settings (`counsel.docKey`, next to the matter), so it knows which threads belong to the document.
+
+Select **History** (the clock at the left of the header) to see them: **This document** first, then **Recent** ones
+from other documents, newest first, each with its run count and when it last changed. Select a thread to open it:
+its runs come back with each suggestion's status, so Apply, Show, Copy and **Reject this run** keep working after
+you close the pane or the document. If Word gave the paragraphs new ids when the document reopened, Apply and
+Reject this run find each one again by its exact text; if that's ambiguous, the suggestion is a conflict and nothing
+is written. (Show looks a paragraph up by its id only, so after new ids it says the text has changed, and Reject
+this run leaves a paragraph Counsel deleted for you to reject.) Delete a thread with its bin button: Counsel asks
+first, and the changes you applied stay in the document as tracked changes. **Back to the thread**, or Esc, closes
+History. While a run, Apply or Reject this run is in progress, threads can't be opened and the open one can't be
+deleted.
+
+In fake mode, reloading the page stands in for reopening the document (the tab keeps it), and
+`__counselFake.renumber()` in the browser console gives every paragraph a new id, as some reopens in Word do.
+
+An agent's **Activity** tab (Agents → the agent) lists the threads it ran in, newest run first, and opens one in
+Threads.
 
 ## Try the Term Sheet Conformer
 
@@ -179,7 +218,10 @@ npm run lint
 npm run e2e         # Playwright, Chromium; starts `npm run dev:fake` (outside CI, reuses a running dev server)
 ```
 
-Before the first `npm run e2e`, install the browser: `npx playwright install chromium`.
+Before the first `npm run e2e`, install the browser: `npx playwright install chromium`. With `CI=1 npm run e2e`,
+Playwright always starts its own servers (stop any dev server first: they share ports 3000 and 4000). The servers it
+starts save their threads in `.counsel/e2e-threads/`, which each run clears first, so your own `.counsel/threads/`
+is left alone.
 
 ## Docs
 
