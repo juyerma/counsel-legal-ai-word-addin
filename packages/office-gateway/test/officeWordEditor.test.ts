@@ -92,10 +92,57 @@ test("an overlapping edit is a conflict and writes nothing", async () => {
   expect(fake.log.trackingModes).toEqual([]);
 });
 
-test("an unknown pid is a conflict", async () => {
-  const fake = createFakeWord({ paragraphs: [payment()] });
+test("an unknown pid whose text is nowhere is a conflict", async () => {
+  const fake = createFakeWord({ paragraphs: [{ pid: "p1", text: PAYMENT_45 }] });
   expect(await editorFor(fake).apply([edit({ pid: "gone" })])).toEqual([{ suggestionId: "s1", status: "conflict" }]);
   expect(fake.log.writes).toBe(0);
+});
+
+test("apply finds a paragraph whose id changed by its text", async () => {
+  const fake = createFakeWord({ paragraphs: [{ pid: "p0", text: "Payment" }, payment("p1~r1")] });
+  const [r] = await editorFor(fake).apply([edit({ ordinal: 1 })]);
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { pid: "p1~r1", preText: PAYMENT, postText: PAYMENT_45 },
+  });
+  expect(applied(r).record.fingerprints).toEqual(expect.arrayContaining(FINGERPRINTS));
+  expect(fake.paragraph("p1~r1").canonical).toBe(PAYMENT_45);
+  // Five syncs, plus one page to load and one to read every paragraph's text.
+  expect(fake.log.syncs).toBe(7);
+});
+
+test("apply with an ambiguous text match is a conflict and writes nothing", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("a"), { pid: "b", text: "Payment" }, payment("c")] });
+  expect(await editorFor(fake).apply([edit({ ordinal: 1 })])).toEqual([{ suggestionId: "s1", status: "conflict" }]);
+  expect(fake.log.writes).toBe(0);
+  expect(fake.log.trackingModes).toEqual([]);
+});
+
+test("a later suggestion for a paragraph found by its text is rebased onto the earlier one", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1~r1")] });
+  const at = PAYMENT.indexOf("receipt");
+  const [first, second] = await editorFor(fake).apply([
+    edit(),
+    edit({ suggestionId: "s2", ops: [{ start: at, end: at + 7, insert: "the invoice date" }] }),
+  ]);
+  expect(first).toMatchObject({ status: "applied", record: { pid: "p1~r1", postText: PAYMENT_45 } });
+  expect(second).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { pid: "p1~r1", preText: PAYMENT_45, postText: PAYMENT_45.replace("receipt", "the invoice date") },
+  });
+});
+
+test("a failed write to a paragraph found by its text re-reads it by its new id", async () => {
+  // Syncs: 1 locate by id, 2–3 page by text, 4 read, 5 search, 6 write (keeps "30" → "45", then fails).
+  const fake = createFakeWord({ paragraphs: [payment("p1~r1")], failOnSync: 6, keepWrites: 1 });
+  const [r] = await editorFor(fake).apply([edit()]);
+  expect(r).toMatchObject({ status: "applied", verified: false, record: { pid: "p1~r1", preText: PAYMENT } });
+  expect(applied(r).record.fingerprints).toEqual([
+    { type: "Deleted", text: "30" },
+    { type: "Added", text: "45" },
+  ]);
 });
 
 test("edits the second occurrence", async () => {
@@ -430,6 +477,52 @@ test("a paragraph the lawyer edited since applying counts as restored once its c
   expect(fake.paragraph("p1").trackedChanges).toEqual([]);
 });
 
+test("rejectRun finds a record's paragraph by its post-apply text", async () => {
+  const fake = createFakeWord({ paragraphs: [payment()] });
+  const editor = editorFor(fake);
+  const at = PAYMENT.indexOf("receipt");
+  const records = (
+    await editor.apply([
+      edit({ comment: "Counsel: Net 45." }),
+      edit({ suggestionId: "s2", ops: [{ start: at, end: at + 7, insert: "the invoice date" }] }),
+    ])
+  ).map((r) => applied(r).record);
+  // The document is reopened and Word hands the paragraph a new id.
+  fake.paragraph("p1").pid = "p1~r1";
+
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["s1", "s2"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1~r1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.comments()).toEqual([]);
+});
+
+test("a failed reject in paragraphs found by their text re-reads them by their new ids", async () => {
+  // Apply takes syncs 1–5. Reject: 6 locate by id, 7–8 page by text, 9 read, 10 write; sync 10 keeps p1's four
+  // rejects, then fails.
+  const fake = createFakeWord({
+    paragraphs: [payment("p1"), { pid: "p2", text: `Each ${PAYMENT}` }],
+    failOnSync: 10,
+    keepWrites: 4,
+  });
+  const editor = editorFor(fake);
+  const records = (await editor.apply([edit(), edit({ suggestionId: "s2", pid: "p2" })])).map((r) => applied(r).record);
+  fake.paragraph("p1").pid = "p1~r1";
+  fake.paragraph("p2").pid = "p2~r1";
+
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["s1"],
+    leftAlone: ["s2"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1~r1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.paragraph("p2~r1").canonical).toBe(`Each ${PAYMENT_45}`);
+});
+
 test("rejecting two suggestions in one paragraph restores the text before both", async () => {
   const fake = createFakeWord({ paragraphs: [payment()] });
   const editor = editorFor(fake);
@@ -596,6 +689,15 @@ test("a target without ops highlights its quote; a missing paragraph is skipped"
   const fake = createFakeWord({ paragraphs: [payment("p1")] });
   await editorFor(fake).highlight([{ ...target("p1"), ops: [] }, target("gone")]);
   expect(fake.log.highlights).toEqual(["thirty (30) days"]);
+});
+
+test("highlights and clears a paragraph whose id changed by its text", async () => {
+  const fake = createFakeWord({ paragraphs: [payment("p1~r1")] });
+  const editor = editorFor(fake);
+  await editor.highlight([target("p1")]);
+  expect(fake.log.highlights).toEqual(["thirty", "30"]);
+  await editor.clearHighlights([target("p1")]);
+  expect(fake.log.removed).toEqual(["Whole", "thirty", "30"]);
 });
 
 test("clearHighlights removes the whole-body highlight and each target's", async () => {

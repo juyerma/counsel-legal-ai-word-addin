@@ -11,7 +11,13 @@ export { runWord, type RunWordDeps, type WordRunMetrics } from "./word/runWord";
 export type { CitationOutcome, WordDocumentPort } from "./word/documentPort";
 export { createOfficeWordDocument, type OfficeWordDocumentDeps } from "./word/officeWordDocument";
 export { escapeWordSearch } from "./word/searchEscape";
-export { locateParagraphs, type LocatedParagraph } from "./word/locate";
+export {
+  locateParagraphs,
+  locateParagraphsOrText,
+  type LocatedParagraph,
+  type RelocatedParagraph,
+} from "./word/locate";
+export { refindByText, type ParagraphWant, type Refound } from "./word/refind";
 export { findMatches } from "./word/snippet";
 export { planRangeOps, type RangeOp } from "./word/editor/rangePlan";
 export { decideFlag, decideOps, type ApplyMode } from "./word/editor/decide";

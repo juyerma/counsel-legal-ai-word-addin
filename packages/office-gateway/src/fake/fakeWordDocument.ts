@@ -5,6 +5,7 @@ import {
   keyCountsOf,
   planHighlight,
   planTarget,
+  textAfterRecords,
   textBeforeRecords,
   toRejectReport,
   unambiguousRecords,
@@ -16,6 +17,7 @@ import {
 } from "../word/editor/editorPort";
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
+import { refindMissing, type ParagraphWant } from "../word/refind";
 
 export type FakeParagraph = {
   pid: string;
@@ -37,6 +39,7 @@ export type FakeDocument = { paragraphs: FakeParagraph[] };
  * `apply` decides as Word's editor does (conflict, locked, not placed) and records the tracked changes and comments
  * it makes, for tests to inspect. `rejectRun` decides which records it may touch and keeps comments with replies as
  * Word's editor does, and always restores the text (as on Mac); `highlight` records the texts it would highlight.
+ * Like Word's editor, `apply`, `rejectRun` and `highlight` find a paragraph whose pid is gone by its text.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -60,6 +63,11 @@ export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   replyToComment(commentId: string, text: string): void;
   /** The texts `highlight` marked since `clearHighlights` last ran, in order. */
   highlights(): string[];
+  /**
+   * Simulates reopening the document with every paragraph's id changed: each gets the pid `${pid}~r<n>`, where n
+   * counts renumbers (1 for the first), and keeps its text, tracked changes and comments.
+   */
+  renumber(): void;
 }
 
 /** Like the Office implementation, the Normal style is left out. `tracked`: `apply` made changes in it. */
@@ -116,6 +124,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
   const comments = new Map<string, { id: string; text: string; replies?: string[] }[]>();
   let commentCount = 0;
   let highlighted: string[] = [];
+  let renumbers = 0;
 
   const find = (pid: string) => paragraphs.find((p) => p.pid === pid);
   const existing = (pid: string): FakeParagraph => {
@@ -124,6 +133,29 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
     return p;
   };
   const selectedParagraphs = () => paragraphs.filter((p) => selection.has(p.pid));
+  /**
+   * Each wanted paragraph by its pid, else by its text, as Word's editor locates them: a paragraph another want
+   * names is `"ambiguous"`; one found nowhere is absent. For a pid wanted more than once, its first want counts.
+   */
+  const locate = (wants: ParagraphWant[]): Map<string, FakeParagraph | "ambiguous"> => {
+    const byPid = new Map<string, ParagraphWant>();
+    for (const want of wants) if (!byPid.has(want.pid)) byPid.set(want.pid, want);
+    const located = new Map<string, FakeParagraph | "ambiguous">();
+    const missing: (ParagraphWant & { text: string })[] = [];
+    for (const { pid, text, ordinal } of byPid.values()) {
+      const p = find(pid);
+      if (p) located.set(pid, p);
+      else if (text !== undefined) missing.push({ pid, text, ordinal });
+    }
+    if (missing.length === 0) return located;
+    const listed = paragraphs.map((p, ordinal) => ({ key: p.pid, text: p.text, ordinal }));
+    for (const [pid, r] of refindMissing(listed, missing, new Set(located.keys()))) {
+      located.set(pid, r.kind === "found" ? existing(r.key) : "ambiguous");
+    }
+    return located;
+  };
+  const targetWants = (targets: { pid: string; baseText: string; ordinal?: number }[]): ParagraphWant[] =>
+    targets.map(({ pid, baseText, ordinal }) => ({ pid, text: baseText, ordinal }));
   /** Runs `fn` against the document as it is after the simulated latency. */
   const call = async <T>(fn: () => T): Promise<T> => {
     if (latencyMs > 0) await delay(latencyMs);
@@ -162,12 +194,30 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     highlights: () => [...highlighted],
 
+    renumber() {
+      const n = ++renumbers;
+      const next = (pid: string) => `${pid}~r${n}`;
+      // Bookkeeping for a deleted paragraph is dropped.
+      const rekey = <T>(map: Map<string, T>) => {
+        const entries = [...map].filter(([pid]) => find(pid) !== undefined);
+        map.clear();
+        for (const [pid, value] of entries) map.set(next(pid), value);
+      };
+      rekey(changes);
+      rekey(comments);
+      selection = new Set([...selection].map(next));
+      for (const p of paragraphs) p.pid = next(p.pid);
+    },
+
     apply: (targets) =>
-      call(() =>
-        targets.map((target): ApplyResult => {
-          const { suggestionId, pid } = target;
-          const p = find(pid);
-          if (!p) return { suggestionId, status: "conflict" };
+      call(() => {
+        const located = locate(targetWants(targets));
+        return targets.map((target): ApplyResult => {
+          const { suggestionId } = target;
+          const p = located.get(target.pid);
+          if (p === undefined || p === "ambiguous") return { suggestionId, status: "conflict" };
+          // The id it has now, which differs from the target's when it was found by its text.
+          const { pid } = p;
           if (p.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
           const plan = planTarget(target, p.text);
           if (plan.kind === "conflict") return { suggestionId, status: "conflict" };
@@ -200,18 +250,22 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
               keyCounts: keyCountsOf(fingerprints, after),
             },
           };
-        }),
-      ),
+        });
+      }),
 
     rejectRun: (records) =>
       call(() => {
         const outcomes = records.map((): RejectOutcome => "leftAlone");
         const kept = records.map(() => false);
-        for (const pid of new Set(records.map((r) => r.pid))) {
-          const p = find(pid);
-          if (!p || p.lockedControl === true) continue;
+        const pids = [...new Set(records.map((r) => r.pid))];
+        const recordsOf = (pid: string) => records.filter((r) => r.pid === pid);
+        const located = locate(pids.map((pid) => ({ pid, text: textAfterRecords(recordsOf(pid)) })));
+        for (const wanted of pids) {
+          const p = located.get(wanted);
+          if (p === undefined || p === "ambiguous" || p.lockedControl === true) continue;
+          const { pid } = p;
           const list = changes.get(pid) ?? [];
-          const mine = records.filter((r) => r.pid === pid);
+          const mine = recordsOf(wanted);
           const clear = new Set(unambiguousRecords(list, mine));
           const used = new Set<number>();
           // The records it rejects, with the indexes into `list` of the changes each claimed.
@@ -249,8 +303,10 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
 
     highlight: (targets) =>
       call(() => {
+        const located = locate(targetWants(targets));
         for (const target of targets) {
-          if (find(target.pid)?.text !== target.baseText) continue;
+          const p = located.get(target.pid);
+          if (p === undefined || p === "ambiguous" || p.text !== target.baseText) continue;
           highlighted.push(...(planHighlight(target) ?? []).map((range) => range.search));
         }
       }),

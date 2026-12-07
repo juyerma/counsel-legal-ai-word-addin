@@ -3,7 +3,7 @@ import type { Capabilities } from "../../capabilities";
 import { toCounselError } from "../../errors";
 import type { WriteQueue } from "../../queue/writeQueue";
 import { queueCanonicalText } from "../canonicalText";
-import { locateParagraphs, queueIdentityCheck, type LocatedParagraph } from "../locate";
+import { locateParagraphs, locateParagraphsOrText, queueIdentityCheck, type LocatedParagraph } from "../locate";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
 import {
@@ -12,6 +12,7 @@ import {
   keyCountsOf,
   planHighlight,
   planTarget,
+  textAfterRecords,
   textBeforeRecords,
   toRejectReport,
   unambiguousRecords,
@@ -52,6 +53,8 @@ type Write = {
   index: number;
   target: ApplyTarget;
   paragraph: Word.Paragraph;
+  /** The paragraph's id now: the target's, or the one it was found again under by its text. */
+  pid: string;
   preText: string;
   /** The paragraph's tracked changes before writing. */
   before: ChangeFingerprint[];
@@ -77,9 +80,11 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
     queue.read(label, () => runWord(label, fn, runDeps));
   return {
     async apply(targets) {
+      // The ids paragraphs were found again under by their text, so a later group finds them by id.
+      const moved = new Map<string, string>();
       const results = await Promise.all(
         groupTargets(targets).map((group) =>
-          queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, caps, runDeps) }),
+          queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, caps, runDeps, moved) }),
         ),
       );
       return results.flat();
@@ -97,7 +102,7 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
 
     async clearHighlights(targets) {
       if (!caps.word?.highlight) return;
-      await read("clear_highlights", (ctx, sync) => clearBatch(ctx, sync, targets));
+      await read("clear_highlights", (ctx, sync) => clearBatch(ctx, sync, targets, caps));
     },
   };
 }
@@ -120,11 +125,19 @@ function groupTargets(targets: ApplyTarget[]): ApplyTarget[][] {
   return groups;
 }
 
-/** Applies one group in one `Word.run`; if a sync fails once writing has started, re-reads what landed. */
-async function applyGroup(group: ApplyTarget[], caps: Capabilities, runDeps: RunWordDeps): Promise<ApplyResult[]> {
+/**
+ * Applies one group in one `Word.run`; if a sync fails once writing has started, re-reads what landed. `moved` maps
+ * a target's pid to the id its paragraph was found again under, and gains the group's.
+ */
+async function applyGroup(
+  group: ApplyTarget[],
+  caps: Capabilities,
+  runDeps: RunWordDeps,
+  moved: Map<string, string>,
+): Promise<ApplyResult[]> {
   const state: GroupState = { results: group.map(() => undefined) };
   try {
-    await runWord("apply", (ctx, sync) => applyBatch(ctx, sync, group, caps, state), runDeps);
+    await runWord("apply", (ctx, sync) => applyBatch(ctx, sync, group, caps, state, moved), runDeps);
   } catch (e) {
     if (state.writes !== undefined) {
       const { writes, userMode } = state;
@@ -144,17 +157,23 @@ async function applyBatch(
   group: ApplyTarget[],
   caps: Capabilities,
   state: GroupState,
+  moved: Map<string, string>,
 ): Promise<void> {
-  // 1. Locate the paragraphs and read their text, lock, tracked changes and comments, and the user's tracking mode.
-  const found = await locateParagraphs(ctx, sync, new Set(group.map((t) => t.pid)), "uniqueLocalId");
+  // 1. Locate the paragraphs (by id, else by their text) and read their text, lock, tracked changes and comments,
+  // and the user's tracking mode. A paragraph not found, or not told apart from another, is a conflict.
+  const pidOf = (target: ApplyTarget) => moved.get(target.pid) ?? target.pid;
+  const wants = group.map((t) => ({ pid: pidOf(t), text: t.baseText, ordinal: t.ordinal }));
+  const found = await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId");
   const doc = ctx.document;
   doc.load("changeTrackingMode");
   const reads = group.map((target) => {
-    const located = found.get(target.pid);
-    if (!located) return undefined;
+    const located = found.get(pidOf(target));
+    if (located === undefined || located === "ambiguous") return undefined;
     const { paragraph } = located;
+    if (located.refound) moved.set(target.pid, paragraph.uniqueLocalId);
     return {
       paragraph,
+      pid: paragraph.uniqueLocalId,
       check: queueIdentityCheck(located),
       text: queueCanonicalText(paragraph, caps),
       control: paragraph.parentContentControlOrNullObject.load("cannotEdit"),
@@ -196,6 +215,7 @@ async function applyBatch(
       index,
       target,
       paragraph: read.paragraph,
+      pid: read.pid,
       preText,
       before: fingerprintsOf(read.changes),
       ...(read.comments ? { commentsBefore: read.comments.items.map((c) => c.id) } : {}),
@@ -314,9 +334,9 @@ async function recover(
       "apply_recover",
       async (ctx, sync) => {
         if (userMode !== undefined) ctx.document.changeTrackingMode = userMode;
-        const found = await locateParagraphs(ctx, sync, new Set(writes.map((w) => w.target.pid)), "uniqueLocalId");
+        const found = await locateParagraphs(ctx, sync, new Set(writes.map((w) => w.pid)), "uniqueLocalId");
         const reads = writes.map((w) => {
-          const located = found.get(w.target.pid);
+          const located = found.get(w.pid);
           if (!located) return undefined;
           const { paragraph } = located;
           return {
@@ -353,7 +373,7 @@ function appliedResult(
   postText: string,
   landed: { fingerprints: ChangeFingerprint[]; commentIds: string[]; changes: ChangeFingerprint[] },
 ): ApplyResult {
-  const { target, preText, ops } = w;
+  const { target, pid, preText, ops } = w;
   const fingerprints = target.kind === "flag" ? [] : landed.fingerprints;
   return {
     suggestionId: target.suggestionId,
@@ -363,7 +383,7 @@ function appliedResult(
     record: {
       kind: "text",
       suggestionId: target.suggestionId,
-      pid: target.pid,
+      pid,
       fingerprints,
       commentIds: landed.commentIds,
       preText,
@@ -405,6 +425,8 @@ type QueuedReject = {
   /** Its position in the records. */
   index: number;
   record: AppliedRecord;
+  /** Its paragraph's id now: the record's, or the one it was found again under by its text. */
+  pid: string;
   changes: Word.TrackedChange[];
   /** Its comments still in the paragraph that nobody replied to. */
   comments: Word.Comment[];
@@ -468,8 +490,15 @@ async function rejectBatch(
   caps: Capabilities,
   state: RejectState,
 ): Promise<void> {
-  // 1. Locate the paragraphs and read their text, lock, tracked changes and comments.
-  const found = await locateParagraphs(ctx, sync, new Set(records.map((r) => r.pid)), "uniqueLocalId");
+  // 1. Locate the paragraphs (by id, else by the text the records left) and read their text, lock, tracked changes
+  // and comments. A paragraph not found, or not told apart from another, is left alone.
+  const pids = [...new Set(records.map((r) => r.pid))];
+  const wants = pids.map((pid) => ({ pid, text: textAfterRecords(records.filter((r) => r.pid === pid)) }));
+  const found = new Map(
+    [...(await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId"))].flatMap(([pid, located]) =>
+      located === "ambiguous" ? [] : [[pid, located] as const],
+    ),
+  );
   if (found.size === 0) return;
   const commented = new Set(records.filter((r) => r.commentIds.length > 0).map((r) => r.pid));
   const reads = queueRejectReads(found, commented, caps);
@@ -497,6 +526,7 @@ async function rejectBatch(
       candidates.push({
         index: records.indexOf(record),
         record,
+        pid: read.paragraph.uniqueLocalId,
         changes: claimed.flatMap((k) => read.changes.items[k] ?? []),
         comments,
         commentIds: comments.map((c) => c.id),
@@ -561,7 +591,15 @@ async function recoverReject(
   return runWord(
     "reject_recover",
     async (ctx, sync) => {
-      const found = await locateParagraphs(ctx, sync, new Set(queued.map((q) => q.record.pid)), "uniqueLocalId");
+      // Located by their ids now, and keyed by the records' pids as when rejecting.
+      const ids = new Map(queued.map((q) => [q.record.pid, q.pid]));
+      const byId = await locateParagraphs(ctx, sync, new Set(ids.values()), "uniqueLocalId");
+      const found = new Map(
+        [...ids].flatMap(([pid, id]) => {
+          const located = byId.get(id);
+          return located ? [[pid, located] as const] : [];
+        }),
+      );
       const commented = new Set(queued.filter((q) => q.commentIds.length > 0).map((q) => q.record.pid));
       const reads = queueRejectReads(found, commented, caps);
       if (reads.size > 0) await sync();
@@ -613,14 +651,26 @@ async function recoverReject(
   );
 }
 
-/** Highlights each target whose paragraph still reads as its `baseText`, in one batch. */
+/** The paragraphs of highlight targets: by id, else by `baseText`; those not told apart from another are left out. */
+async function locateHighlightTargets(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  targets: HighlightTarget[],
+  caps: Capabilities,
+): Promise<Map<string, LocatedParagraph>> {
+  const wants = targets.map(({ pid, baseText, ordinal }) => ({ pid, text: baseText, ordinal }));
+  const found = await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId");
+  return new Map([...found].flatMap(([pid, located]) => (located === "ambiguous" ? [] : [[pid, located] as const])));
+}
+
+/** Highlights each target whose paragraph (by id, else by its text) still reads as its `baseText`, in one batch. */
 async function highlightBatch(
   ctx: Word.RequestContext,
   sync: Sync,
   targets: HighlightTarget[],
   caps: Capabilities,
 ): Promise<void> {
-  const found = await locateParagraphs(ctx, sync, new Set(targets.map((t) => t.pid)), "uniqueLocalId");
+  const found = await locateHighlightTargets(ctx, sync, targets, caps);
   if (found.size === 0) return;
   const reads = new Map(
     [...found].map(([pid, located]) => {
@@ -647,17 +697,21 @@ async function highlightBatch(
 
 /**
  * Removes highlights from the body's whole range, then from each target's ranges that Word still finds in its
- * paragraph (whatever the paragraph reads now), in one batch.
+ * paragraph (by id, whatever it reads now, else by its `baseText`), in one batch.
  */
-async function clearBatch(ctx: Word.RequestContext, sync: Sync, targets: HighlightTarget[]): Promise<void> {
+async function clearBatch(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  targets: HighlightTarget[],
+  caps: Capabilities,
+): Promise<void> {
   ctx.document.body.getRange("Whole").removeHighlight();
-  const pids = new Set(targets.map((t) => t.pid));
-  if (pids.size === 0) {
+  if (targets.length === 0) {
     await sync();
     return;
   }
   // The lookup's first sync also sends the removal.
-  const found = await locateParagraphs(ctx, sync, pids, "uniqueLocalId");
+  const found = await locateHighlightTargets(ctx, sync, targets, caps);
   const searches = targets.flatMap((target) => {
     const located = found.get(target.pid);
     if (!located) return [];

@@ -301,6 +301,56 @@ test("the fake highlights pending targets and clears them", async () => {
   expect(doc.highlights()).toEqual([]);
 });
 
+test("after renumber, apply finds the clause by its text", async () => {
+  const doc = createFakeWordDocument(northwindMsa);
+  doc.renumber();
+  const pids = (await doc.captureSnapshot()).paragraphs.map((p) => p.pid);
+  expect(pids).toEqual(northwindMsa.paragraphs.map((p) => `${p.pid}~r1`));
+
+  const [r] = await doc.apply([payTo45()]);
+  expect(r).toMatchObject({
+    status: "applied",
+    record: { pid: "nw-payment~r1", preText: PAYMENT, postText: PAYMENT_45 },
+  });
+  expect(doc.paragraphText("nw-payment~r1")).toBe(PAYMENT_45);
+  expect(doc.trackedChanges("nw-payment~r1")).toHaveLength(4);
+  expect(() => doc.paragraphText("nw-payment")).toThrow(/nw-payment/);
+});
+
+test("renumber keeps tracked changes and comments; reject and highlight find the paragraph by its text", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [{ pid: "a", text: PAYMENT }] });
+  const record = recordOf((await doc.apply([payTo45({ pid: "a", comment: "Counsel: Net 45." })]))[0]);
+  doc.renumber();
+  doc.renumber();
+  expect(doc.trackedChanges("a~r1~r2")).toHaveLength(4);
+  expect(doc.comments("a~r1~r2")).toEqual([{ id: "c1", text: "Counsel: Net 45." }]);
+
+  expect(await doc.rejectRun([record])).toEqual({ restored: ["s1"], leftAlone: [], unverified: [], commentsKept: [] });
+  expect(doc.paragraphText("a~r1~r2")).toBe(PAYMENT);
+  expect(doc.trackedChanges("a~r1~r2")).toEqual([]);
+  expect(doc.comments("a~r1~r2")).toEqual([]);
+
+  await doc.highlight([{ pid: "a", baseText: PAYMENT, ops: PAY_OPS, quote: THIRTY_DAYS }]);
+  expect(doc.highlights()).toEqual(["thirty", "30"]);
+});
+
+test("after renumber, a clause whose text two paragraphs share is found only when its ordinal settles it", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: PAYMENT },
+      { pid: "b", text: "Other." },
+      { pid: "c", text: PAYMENT },
+    ],
+  });
+  doc.renumber();
+  expect(await doc.apply([payTo45({ pid: "a" })])).toEqual([{ suggestionId: "s1", status: "conflict" }]);
+  expect(await doc.apply([payTo45({ pid: "a", ordinal: 1 })])).toEqual([{ suggestionId: "s1", status: "conflict" }]);
+  expect(doc.paragraphText("a~r1")).toBe(PAYMENT);
+  const [r] = await doc.apply([payTo45({ pid: "c", ordinal: 2 })]);
+  expect(r).toMatchObject({ status: "applied", record: { pid: "c~r1" } });
+  expect(doc.paragraphText("a~r1")).toBe(PAYMENT);
+});
+
 test("the fake leaves alone records sharing an identical change and keeps a comment with replies", async () => {
   const doc = createFakeWordDocument({
     paragraphs: [

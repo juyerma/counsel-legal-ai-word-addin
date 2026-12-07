@@ -5,10 +5,28 @@ import { planRangeOps, type RangeOp } from "./rangePlan";
 /**
  * A suggestion to write. `baseText` is the paragraph text Counsel read; an edit's `ops` apply to it. `comment` is
  * inserted verbatim (the pane builds `Counsel: <rationale>`, then the source quote on its own line when there is one).
+ * When `pid` is gone, the paragraph is found again by `baseText`, nearest the suggestion's `ordinal`.
  */
 export type ApplyTarget =
-  | { kind: "edit"; suggestionId: string; pid: string; baseText: string; ops: TextOp[]; mode: ApplyMode; comment?: string }
-  | { kind: "flag"; suggestionId: string; pid: string; baseText: string; quote: string; comment: string };
+  | {
+      kind: "edit";
+      suggestionId: string;
+      pid: string;
+      baseText: string;
+      ordinal?: number;
+      ops: TextOp[];
+      mode: ApplyMode;
+      comment?: string;
+    }
+  | {
+      kind: "flag";
+      suggestionId: string;
+      pid: string;
+      baseText: string;
+      ordinal?: number;
+      quote: string;
+      comment: string;
+    };
 
 /** The shared contract's types, so the service can save the records Reject this run needs. */
 export type { AppliedRecord, ChangeFingerprint } from "@counsel/shared";
@@ -16,7 +34,7 @@ export type { AppliedRecord, ChangeFingerprint } from "@counsel/shared";
 /**
  * `appliedOps` are the ops written (after rebase or re-anchor). `verified` is false when the text read back isn't
  * `applyOps(preText, appliedOps)`, a comment can't be confirmed, or the write failed partway and the record holds
- * only what landed.
+ * only what landed. `record.pid` is the paragraph's id when written: not the target's when it was found by its text.
  */
 export type ApplyResult =
   | { suggestionId: string; status: "applied"; verified: boolean; appliedOps: TextOp[]; record: AppliedRecord }
@@ -30,27 +48,31 @@ export type ApplyResult =
  *   lawyer has edited it since, so there is nothing to compare).
  * - `unverified`: rejected, but the text read back isn't what it was before (the web doesn't always restore it,
  *   probe).
- * - `leftAlone`: nothing of it was touched, because its paragraph is gone or locked, or because one of its changes
- *   can't be told apart from someone else's: a change is gone, or the paragraph holds more or fewer changes with the
- *   same type and text than right after the apply or than this call's records claim.
+ * - `leftAlone`: nothing of it was touched, because its paragraph is gone (its id is gone and its text doesn't find
+ *   it alone) or locked, or because one of its changes can't be told apart from someone else's: a change is gone, or
+ *   the paragraph holds more or fewer changes with the same type and text than right after the apply or than this
+ *   call's records claim.
  * - `commentsKept`: restored or unverified, but a comment the lawyer replied to was kept (deleting a comment deletes
  *   its replies).
  */
 export type RejectReport = { restored: string[]; leftAlone: string[]; unverified: string[]; commentsKept: string[] };
 
-/** A pending suggestion to highlight: the ranges of its `ops` on `baseText`, or its `quote` when it has no ops. */
-export type HighlightTarget = { pid: string; baseText: string; ops: TextOp[]; quote: string };
+/**
+ * A pending suggestion to highlight: the ranges of its `ops` on `baseText`, or its `quote` when it has no ops. When
+ * `pid` is gone, the paragraph is found again by `baseText`, nearest `ordinal`.
+ */
+export type HighlightTarget = { pid: string; baseText: string; ordinal?: number; ops: TextOp[]; quote: string };
 
 /** Writes suggestions into the document as tracked changes and comments, rejects them, and highlights targets. */
 export interface WordEditorPort {
   /** One result per target, in input order. */
   apply(targets: ApplyTarget[]): Promise<ApplyResult[]>;
   /**
-   * In each record's paragraph, rejects the tracked changes matching its fingerprints and deletes its comments that
-   * have no replies; a record whose changes can't be told apart from someone else's is left alone (see
-   * `RejectReport`). Never touches other tracked changes (the lawyer's or a co-author's) or the tracking mode.
-   * Rejects with a `CounselError` when Word fails before anything was rejected, or when the write failed and Word
-   * can't be re-read to tell what landed.
+   * In each record's paragraph (by its id, or once that is gone by the text its records left), rejects the tracked
+   * changes matching its fingerprints and deletes its comments that have no replies; a record whose changes can't be
+   * told apart from someone else's is left alone (see `RejectReport`). Never touches other tracked changes (the
+   * lawyer's or a co-author's) or the tracking mode. Rejects with a `CounselError` when Word fails before anything
+   * was rejected, or when the write failed and Word can't be re-read to tell what landed.
    */
   rejectRun(records: AppliedRecord[]): Promise<RejectReport>;
   /**
@@ -198,6 +220,15 @@ export function textBeforeRecords(live: string, records: AppliedRecord[]): strin
     text = record.preText;
   }
   return text;
+}
+
+/**
+ * The text the paragraph read right after `records` (all for one paragraph) were applied, to find it again by when
+ * its id is gone: the post-apply text from which `textBeforeRecords` undoes them all, unless none or several do.
+ */
+export function textAfterRecords(records: AppliedRecord[]): string | undefined {
+  const ends = new Set(records.map((r) => r.postText).filter((text) => textBeforeRecords(text, records) !== undefined));
+  return ends.size === 1 ? [...ends][0] : undefined;
 }
 
 export type RejectOutcome = "restored" | "unverified" | "leftAlone";
