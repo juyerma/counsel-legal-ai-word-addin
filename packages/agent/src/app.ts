@@ -7,8 +7,10 @@ import type { Library } from "./library/library";
 import { registerAgentRoutes } from "./routes/agents";
 import { registerLibraryRoutes } from "./routes/library";
 import { registerProviderRoutes } from "./routes/providers";
+import { registerThreadRoutes } from "./routes/threads";
 import { registerRunRoutes } from "./runs/routes";
 import type { RunnerRegistry } from "./runner/types";
+import type { ThreadStore } from "./threads/threadStore";
 
 export interface AppDeps {
   config: AgentConfig;
@@ -16,6 +18,8 @@ export interface AppDeps {
   runners: RunnerRegistry;
   catalog: AgentCatalog;
   library: Library;
+  /** Where runs are saved as threads. */
+  threads: ThreadStore;
   /** Fastify logger options; off unless the caller turns it on (server.ts does). */
   logger?: FastifyServerOptions["logger"];
 }
@@ -82,6 +86,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   registerProviderRoutes(app, deps);
   registerAgentRoutes(app, deps);
   registerLibraryRoutes(app, deps);
+  registerThreadRoutes(app, deps);
   registerRunRoutes(app, deps);
 
   return app;

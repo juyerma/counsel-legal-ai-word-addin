@@ -4,9 +4,10 @@ import {
   type LibrarySearchResponse,
   type MattersResponse,
 } from "@counsel/shared";
-import type { FastifyInstance, FastifyRequest } from "fastify";
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
 import { sendApiError } from "../http/apiError";
+import { withoutQuery } from "../http/requestLog";
 import type { Library } from "../library/library";
 
 const SearchQuery = z.object({
@@ -16,20 +17,12 @@ const SearchQuery = z.object({
   limit: z.coerce.number().int().min(1).max(50).optional(),
 });
 
-/** Fastify's request log line, without the query string: a Library search query is never logged. */
-const withoutQuery = (request: FastifyRequest) => ({
-  method: request.method,
-  url: request.url.split("?")[0],
-  host: request.host,
-  remoteAddress: request.ip,
-  remotePort: request.socket.remotePort,
-});
-
 export function registerLibraryRoutes(app: FastifyInstance, deps: { library: Library }): void {
   const { library } = deps;
 
   app.get("/v1/library/matters", (): MattersResponse => ({ matters: library.matters() }));
 
+  // A Library search query is never logged.
   app.get("/v1/library/search", { logSerializers: { req: withoutQuery } }, (request, reply) => {
     const parsed = SearchQuery.safeParse(request.query);
     if (!parsed.success) return sendApiError(reply, 400, "protocol_error", "Invalid search request");

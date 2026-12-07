@@ -3,13 +3,17 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { CreateRunResponse, Thread } from "@counsel/shared";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { loadLibrary } from "../src/library/library";
+import { createMockRunner } from "../src/runner/mock/mockRunner";
 import { createRunnerRegistry } from "../src/runner/registry";
+import type { RunnerRegistry } from "../src/runner/types";
 import { handleShutdownSignals } from "../src/shutdown";
 import { startAgent, type RunningAgent } from "../src/startAgent";
+import { startRequest } from "./helpers/snapshots";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
@@ -17,12 +21,14 @@ const library = loadLibrary(path.join(packageDir, "library"));
 
 let dir: string;
 let tokenFile: string;
+let threadsDir: string;
 let agent: RunningAgent | undefined;
 let blocker: net.Server | undefined;
 
 beforeEach(async () => {
   dir = await fs.mkdtemp(path.join(testDir, ".tmp-start-"));
   tokenFile = path.join(dir, "dev-token");
+  threadsDir = path.join(dir, "threads");
 });
 
 afterEach(async () => {
@@ -33,10 +39,10 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-function start(port: number): Promise<RunningAgent> {
+function start(port: number, runners: RunnerRegistry = createRunnerRegistry({})): Promise<RunningAgent> {
   return startAgent({
-    config: loadConfig({}, { port, devTokenFile: tokenFile }),
-    runners: createRunnerRegistry({}),
+    config: loadConfig({}, { port, devTokenFile: tokenFile, threadsDir }),
+    runners,
     catalog,
     library,
   });
@@ -85,6 +91,25 @@ describe("startAgent", () => {
     await expect(start(port)).rejects.toMatchObject({ code: "EADDRINUSE" });
 
     expect(await fs.readFile(tokenFile, "utf8")).toBe("running-instance-token");
+  });
+
+  it("saves runs as threads under threadsDir; stop saves a live run's final state", async () => {
+    agent = await start(0, createRunnerRegistry({ mock: createMockRunner() }));
+    const token = await fs.readFile(tokenFile, "utf8");
+    const res = await fetch(`http://127.0.0.1:${portOf(agent)}/v1/runs`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "x-mock-scenario": "slow" },
+      body: JSON.stringify(startRequest()),
+    });
+    expect(res.status).toBe(201);
+    const { runId, threadId } = CreateRunResponse.parse(await res.json());
+    const file = path.join(threadsDir, `${threadId}.json`);
+    const saved = async (): Promise<Thread> => Thread.parse(JSON.parse(await fs.readFile(file, "utf8")));
+    expect((await saved()).runs).toMatchObject([{ runId, status: "running" }]);
+
+    await agent.stop();
+    agent = undefined;
+    expect((await saved()).runs).toMatchObject([{ runId, status: "failed", error: { code: "unavailable" } }]);
   });
 
   it("stop leaves a token file this process did not write", async () => {

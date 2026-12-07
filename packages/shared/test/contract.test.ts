@@ -237,7 +237,9 @@ test("a thread id is a UUID", () => {
 });
 test("CreateRunResponse carries the thread id", () => {
   expect(CreateRunResponse.parse({ runId: "r", threadId: THREAD_ID })).toEqual({ runId: "r", threadId: THREAD_ID });
-  // Optional until the service returns it.
+  // The pane sends it back as StartRunRequest.threadId, so it is a UUID too.
+  expect(CreateRunResponse.safeParse({ runId: "r", threadId: "t1" }).success).toBe(false);
+  // Optional: the pane treats a missing one as "no thread yet".
   expect(CreateRunResponse.parse({ runId: "r" })).toEqual({ runId: "r" });
 });
 test("a missing thread has its own error code", () => {

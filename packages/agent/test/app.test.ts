@@ -7,6 +7,7 @@ import {
   LibrarySearchResponse,
   MattersResponse,
   ProvidersResponse,
+  ThreadsResponse,
 } from "@counsel/shared";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it } from "vitest";
@@ -16,6 +17,7 @@ import { loadConfig, packageDir } from "../src/config";
 import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunnerRegistry } from "../src/runner/types";
+import { tempThreads, type TempThreads } from "./helpers/threads";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const runner: AgentRunner = { run: () => Promise.resolve() };
@@ -23,12 +25,14 @@ const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
 const library = loadLibrary(path.join(packageDir, "library"));
 
 let app: FastifyInstance | undefined;
+let threads: TempThreads | undefined;
 
 function makeApp(
   env: NodeJS.ProcessEnv = {},
   runners: RunnerRegistry = createRunnerRegistry({ mock: runner }),
 ): FastifyInstance {
-  app = buildApp({ config: loadConfig(env), token: TOKEN, runners, catalog, library });
+  threads = tempThreads();
+  app = buildApp({ config: loadConfig(env), token: TOKEN, runners, catalog, library, threads: threads.store });
   return app;
 }
 
@@ -37,6 +41,8 @@ const auth = { authorization: `Bearer ${TOKEN}` };
 afterEach(async () => {
   await app?.close();
   app = undefined;
+  threads?.remove();
+  threads = undefined;
 });
 
 function expectApiError(
@@ -234,12 +240,14 @@ describe("Library routes", () => {
         done();
       },
     });
+    threads = tempThreads();
     app = buildApp({
       config: loadConfig({}),
       token: TOKEN,
       runners: createRunnerRegistry({ mock: runner }),
       catalog,
       library,
+      threads: threads.store,
       logger: { stream },
     });
     const res = await app.inject({ method: "GET", url: "/v1/library/search?q=confidential%20merger", headers: auth });
@@ -262,5 +270,47 @@ describe("Library routes", () => {
 
     const missing = await a.inject({ method: "GET", url: "/v1/library/docs/unknown", headers: auth });
     expect(expectApiError(missing, 404, "protocol_error").message).toBe("Unknown document");
+  });
+});
+
+describe("thread routes", () => {
+  it("GET /v1/threads with no threads saved is empty", async () => {
+    const res = await makeApp().inject({ method: "GET", url: "/v1/threads", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(ThreadsResponse.parse(res.json())).toEqual({ threads: [] });
+  });
+
+  it.each([
+    ["an empty docKey", "docKey="],
+    ["an empty agentId", "agentId="],
+    ["a repeated docKey", "docKey=a&docKey=b"],
+    ["a docKey over 200 characters", `docKey=${"k".repeat(201)}`],
+  ])("GET /v1/threads with %s is 400", async (_name, params) => {
+    const res = await makeApp().inject({ method: "GET", url: `/v1/threads?${params}`, headers: auth });
+    expectApiError(res, 400, "protocol_error");
+  });
+
+  it.each([
+    ["isn't a UUID", "not-a-uuid"],
+    ["climbs out of the threads folder", "..%2F..%2Fdev-token"],
+    ["is unknown", "00000000-0000-4000-8000-000000000000"],
+  ])("a thread id that %s is 404 thread_not_found", async (_name, id) => {
+    const a = makeApp();
+    expectApiError(await a.inject({ method: "GET", url: `/v1/threads/${id}`, headers: auth }), 404, "thread_not_found");
+    expectApiError(
+      await a.inject({ method: "DELETE", url: `/v1/threads/${id}`, headers: auth }),
+      404,
+      "thread_not_found",
+    );
+    expectApiError(
+      await a.inject({
+        method: "POST",
+        url: `/v1/threads/${id}/suggestions/s1`,
+        headers: auth,
+        payload: { status: "discarded" },
+      }),
+      404,
+      "thread_not_found",
+    );
   });
 });

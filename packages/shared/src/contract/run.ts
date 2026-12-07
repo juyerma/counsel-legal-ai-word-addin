@@ -25,5 +25,6 @@ export const StartRunRequest = z.object({
 });
 export type StartRunRequest = z.infer<typeof StartRunRequest>;
 
-export const CreateRunResponse = z.object({ runId: z.string(), threadId: z.string().optional() });
+/** `threadId` is the saved thread the run joined; the pane sends it back to continue that thread. */
+export const CreateRunResponse = z.object({ runId: z.string(), threadId: z.uuid().optional() });
 export type CreateRunResponse = z.infer<typeof CreateRunResponse>;

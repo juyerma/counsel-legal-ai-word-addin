@@ -1,17 +1,23 @@
+import { randomUUID } from "node:crypto";
 import {
   AnswerRequest,
   encodeSseEvent,
   SSE_HEARTBEAT,
   StartRunRequest,
+  threadTitle,
   type CreateRunResponse,
   type RunEvent,
+  type ThreadRunRecord,
 } from "@counsel/shared";
 import type { FastifyBaseLogger, FastifyInstance, FastifyReply } from "fastify";
-import type { AgentCatalog } from "../catalog/agentCatalog";
+import type { AgentCatalog, AgentDefinition } from "../catalog/agentCatalog";
 import type { AgentConfig } from "../config";
 import { sendApiError } from "../http/apiError";
 import type { Library, LibraryDocument } from "../library/library";
 import type { AgentRunner, RunContext, RunnerRegistry } from "../runner/types";
+import { recordRun, type RunRecording } from "../threads/recorder";
+import type { ThreadStore } from "../threads/threadStore";
+import { toAnswer } from "./questions";
 import { isTerminalEvent, type Run } from "./run";
 import { createRunStore } from "./runStore";
 import { createSnapshotIndex } from "./snapshotIndex";
@@ -43,6 +49,29 @@ async function drive(run: Run, runner: AgentRunner, ctx: RunContext, log: Fastif
     log.error({ runId: run.id, errName: error instanceof Error ? error.name : typeof error }, "runner failed");
     run.fail("server_error", "Unexpected error");
   }
+}
+
+/** The run as its thread first saves it: what was asked, and nothing yet from the run itself. */
+function newRunRecord(
+  runId: string,
+  request: StartRunRequest,
+  agent: AgentDefinition | undefined,
+  sources: LibraryDocument[],
+): ThreadRunRecord {
+  return {
+    runId,
+    startedAt: new Date().toISOString(),
+    prompt: request.prompt,
+    ...(agent === undefined ? {} : { agentId: agent.id }),
+    ...(request.matterId === undefined ? {} : { matterId: request.matterId }),
+    sources: sources.map(({ id, title, fileName, type }) => ({ id, title, fileName, type })),
+    status: "running",
+    steps: [],
+    answer: "",
+    citations: [],
+    questions: [],
+    suggestions: [],
+  };
 }
 
 /** `Last-Event-ID` as a non-negative integer; absent means 0, anything else is invalid. */
@@ -94,18 +123,24 @@ function streamEvents(run: Run, lastEventId: number, reply: FastifyReply, heartb
 
 export function registerRunRoutes(
   app: FastifyInstance,
-  deps: { config: AgentConfig; runners: RunnerRegistry; catalog: AgentCatalog; library: Library },
+  deps: { config: AgentConfig; runners: RunnerRegistry; catalog: AgentCatalog; library: Library; threads: ThreadStore },
 ): void {
-  const { config, runners, catalog, library } = deps;
+  const { config, runners, catalog, library, threads } = deps;
   const store = createRunStore(config, app.log);
+  /** Each run's thread recording, by run id, until it has written the run's final state. */
+  const recordings = new Map<string, RunRecording>();
 
   // Ends every open stream before Fastify closes connections, so `close()` never waits on SSE clients.
   app.addHook("preClose", (done) => {
     store.shutdown();
     done();
   });
+  // Every run has ended by now (preClose); `close()` resolves once their final states are saved.
+  app.addHook("onClose", async () => {
+    await Promise.all([...recordings.values()].map((recording) => recording.done));
+  });
 
-  app.post("/v1/runs", { bodyLimit: RUN_BODY_LIMIT }, (request, reply) => {
+  app.post("/v1/runs", { bodyLimit: RUN_BODY_LIMIT }, async (request, reply) => {
     const parsed = StartRunRequest.safeParse(request.body);
     if (!parsed.success) return sendApiError(reply, 400, "protocol_error", "Invalid run request");
     const runRequest = parsed.data;
@@ -121,9 +156,29 @@ export function registerRunRoutes(
     const runner = runners.get(provider);
     if (runner === undefined) return sendApiError(reply, 400, "provider_unavailable", "Provider is not available");
 
+    const thread =
+      runRequest.threadId === undefined
+        ? await threads.create({
+            docKey: runRequest.docKey,
+            matterId: runRequest.matterId,
+            title: threadTitle({ prompt: runRequest.prompt, agentName: agent?.name }),
+          })
+        : await threads.get(runRequest.threadId);
+    if (thread === undefined) return sendApiError(reply, 404, "thread_not_found", "Thread not found");
+    // The run exists only once its record is saved, so its pane-disconnect clock doesn't count the thread writes.
+    const runId = randomUUID();
+    if (!(await threads.addRun(thread.id, newRunRecord(runId, runRequest, agent, sources)))) {
+      return sendApiError(reply, 404, "thread_not_found", "Thread not found");
+    }
+
     const scenarioHeader = request.headers["x-mock-scenario"];
     const scenario = typeof scenarioHeader === "string" ? scenarioHeader : undefined;
-    const run = store.create({ provider, scenario });
+    const run = store.create({ id: runId, provider, scenario });
+    const snapshot = createSnapshotIndex(runRequest.snapshot);
+    const recording = recordRun(threads, thread.id, run.id, run, snapshot, app.log);
+    recordings.set(run.id, recording);
+    void recording.done.then(() => recordings.delete(run.id));
+
     run.emit({
       type: "run.started",
       runId: run.id,
@@ -134,6 +189,7 @@ export function registerRunRoutes(
     request.log.info(
       {
         runId: run.id,
+        threadId: thread.id,
         provider,
         agentId: agent?.id,
         paragraphs: runRequest.snapshot.paragraphs.length,
@@ -148,7 +204,7 @@ export function registerRunRoutes(
       agent,
       sources,
       library,
-      snapshot: createSnapshotIndex(runRequest.snapshot),
+      snapshot,
       scenario,
       emit: (event) => run.emit(event),
       fail: (code, message) => run.fail(code, message),
@@ -158,7 +214,7 @@ export function registerRunRoutes(
     };
     void drive(run, runner, ctx, app.log);
 
-    const body: CreateRunResponse = { runId: run.id };
+    const body: CreateRunResponse = { runId: run.id, threadId: thread.id };
     return reply.code(201).send(body);
   });
 
@@ -191,6 +247,7 @@ export function registerRunRoutes(
     const outcome = run.questions.answer(parsed.data);
     if (outcome === "unknown_question") return sendApiError(reply, 409, "protocol_error", "This question isn't open");
     if (outcome === "bad_answer") return sendApiError(reply, 400, "protocol_error", "Invalid answer");
+    recordings.get(run.id)?.recordAnswer(parsed.data.questionId, toAnswer(parsed.data));
     request.log.info({ runId: run.id, questionId: parsed.data.questionId }, "question answered");
     return reply.code(202).send({});
   });

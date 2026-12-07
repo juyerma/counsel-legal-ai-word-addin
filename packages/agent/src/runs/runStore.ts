@@ -1,11 +1,11 @@
-import { randomUUID } from "node:crypto";
 import type { ProviderId } from "@counsel/shared";
 import type { FastifyBaseLogger } from "fastify";
 import type { AgentConfig } from "../config";
 import { Run } from "./run";
 
 export interface RunStore {
-  create(input: { provider: ProviderId; scenario?: string }): Run;
+  /** `id` is a fresh UUID: the run's thread record is saved under it before the run exists. */
+  create(input: { id: string; provider: ProviderId; scenario?: string }): Run;
   get(id: string): Run | undefined;
   /** Fails every live run with `unavailable` (which ends its streams) and clears all timers. */
   shutdown(): void;
@@ -42,9 +42,9 @@ export function createRunStore(
   }
 
   return {
-    create({ provider, scenario }) {
+    create({ id, provider, scenario }) {
       const run = new Run({
-        id: randomUUID(),
+        id,
         provider,
         scenario,
         paneDisconnectMs: config.paneDisconnectMs,

@@ -37,7 +37,7 @@ interface Round {
 const askingLabel = (count: number): string =>
   count === 1 ? "Asking 1 clarifying question" : `Asking ${count} clarifying questions`;
 
-function toAnswer(request: AnswerRequest): QuestionAnswer {
+export function toAnswer(request: AnswerRequest): QuestionAnswer {
   if ("optionId" in request) return { optionId: request.optionId };
   if ("text" in request) return { text: request.text };
   return { skipped: true };

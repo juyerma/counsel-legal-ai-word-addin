@@ -1,6 +1,7 @@
+import fs from "node:fs";
 import path from "node:path";
 import { Writable } from "node:stream";
-import { ApiError, CreateRunResponse, RunEvent, SseParser } from "@counsel/shared";
+import { ApiError, CreateRunResponse, RunEvent, SseParser, Thread } from "@counsel/shared";
 import type { FastifyInstance, FastifyServerOptions } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
@@ -10,7 +11,9 @@ import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext } from "../src/runner/types";
 import type { QuestionSpec } from "../src/runs/questions";
+import type { ThreadStore } from "../src/threads/threadStore";
 import { paragraph, snapshotOf, startRequest as makeStartRequest } from "./helpers/snapshots";
+import { tempThreads, type TempThreads } from "./helpers/threads";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const auth = { authorization: `Bearer ${TOKEN}` };
@@ -28,6 +31,7 @@ let script: (ctx: RunContext) => Promise<void> = () => Promise.resolve();
 const runner: AgentRunner = { run: (ctx) => script(ctx) };
 
 let app: FastifyInstance | undefined;
+let threads: TempThreads | undefined;
 let base = "";
 const cleanups: (() => void)[] = [];
 
@@ -35,19 +39,24 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0)) cleanup();
   await app?.close();
   app = undefined;
+  threads?.remove();
+  threads = undefined;
   script = () => Promise.resolve();
 });
 
 async function start(
   overrides: Partial<AgentConfig> = {},
   logger?: FastifyServerOptions["logger"],
+  wrapThreads: (store: ThreadStore) => ThreadStore = (store) => store,
 ): Promise<FastifyInstance> {
+  threads = tempThreads();
   const started = buildApp({
     config: loadConfig({}, { heartbeatMs: 60_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
     runners: createRunnerRegistry({ mock: runner }),
     catalog,
     library,
+    threads: wrapThreads(threads.store),
     logger,
   });
   app = started;
@@ -283,6 +292,109 @@ describe("POST /v1/runs", () => {
     });
     expect(res.statusCode).toBe(413);
     expect(ApiError.parse(res.json()).code).toBe("payload_too_large");
+  });
+});
+
+describe("runs join threads", () => {
+  const TERM_SHEET = "northwind-term-sheet-v3";
+
+  async function created(res: Response): Promise<{ runId: string; threadId: string }> {
+    expect(res.status).toBe(201);
+    const { runId, threadId } = CreateRunResponse.parse(await res.json());
+    if (threadId === undefined) throw new Error("the run joined no thread");
+    return { runId, threadId };
+  }
+
+  async function getThread(id: string): Promise<Thread> {
+    const res = await fetch(`${base}/v1/threads/${id}`, { headers: auth });
+    expect(res.status).toBe(200);
+    return Thread.parse(await res.json());
+  }
+
+  it("a run without threadId creates a thread titled by threadTitle", async () => {
+    await start();
+    const go = gate();
+    script = () => go.promise;
+    const { runId, threadId } = await created(
+      await post("/v1/runs", {
+        ...startRequest,
+        agentId: "term-sheet-conformer",
+        sourceIds: [TERM_SHEET],
+        docKey: "doc-1",
+        matterId: "northwind",
+      }),
+    );
+    expect(threadId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+    expect(await getThread(threadId)).toEqual({
+      id: threadId,
+      docKey: "doc-1",
+      title: "Term Sheet Conformer",
+      matterId: "northwind",
+      createdAt: expect.any(String) as string,
+      updatedAt: expect.any(String) as string,
+      runs: [
+        {
+          runId,
+          startedAt: expect.any(String) as string,
+          prompt: "Who indemnifies whom?",
+          agentId: "term-sheet-conformer",
+          matterId: "northwind",
+          sources: [{ id: TERM_SHEET, title: "Term Sheet v3", fileName: "Term Sheet v3.pdf", type: "termSheet" }],
+          status: "running",
+          steps: [],
+          answer: "",
+          citations: [],
+          questions: [],
+          suggestions: [],
+        },
+      ],
+    });
+
+    // Without an agent, the prompt's first line names the thread.
+    const plain = await created(await post("/v1/runs", { ...startRequest, prompt: "Who indemnifies whom?\nAnd why?" }));
+    expect((await getThread(plain.threadId)).title).toBe("Who indemnifies whom?");
+  });
+
+  it("a run with threadId adds a second run to the same thread", async () => {
+    await start();
+    const first = await created(await post("/v1/runs", startRequest));
+    const second = await created(
+      await post("/v1/runs", { ...startRequest, threadId: first.threadId, agentId: "key-terms-summary" }),
+    );
+    expect(second.threadId).toBe(first.threadId);
+    const thread = await getThread(first.threadId);
+    expect(thread.title).toBe("Who indemnifies whom?");
+    expect(thread.runs.map((run) => [run.runId, run.agentId])).toEqual([
+      [first.runId, undefined],
+      [second.runId, "key-terms-summary"],
+    ]);
+  });
+
+  it("an unknown threadId is 404 thread_not_found and starts no run", async () => {
+    await start();
+    const ran = vi.fn();
+    script = () => Promise.resolve(ran());
+    const missing = { ...startRequest, threadId: "00000000-0000-4000-8000-000000000000" };
+    expect((await expectApiError(await post("/v1/runs", missing), 404, "thread_not_found")).message).toBe(
+      "Thread not found",
+    );
+    await expectApiError(await post("/v1/runs", { ...startRequest, threadId: "not-a-uuid" }), 400, "protocol_error");
+    expect(ran).not.toHaveBeenCalled();
+    expect(fs.readdirSync(threads?.dir ?? "")).toEqual([]);
+  });
+
+  it("a thread deleted before its run is added is 404 and the run never starts", async () => {
+    await start({}, undefined, (store) => ({
+      ...store,
+      addRun: async (threadId, run) => {
+        await store.delete(threadId);
+        return store.addRun(threadId, run);
+      },
+    }));
+    const ran = vi.fn();
+    script = () => Promise.resolve(ran());
+    await expectApiError(await post("/v1/runs", startRequest), 404, "thread_not_found");
+    expect(ran).not.toHaveBeenCalled();
   });
 });
 

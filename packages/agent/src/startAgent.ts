@@ -1,6 +1,7 @@
 import type { FastifyInstance } from "fastify";
 import { buildApp, type AppDeps } from "./app";
 import { generateDevToken, removeDevToken, writeDevToken } from "./auth/devToken";
+import { createThreadStore } from "./threads/threadStore";
 
 export interface RunningAgent {
   app: FastifyInstance;
@@ -8,10 +9,16 @@ export interface RunningAgent {
   stop(): Promise<void>;
 }
 
-export async function startAgent(deps: Omit<AppDeps, "token">): Promise<RunningAgent> {
+/** Saves threads under `config.threadsDir`. */
+export async function startAgent(deps: Omit<AppDeps, "token" | "threads">): Promise<RunningAgent> {
   const { config } = deps;
   const token = generateDevToken();
-  const app = buildApp({ ...deps, token });
+  // The store logs through the app's logger, which exists only once the app is built.
+  const threads = createThreadStore({
+    dir: config.threadsDir,
+    log: { warn: (details, message) => app.log.warn(details, message) },
+  });
+  const app = buildApp({ ...deps, token, threads });
 
   // The token file is written only once listening succeeds, so an instance that can't bind (e.g. a second
   // `npm run dev`) never overwrites or deletes the running instance's token.
