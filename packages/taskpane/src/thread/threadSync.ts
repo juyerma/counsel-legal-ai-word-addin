@@ -160,8 +160,16 @@ export function createThreadSync(deps: ThreadSyncDeps): ThreadSync {
           const key = entryKey(threadId, runId, suggestionId);
           const entry = entries.get(key);
           if (entry === undefined) {
-            const sentKey = keyOf(savedView(item));
-            const created = { threadId, runId, suggestionId, runLocalId: localId, item, sentKey, busy: false, live: true };
+            const created: Entry = {
+              threadId,
+              runId,
+              suggestionId,
+              runLocalId: localId,
+              item,
+              sentKey: keyOf(savedView(item)),
+              busy: false,
+              live: true,
+            };
             entries.set(key, created);
             live.add(created);
             continue;

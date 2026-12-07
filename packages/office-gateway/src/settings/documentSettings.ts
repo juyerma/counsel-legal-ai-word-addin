@@ -1,6 +1,9 @@
 import { CounselError } from "../errors";
 
-/** Settings saved in the open document (Counsel keeps only the matter id there). */
+/**
+ * Settings saved in the open document. Counsel keeps only the matter id (`counsel.matter`) and the document key
+ * (`counsel.docKey`) there.
+ */
 export interface DocumentSettingsPort {
   /** The setting's value; undefined when it isn't set or isn't a string. */
   get(key: string): string | undefined;
