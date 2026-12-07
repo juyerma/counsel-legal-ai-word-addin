@@ -7,6 +7,10 @@ export const DOC_KEY_SETTING = "counsel.docKey";
 /** Whether the service takes `key` as a document key. */
 const isDocKey = (key: string): boolean => StartRunRequest.shape.docKey.safeParse(key).success;
 
+/** The document's URL when it can stand in for its key. */
+const urlKey = (documentUrl: string | undefined): string | undefined =>
+  documentUrl !== undefined && isDocKey(documentUrl) ? documentUrl : undefined;
+
 /** The key saved in the document; undefined when there is none, or none the service would take. */
 export function readDocKey(settings: DocumentSettingsPort): string | undefined {
   const key = settings.get(DOC_KEY_SETTING);
@@ -19,6 +23,14 @@ export type EnsureDocKeyDeps = {
   documentUrl?: string;
   newId?: () => string;
 };
+
+/**
+ * The key the document already has, without making one: the saved key, else its URL when that can be a key (as
+ * `ensureDocKey` falls back to it); undefined without either. Never writes the document's settings.
+ */
+export function existingDocKey({ settings, documentUrl }: Omit<EnsureDocKeyDeps, "newId">): string | undefined {
+  return readDocKey(settings) ?? urlKey(documentUrl);
+}
 
 /**
  * The document's key: the saved one, else a new random id saved in the document. When it can't be saved, the
@@ -35,6 +47,6 @@ export async function ensureDocKey(deps: EnsureDocKeyDeps): Promise<string> {
     await settings.set(DOC_KEY_SETTING, created);
     return created;
   } catch {
-    return documentUrl !== undefined && isDocKey(documentUrl) ? documentUrl : created;
+    return urlKey(documentUrl) ?? created;
   }
 }

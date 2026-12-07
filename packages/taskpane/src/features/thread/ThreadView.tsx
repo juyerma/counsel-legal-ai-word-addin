@@ -19,6 +19,14 @@ const useStyles = makeStyles({
     ":focus-visible": { outline: "2px solid var(--c-ink)", outlineOffset: "-2px" },
   },
   runs: { display: "flex", flexDirection: "column", gap: "28px" },
+  title: {
+    margin: "0 0 12px",
+    color: "var(--c-muted)",
+    fontSize: "12px",
+    fontWeight: 600,
+    lineHeight: "16px",
+    overflowWrap: "anywhere",
+  },
   visuallyHidden: {
     position: "absolute",
     width: "1px",
@@ -73,10 +81,11 @@ export type ThreadViewProps = {
 
 const ignorePrompt = () => undefined;
 
-/** The thread's runs, oldest first, or the empty state before the first. */
+/** The thread's title and its runs, oldest first, or the empty state before the first. */
 export function ThreadView({ store, actions, doc, onPickPrompt = ignorePrompt }: ThreadViewProps) {
   const styles = useStyles();
   const runs = useStore(store, (s) => s.runs);
+  const title = useStore(store, (s) => s.title);
   const scroller = useRef<HTMLElement>(null);
   const onScroll = useFollowContent(scroller, runs);
   const announcement = announcementKey(runs.at(-1)?.status);
@@ -92,11 +101,14 @@ export function ThreadView({ store, actions, doc, onPickPrompt = ignorePrompt }:
         {runs.length === 0 ? (
           <EmptyState onPick={onPickPrompt} />
         ) : (
-          <div className={styles.runs}>
-            {runs.map((run) => (
-              <RunBlock key={run.localId} run={run} actions={actions} doc={doc} />
-            ))}
-          </div>
+          <>
+            {title !== undefined && <h2 className={styles.title}>{title}</h2>}
+            <div className={styles.runs}>
+              {runs.map((run) => (
+                <RunBlock key={run.localId} run={run} actions={actions} doc={doc} />
+              ))}
+            </div>
+          </>
         )}
       </section>
       <div className={styles.visuallyHidden} role="status" aria-live="polite">

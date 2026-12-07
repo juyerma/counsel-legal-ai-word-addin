@@ -623,6 +623,7 @@ describe("thread store", () => {
 describe("saved threads", () => {
   const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
   const OTHER_THREAD = "7d1e4c2a-9b3f-4e8d-a6c5-1f2e3d4c5b6a";
+  const DOCUMENT_URL = "https://contoso.sharepoint.com/sites/legal/Shared Documents/Northwind MSA.docx";
 
   /** Sends `prompt` and lets its run (the thread's nth) complete. */
   async function completeRun(ctx: Ctx, n: number, prompt = "What is the term?") {
@@ -661,6 +662,40 @@ describe("saved threads", () => {
     expect(first?.docKey).toMatch(UUID);
     expect(second?.docKey).toBe(first?.docKey);
     expect(set).toHaveBeenCalledTimes(1);
+  });
+
+  it("knownDocKey never makes a key: the saved one, else the document's URL, else none", async () => {
+    const ctx = setupThread();
+    const set = vi.spyOn(ctx.host.settings, "set");
+    expect(await ctx.store.getState().knownDocKey()).toBeUndefined();
+
+    ctx.host.documentUrl = DOCUMENT_URL;
+    expect(await ctx.store.getState().knownDocKey()).toBe(DOCUMENT_URL);
+    ctx.host.documentUrl = `https://contoso.sharepoint.com/${"folder/".repeat(30)}Northwind MSA.docx`;
+    expect(await ctx.store.getState().knownDocKey()).toBeUndefined();
+    expect(set).not.toHaveBeenCalled();
+    expect(ctx.host.settings.get(DOC_KEY_SETTING)).toBeUndefined();
+
+    set.mockRestore();
+    await ctx.host.settings.set(DOC_KEY_SETTING, "saved-key");
+    expect(await ctx.store.getState().knownDocKey()).toBe("saved-key");
+  });
+
+  it("knownDocKey is the key the runs used, even when the document holds another it couldn't save", async () => {
+    const ctx = setupThread();
+    ctx.host.documentUrl = DOCUMENT_URL;
+    // As Office does: the new value stays in memory, but saving the document's settings fails.
+    const save = ctx.host.settings.set.bind(ctx.host.settings);
+    vi.spyOn(ctx.host.settings, "set").mockImplementation(async (key, value) => {
+      await save(key, value);
+      throw new Error("Document settings weren't saved");
+    });
+
+    await completeRun(ctx, 1);
+
+    expect(createdWith(ctx)[0]?.docKey).toBe(DOCUMENT_URL);
+    expect(ctx.host.settings.get(DOC_KEY_SETTING)).toMatch(UUID);
+    expect(await ctx.store.getState().knownDocKey()).toBe(DOCUMENT_URL);
   });
 
   it("a reply without a thread id keeps the store's", async () => {

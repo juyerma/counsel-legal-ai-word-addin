@@ -19,7 +19,7 @@ import type { HostContext } from "../boot/boot";
 import type { SourceRef } from "../composer/composerStore";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
 import { hasString } from "../strings/t";
-import { ensureDocKey } from "./docKey";
+import { ensureDocKey, existingDocKey } from "./docKey";
 import { restoreRuns } from "./restore";
 
 export type RunStatus = "idle" | "starting" | "streaming" | "completed" | "failed" | "cancelled";
@@ -140,6 +140,12 @@ export type ThreadState = {
    * the catalog that names their agents; runs sent next continue it. Does nothing unless `canStartNewThread`.
    */
   open(thread: Thread, agents: readonly AgentInfo[]): void;
+  /**
+   * The document's key as far as it is known, without making one: the key this store's runs found (which can differ
+   * from the saved one when saving it failed), else `existingDocKey`; undefined without any. Never writes the
+   * document's settings, and never rejects.
+   */
+  knownDocKey(): Promise<string | undefined>;
   /** The pane has a fresh service config: asking works again. */
   serviceRestored(): void;
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
@@ -259,6 +265,16 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
   let docKey: Promise<string> | undefined;
   /** The document's key, found or made on the first run and kept for every later one. */
   const documentKey = () => (docKey ??= ensureDocKey({ settings: host.settings, documentUrl: host.documentUrl }));
+  /** See `ThreadState.knownDocKey`. */
+  const knownDocKey = async (): Promise<string | undefined> => {
+    const found = await docKey?.catch(() => undefined);
+    if (found !== undefined) return found;
+    try {
+      return existingDocKey({ settings: host.settings, documentUrl: host.documentUrl });
+    } catch {
+      return undefined;
+    }
+  };
 
   return createStore<ThreadState>()((set, get) => {
     /** Merges `fn(run)` into the session's run only while `s` is the live session. */
@@ -515,6 +531,8 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
         if (!canStartNewThread(get())) return;
         set({ runs: restoreRuns(thread, agents), threadId: thread.id, title: thread.title });
       },
+
+      knownDocKey,
 
       serviceRestored() {
         set({ serviceLost: false });

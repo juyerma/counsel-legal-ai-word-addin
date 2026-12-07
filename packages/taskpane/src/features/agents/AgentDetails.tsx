@@ -4,6 +4,7 @@ import type { AgentHost, AgentInfo } from "@counsel/shared";
 import { useEffect, useId, useRef, useState } from "react";
 import type { AgentPrefs } from "../../agents/agentsStore";
 import { t, type StringKey } from "../../strings/t";
+import { timeAgo } from "../shared/timeAgo";
 import { RunReason, StarButton } from "./AgentRow";
 
 const useStyles = makeStyles({
@@ -74,30 +75,9 @@ const HOST_LABELS: Record<AgentHost, StringKey> = {
   "outlook-compose": "agent.host.outlookCompose",
 };
 
-const MINUTE_MS = 60_000;
-const HOUR_MS = 60 * MINUTE_MS;
-const DAY_MS = 24 * HOUR_MS;
-
-const relativeTime = new Intl.RelativeTimeFormat("en", { numeric: "auto" });
-
-const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
-
-/**
- * How long ago `then` was, as a sentence-case phrase: "Now" or minutes within the hour, hours the same day, then
- * calendar days ("Yesterday"), weeks, months and years. A time after `now` (a clock change) reads as now.
- */
+/** How long ago `then` was (see `timeAgo`), in sentence case: "Now", "Yesterday", "2 hours ago". */
 function lastUsedLabel(then: Date, now: Date): string {
-  const elapsed = Math.max(0, now.getTime() - then.getTime());
-  // Rounded: a day with a daylight saving change isn't 24 hours long.
-  const days = Math.max(0, Math.round((startOfDay(now) - startOfDay(then)) / DAY_MS));
-  let phrase: string;
-  if (elapsed < MINUTE_MS) phrase = relativeTime.format(0, "second");
-  else if (elapsed < HOUR_MS) phrase = relativeTime.format(-Math.floor(elapsed / MINUTE_MS), "minute");
-  else if (days === 0) phrase = relativeTime.format(-Math.floor(elapsed / HOUR_MS), "hour");
-  else if (days < 7) phrase = relativeTime.format(-days, "day");
-  else if (days < 30) phrase = relativeTime.format(-Math.floor(days / 7), "week");
-  else if (days < 365) phrase = relativeTime.format(-Math.floor(days / 30), "month");
-  else phrase = relativeTime.format(-Math.floor(days / 365), "year");
+  const phrase = timeAgo(then, now);
   return phrase.charAt(0).toUpperCase() + phrase.slice(1);
 }
 

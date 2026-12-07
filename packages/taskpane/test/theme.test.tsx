@@ -184,13 +184,31 @@ describe("enterVariants", () => {
 
 describe("PaneHeader", () => {
   test("New thread is disabled while a run is active", () => {
-    render(<PaneHeader matter={null} showNewThread canStartNew={false} onNewThread={vi.fn()} />);
+    render(
+      <PaneHeader
+        matter={null}
+        historyOpen={false}
+        onHistory={vi.fn()}
+        showNewThread
+        canStartNew={false}
+        onNewThread={vi.fn()}
+      />,
+    );
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "New thread" }).disabled).toBe(true);
   });
 
   test("is headed Counsel, holds the matter, and starts a new thread when allowed", () => {
     const onNewThread = vi.fn();
-    render(<PaneHeader matter={<button>Matter</button>} showNewThread canStartNew onNewThread={onNewThread} />);
+    render(
+      <PaneHeader
+        matter={<button>Matter</button>}
+        historyOpen={false}
+        onHistory={vi.fn()}
+        showNewThread
+        canStartNew
+        onNewThread={onNewThread}
+      />,
+    );
 
     expect(screen.getByRole("heading", { name: t("app.title") })).toBeTruthy();
     expect(screen.getByRole("button", { name: "Matter" })).toBeTruthy();

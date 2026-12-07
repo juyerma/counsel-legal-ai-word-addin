@@ -1,7 +1,6 @@
-import { CounselError } from "@counsel/office-gateway";
 import type { SuggestionStatusUpdate } from "@counsel/shared";
 import type { StoreApi } from "zustand/vanilla";
-import type { ApiClient, ApiErrorDebug } from "../api/apiClient";
+import { isNotFound, type ApiClient } from "../api/apiClient";
 import type { SuggestionItem, ThreadState } from "./threadStore";
 
 /**
@@ -39,12 +38,6 @@ function savedView(item: SuggestionItem): SuggestionStatusUpdate | undefined {
 
 /** Equal views have equal keys. */
 const keyOf = (view: SuggestionStatusUpdate | undefined): string => JSON.stringify(view ?? null);
-
-function isNotFound(error: unknown): boolean {
-  if (!(error instanceof CounselError) || error.kind !== "api") return false;
-  const debug = error.debug as ApiErrorDebug | null | undefined;
-  return typeof debug === "object" && debug?.status === 404;
-}
 
 const defaultSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 

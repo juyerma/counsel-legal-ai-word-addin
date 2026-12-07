@@ -86,6 +86,13 @@ export function isServiceLost(error: unknown): boolean {
   return (error.debug as ApiErrorDebug).code === "unauthenticated";
 }
 
+/** The service answered 404: what the request named isn't there. */
+export function isNotFound(error: unknown): boolean {
+  if (!(error instanceof CounselError) || error.kind !== "api") return false;
+  const debug = error.debug as ApiErrorDebug | null | undefined;
+  return typeof debug === "object" && debug?.status === 404;
+}
+
 const TERMINAL_EVENTS: ReadonlySet<RunEvent["type"]> = new Set(["run.completed", "run.failed", "run.cancelled"]);
 
 function networkError(debug: ApiErrorDebug): CounselError {
