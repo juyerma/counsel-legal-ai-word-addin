@@ -97,9 +97,10 @@ and a Library search.
   **Playbooks** or **Clause bank**, select a result to preview it, and **Add** it to the composer as a source.
 
 **The matter.** The header's matter button (**Matter: No matter** in a new document) sets the document's matter:
-Northwind · Supply MSA, Harbor Lane · Mutual NDA or Contoso · Logistics services. Counsel saves the matter's id,
-and nothing else, in the document's settings, so the choice travels with the document. The matter drives the
-Library's **This matter** filter and goes with each run.
+Northwind · Supply MSA, Harbor Lane · Mutual NDA or Contoso · Logistics services. Counsel saves the matter's id in
+the document's settings (and, after its first run, a random document key; see
+[Saved threads and History](#saved-threads-and-history)), so the choice travels with the document. The matter
+drives the Library's **This matter** filter and goes with each run.
 
 **Clarifying questions.** An agent can stop to ask you something. A question card rises above the composer, one
 question at a time ("1 of 2"): pick an option (↑, ↓ and Enter work too), type an answer where the question allows
