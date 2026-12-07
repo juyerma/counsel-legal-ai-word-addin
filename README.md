@@ -127,20 +127,30 @@ Counsel's answers and citations, your answers to its questions) and each suggest
 wrote. The only document text in it is the text of the paragraphs suggestions target (before and after Apply),
 quotes, prompts and answers; snapshots of the document are never saved. Counsel also saves a random document key in
 the document's settings (`counsel.docKey`, next to the matter), so it knows which threads belong to the document.
+The key is document metadata: the document's first run writes it (so Word counts the document as changed), and it
+goes wherever the document goes. If you scrub documents' metadata before sending them out, include it.
 
-Select **History** (the clock at the left of the header) to see them: **This document** first, then **Recent** ones
-from other documents, newest first, each with its run count and when it last changed. Select a thread to open it:
-its runs come back with each suggestion's status, so Apply, Show, Copy and **Reject this run** keep working after
-you close the pane or the document. If Word gave the paragraphs new ids when the document reopened, Apply and
-Reject this run find each one again by its exact text; if that's ambiguous, the suggestion is a conflict and nothing
-is written. (Show looks a paragraph up by its id only, so after new ids it says the text has changed, and Reject
-this run leaves a paragraph Counsel deleted for you to reject.) Delete a thread with its bin button: Counsel asks
-first, and the changes you applied stay in the document as tracked changes. **Back to the thread**, or Esc, closes
-History. While a run, Apply or Reject this run is in progress, threads can't be opened and the open one can't be
-deleted.
+Select **History** (the clock at the left of the header) to see them: **This document** first (every thread of this
+document, however many newer ones there are), then **Recent** ones from other documents, newest first, each with its
+run count and when it last changed. Select a thread to open it: its runs come back with each suggestion's status, so
+Apply, Show, Copy and **Reject this run** keep working after you close the pane or the document. Expect Word to give
+the paragraphs new ids when the document reopens (Microsoft documents a paragraph's id as differing across
+sessions): Apply, the highlights, Show, citation chips and Reject this run find each paragraph again by its exact
+text. A paragraph Counsel deleted is found by the text marked as deleted, and a citation chip by its quote where
+the document has it once. If that's ambiguous, a suggestion is a conflict and nothing is written, and Show says
+"Counsel can't find this text in the document now." Delete a thread with its bin button: Counsel asks first; the
+changes you applied stay in the document as tracked changes, and Counsel can no longer reject them for you. **Back
+to the thread**, or Esc, closes History. While a run, Apply or Reject this run is in progress, threads can't be
+opened and the open one can't be deleted.
+
+Apply and Reject this run work without the service, and the statuses they save wait in the pane while it's gone.
+If the service restarted or can't be reached, the pane says so and offers **Retry** (in the thread, or in History
+or Activity when their list can't load); once Retry finds the service, the waiting statuses are saved. Close the
+pane before that and they're lost: the thread reopens with those rows as they were saved.
 
 In fake mode, reloading the page stands in for reopening the document (the tab keeps it), and
-`__counselFake.renumber()` in the browser console gives every paragraph a new id, as some reopens in Word do.
+`__counselFake.renumber()` in the browser console gives every paragraph a new id, as reopening it in Word is
+expected to.
 
 An agent's **Activity** tab (Agents → the agent) lists the threads it ran in, newest run first, and opens one in
 Threads.
