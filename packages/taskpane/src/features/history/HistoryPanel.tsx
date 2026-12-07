@@ -9,7 +9,7 @@ import {
   useRestoreFocusTarget,
 } from "@fluentui/react-components";
 import { ArrowLeft20Regular, Delete20Regular } from "@fluentui/react-icons";
-import type { Thread, ThreadSummary } from "@counsel/shared";
+import type { Thread, ThreadsResponse, ThreadSummary } from "@counsel/shared";
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { isNotFound, type ApiClient } from "../../api/apiClient";
 import { t, type StringKey } from "../../strings/t";
@@ -129,9 +129,10 @@ export type HistoryPanelProps = {
 const currentTime = () => new Date();
 
 /**
- * The saved threads, loaded each time History opens: this document's ("This document") and then, at most 20, the
- * others ("Recent"), each newest first. A thread opens in Threads; Delete asks first. Back, or Esc, closes it; Esc
- * goes no further, so it never also stops a run. Focus moves to the title when it opens.
+ * The saved threads, loaded each time History opens: this document's ("This document", listed by its key) and then,
+ * at most 20, the others ("Recent", from every document's), each newest first. Either list failing to load is a failed
+ * load. A thread opens in Threads; Delete asks first. Back, or Esc, closes it; Esc goes no further, so it never also
+ * stops a run. Focus moves to the title when it opens.
  */
 export function HistoryPanel({
   api,
@@ -150,7 +151,15 @@ export function HistoryPanel({
   const recentId = useId();
   const root = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const listAll = useCallback(() => api.listThreads(), [api]);
+  // The service lists only the most recently updated threads, so this document's are listed on their own.
+  const listAll = useCallback(async (): Promise<ThreadsResponse> => {
+    const [mine, all] = await Promise.all([
+      docKey === undefined ? undefined : api.listThreads({ docKey }),
+      api.listThreads(),
+    ]);
+    const byId = new Map([...(mine?.threads ?? []), ...all.threads].map((thread) => [thread.id, thread]));
+    return { threads: [...byId.values()] };
+  }, [api, docKey]);
   // After a Retry, focus moves on to the title.
   const focusTitle = useCallback(() => title.current?.focus(), []);
   const { threads, loading, failed, retry, remove, retryButton } = useSavedThreads(listAll, focusTitle, onReconnect);

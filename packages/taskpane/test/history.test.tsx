@@ -159,8 +159,8 @@ describe("History", () => {
     ];
     const { api } = await renderPanel(threads);
 
-    expect(api.listThreads).toHaveBeenCalledTimes(1);
-    expect(api.listThreads).toHaveBeenCalledWith();
+    // This document's threads, and every document's.
+    expect(api.listThreads.mock.calls).toEqual([[{ docKey: DOC_KEY }], []]);
     expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
       "This document",
       "Recent",
@@ -178,13 +178,69 @@ describe("History", () => {
     cleanup();
 
     // Without the document's key, every thread is recent.
-    await renderPanel(threads, { docKey: undefined });
+    const unkeyed = await renderPanel(threads, { docKey: undefined });
+    expect(unkeyed.api.listThreads.mock.calls).toEqual([[]]);
     expect(screen.queryByRole("list", { name: "This document" })).toBeNull();
     expect(rows("Recent").map((row) => within(row).getAllByRole("button")[0]?.textContent).slice(0, 3)).toEqual([
       "Term Sheet Conformer",
       "What is the term?",
       "NDA review",
     ]);
+  });
+
+  test("this document's threads show however many newer threads other documents have", async () => {
+    // The service lists at most the 100 most recently updated threads, filtered or not.
+    const others = Array.from({ length: 100 }, (_, index) =>
+      summary(threadId(100 + index), {
+        title: `Other thread ${index + 1}`,
+        docKey: "another-document",
+        updatedAt: at(11, 6, 11, 59 - index),
+      }),
+    );
+    const mine = summary(threadId(1), { title: "Term Sheet Conformer", updatedAt: at(9, 1, 9) });
+    const { api } = fakeService();
+    api.listThreads.mockImplementation((filter) =>
+      Promise.resolve({ threads: filter?.docKey === DOC_KEY ? [mine] : others }),
+    );
+    render(
+      <FluentProvider theme={webLightTheme}>
+        <HistoryPanel
+          api={api}
+          docKey={DOC_KEY}
+          currentThreadId={undefined}
+          canOpen
+          now={() => NOW}
+          onOpen={vi.fn()}
+          onDeleted={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </FluentProvider>,
+    );
+    await settle();
+
+    expect(rows("This document").map((row) => within(row).getAllByRole("button")[0]?.textContent)).toEqual([
+      "Term Sheet Conformer",
+    ]);
+    expect(rows("Recent")).toHaveLength(20);
+    expect(rows("Recent")[0]?.textContent).toContain("Other thread 1");
+  });
+
+  test("either list failing to load shows the failure", async () => {
+    const { api } = await renderPanel([]);
+    expect(screen.getByText(t("history.empty"))).toBeTruthy();
+    cleanup();
+
+    for (const failing of [{ docKey: DOC_KEY }, undefined]) {
+      api.listThreads.mockImplementation((filter) =>
+        filter?.docKey === failing?.docKey
+          ? Promise.reject(new Error("unreachable"))
+          : Promise.resolve({ threads: [] }),
+      );
+      await renderPanel([], { api });
+      expect(screen.getByText(t("history.failed"))).toBeTruthy();
+      expect(screen.queryByText(t("history.empty"))).toBeNull();
+      cleanup();
+    }
   });
 
   test("opening a thread restores it and closes History", async () => {
@@ -376,7 +432,8 @@ describe("History", () => {
     expect(screen.getByText(t("history.failed"))).toBeTruthy();
 
     await settle(() => fireEvent.click(screen.getByRole("button", { name: t("boot.retry") })));
-    expect(api.listThreads).toHaveBeenCalledTimes(2);
+    // Both lists, each time.
+    expect(api.listThreads).toHaveBeenCalledTimes(4);
     expect(screen.queryByText(t("history.failed"))).toBeNull();
     expect(screen.getByText(t("history.empty"))).toBeTruthy();
   });
@@ -438,7 +495,7 @@ describe("History", () => {
     await settle(() => fireEvent.click(historyButton()));
     expect(screen.getByRole("tab", { name: t("tabs.threads") }).getAttribute("aria-selected")).toBe("true");
     expect(historyHeading()).toBeTruthy();
-    expect(api.listThreads).toHaveBeenCalledTimes(1);
+    expect(api.listThreads.mock.calls).toEqual([[{ docKey: DOC_KEY }], []]);
 
     await settle(() => fireEvent.click(screen.getByRole("button", { name: t("thread.new") })));
     expect(historyHeading()).toBeNull();
