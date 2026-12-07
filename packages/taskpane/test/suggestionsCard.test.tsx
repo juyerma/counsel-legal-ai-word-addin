@@ -23,6 +23,7 @@ const item = (suggestion: Suggestion, status: SuggestionStatus = "pending", extr
 });
 
 const record = (suggestionId: string, commentIds: string[] = []): AppliedRecord => ({
+  kind: "text",
   suggestionId,
   pid: "nw-payment",
   fingerprints: [{ type: "Added", text: "forty-five" }],

@@ -7,6 +7,7 @@ export const ApiErrorCode = z.enum([
   "payload_too_large",
   "run_not_found",
   "run_finished",
+  "thread_not_found",
   "server_error",
   "unavailable",
   "protocol_error",

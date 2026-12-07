@@ -190,6 +190,7 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
             verified: true,
             appliedOps: plan.ops,
             record: {
+              kind: "text",
               suggestionId,
               pid,
               fingerprints,

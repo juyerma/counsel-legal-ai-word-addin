@@ -226,6 +226,7 @@ test("the fake decides conflict, blocked and not_placed as Word does, and a flag
       verified: true,
       appliedOps: [],
       record: {
+        kind: "text",
         suggestionId: "f1",
         pid: "a",
         fingerprints: [],

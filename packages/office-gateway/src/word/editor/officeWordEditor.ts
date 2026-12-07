@@ -361,6 +361,7 @@ function appliedResult(
     verified,
     appliedOps: ops,
     record: {
+      kind: "text",
       suggestionId: target.suggestionId,
       pid: target.pid,
       fingerprints,

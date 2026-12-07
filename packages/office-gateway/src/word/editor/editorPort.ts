@@ -1,4 +1,4 @@
-import type { TextOp } from "@counsel/shared";
+import type { AppliedRecord, ChangeFingerprint, TextOp } from "@counsel/shared";
 import { decideFlag, decideOps, type ApplyMode } from "./decide";
 import { planRangeOps, type RangeOp } from "./rangePlan";
 
@@ -10,24 +10,8 @@ export type ApplyTarget =
   | { kind: "edit"; suggestionId: string; pid: string; baseText: string; ops: TextOp[]; mode: ApplyMode; comment?: string }
   | { kind: "flag"; suggestionId: string; pid: string; baseText: string; quote: string; comment: string };
 
-/** A tracked change Counsel made, matched by type and text when the run is rejected. */
-export type ChangeFingerprint = { type: "Added" | "Deleted"; text: string };
-
-/**
- * What an apply wrote to one paragraph: `preText` is the live text before writing and `postText` the canonical
- * text read back afterwards. `keyCounts` holds, for each fingerprint's key (`fingerprintKey`), how many tracked
- * changes with that key the paragraph held right after the apply, so Reject this run can tell when one of them may
- * be someone else's.
- */
-export type AppliedRecord = {
-  suggestionId: string;
-  pid: string;
-  fingerprints: ChangeFingerprint[];
-  commentIds: string[];
-  preText: string;
-  postText: string;
-  keyCounts: Record<string, number>;
-};
+/** The shared contract's types, so the service can save the records Reject this run needs. */
+export type { AppliedRecord, ChangeFingerprint } from "@counsel/shared";
 
 /**
  * `appliedOps` are the ops written (after rebase or re-anchor). `verified` is false when the text read back isn't

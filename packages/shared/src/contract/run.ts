@@ -10,7 +10,10 @@ export const HostInfo = z.object({
 });
 export type HostInfo = z.infer<typeof HostInfo>;
 
+/** `threadId` names the saved thread the run continues; without it the run starts a new thread. */
 export const StartRunRequest = z.object({
+  threadId: z.uuid().optional(),
+  docKey: z.string().min(1).max(200).optional(),
   agentId: z.string().min(1).max(100).optional(),
   matterId: z.string().min(1).max(100).optional(),
   prompt: z.string().min(1).max(4000),
@@ -22,5 +25,5 @@ export const StartRunRequest = z.object({
 });
 export type StartRunRequest = z.infer<typeof StartRunRequest>;
 
-export const CreateRunResponse = z.object({ runId: z.string() });
+export const CreateRunResponse = z.object({ runId: z.string(), threadId: z.string().optional() });
 export type CreateRunResponse = z.infer<typeof CreateRunResponse>;

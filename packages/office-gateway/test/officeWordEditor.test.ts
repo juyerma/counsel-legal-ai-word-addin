@@ -212,6 +212,7 @@ test("a failed sync records a partly written edit so Reject this run can find it
     verified: false,
     appliedOps: ops,
     record: {
+      kind: "text",
       suggestionId: "s1",
       pid: "p1",
       fingerprints: [
@@ -324,6 +325,7 @@ const target = (pid: string): HighlightTarget => ({ pid, baseText: PAYMENT, ops,
 const PROMPTLY = "Customer shall promptly pay each invoice within thirty (30) days of receipt.";
 const KEY_COUNTS = { "Deleted:thirty": 1, "Added:forty-five": 1, "Deleted:30": 1, "Added:45": 1 };
 const record = (over: Partial<AppliedRecord> = {}): AppliedRecord => ({
+  kind: "text",
   suggestionId: "s1",
   pid: "p1",
   fingerprints: FINGERPRINTS,
