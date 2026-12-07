@@ -835,3 +835,350 @@ test("highlighting does nothing without the highlight capability", async () => {
   expect(fake.log.removed).toEqual([]);
   expect(fake.log.wordRuns).toBe(0);
 });
+
+const CLAUSE = "The Supplier shall keep the Customer's data confidential.";
+const NOTICE = "The Supplier shall notify the Customer of any breach within 72 hours.";
+type InsertTarget = Extract<ApplyTarget, { kind: "insertParagraph" }>;
+type DeleteTarget = Extract<ApplyTarget, { kind: "deleteParagraph" }>;
+const insert = (over: Partial<InsertTarget> = {}): ApplyTarget => ({
+  kind: "insertParagraph",
+  suggestionId: "i1",
+  pid: "a",
+  baseText: CLAUSE,
+  position: "after",
+  text: NOTICE,
+  ...over,
+});
+const remove = (over: Partial<DeleteTarget> = {}): ApplyTarget => ({
+  kind: "deleteParagraph",
+  suggestionId: "d1",
+  pid: "p1",
+  baseText: PAYMENT,
+  ...over,
+});
+const clause = (over: Partial<FakeParagraph> = {}): FakeParagraph => ({ pid: "a", text: CLAUSE, ...over });
+
+test("inserts after the anchor as a tracked paragraph before the next one", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], trackingMode: "TrackMineOnly" });
+  const comment = "Counsel: The DPA requires notice of a breach.";
+  const [r] = await editorFor(fake).apply([insert({ comment })]);
+  const added = applied(r).record.pid;
+  expect(r).toEqual({
+    suggestionId: "i1",
+    status: "applied",
+    verified: true,
+    appliedOps: [],
+    record: {
+      kind: "insertParagraph",
+      suggestionId: "i1",
+      pid: added,
+      fingerprints: [{ type: "Added", text: NOTICE }],
+      commentIds: ["c1"],
+      preText: "",
+      postText: NOTICE,
+      keyCounts: { [`Added:${NOTICE}`]: 1 },
+    },
+  });
+  expect(fake.pids()).toEqual(["a", added, "p1"]);
+  // Inserting "After" the anchor would hand its id to the new paragraph on Mac.
+  expect(fake.log.paragraphCalls[0]).toBe("p1.insertParagraph(Before)");
+  expect(fake.paragraph("a")).toEqual(clause());
+  expect(fake.paragraph(added).trackedChanges).toEqual([{ type: "Added", text: NOTICE }]);
+  expect(fake.comments()).toEqual([{ id: "c1", pid: added, text: comment, anchor: NOTICE }]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+  // Locate, read, read the next paragraph's text, write, read back.
+  expect(fake.log.syncs).toBe(5);
+});
+
+test("an inserted paragraph copies the anchor's style and list", async () => {
+  // The next paragraph is in the list too, at level 0: the new paragraph takes that on, so it leaves it first.
+  const fake = createFakeWord({
+    paragraphs: [
+      clause({ styleBuiltIn: "ListParagraph", style: "List Paragraph", list: { id: 7, level: 1, listString: "2.1" } }),
+      {
+        pid: "h",
+        text: "Payment",
+        styleBuiltIn: "Heading2",
+        style: "Heading 2",
+        list: { id: 7, level: 0, listString: "3." },
+      },
+    ],
+  });
+  const [r] = await editorFor(fake).apply([insert()]);
+  const added = applied(r).record.pid;
+  expect(fake.paragraph(added)).toMatchObject({
+    styleBuiltIn: "ListParagraph",
+    style: "List Paragraph",
+    list: { id: 7, level: 1 },
+  });
+  expect(fake.log.paragraphCalls).toEqual([
+    "h.insertParagraph(Before)",
+    `${added}.styleBuiltIn = ListParagraph`,
+    `${added}.detachFromList()`,
+    `${added}.attachToList(7, 1)`,
+  ]);
+});
+
+test("an inserted paragraph copies a custom style by its name", async () => {
+  const fake = createFakeWord({ paragraphs: [clause({ styleBuiltIn: "Other", style: "Clause Body" }), payment()] });
+  const added = applied((await editorFor(fake).apply([insert()]))[0]).record.pid;
+  expect(fake.paragraph(added)).toMatchObject({ styleBuiltIn: "Other", style: "Clause Body" });
+  expect(fake.log.paragraphCalls).toEqual(["p1.insertParagraph(Before)", `${added}.style = Clause Body`]);
+});
+
+test("an inserted paragraph leaves a list it inherited from the next paragraph", async () => {
+  const fake = createFakeWord({
+    paragraphs: [clause(), { pid: "l", text: "First.", list: { level: 0, listString: "1." } }],
+  });
+  const added = applied((await editorFor(fake).apply([insert()]))[0]).record.pid;
+  expect(fake.paragraph(added).list).toBeUndefined();
+  expect(fake.paragraph("l").list).toEqual({ level: 0, listString: "1." });
+  expect(fake.log.paragraphCalls).toEqual([
+    "l.insertParagraph(Before)",
+    `${added}.styleBuiltIn = Normal`,
+    `${added}.detachFromList()`,
+  ]);
+});
+
+test("inserting after the last paragraph is not placed", async () => {
+  const fake = createFakeWord({ paragraphs: [payment(), clause()] });
+  expect(await editorFor(fake).apply([insert()])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "not_placed" },
+  ]);
+  expect(fake.log.writes).toBe(0);
+  expect(fake.log.trackingModes).toEqual([]);
+});
+
+test.each([
+  ["the anchor is", [clause({ tableNestingLevel: 1 }), payment()], "after"],
+  ["the next paragraph is", [clause(), { ...payment(), tableNestingLevel: 1 }], "after"],
+  ["the previous paragraph is", [{ ...payment(), tableNestingLevel: 1 }, clause()], "before"],
+] as const)("inserting next to a table is not placed: %s in one", async (_, paragraphs, position) => {
+  const fake = createFakeWord({ paragraphs: [...paragraphs] });
+  expect(await editorFor(fake).apply([insert({ position })])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "not_placed" },
+  ]);
+  expect(fake.log.writes).toBe(0);
+});
+
+test("an insert whose text already follows the anchor is a conflict", async () => {
+  // The earlier Apply landed but its status was lost: applying again never writes a second copy.
+  const after = createFakeWord({ paragraphs: [clause(), { pid: "x", text: NOTICE }, payment()] });
+  expect(await editorFor(after).apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+  expect(after.log.writes).toBe(0);
+  const before = createFakeWord({ paragraphs: [payment(), { pid: "x", text: NOTICE }, clause()] });
+  expect(await editorFor(before).apply([insert({ position: "before" })])).toEqual([
+    { suggestionId: "i1", status: "conflict" },
+  ]);
+  expect(before.log.writes).toBe(0);
+});
+
+test("an insert whose anchor changed is a conflict", async () => {
+  const fake = createFakeWord({ paragraphs: [clause({ text: `${CLAUSE} At all times.` }), payment()] });
+  expect(await editorFor(fake).apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+  expect(fake.log.writes).toBe(0);
+});
+
+const LINE_BREAKS = ["\n", "\r", "\v", "\u2028", "\u2029"];
+
+test.each(LINE_BREAKS)("an insert whose text holds a line break is not placed (%j)", async (br) => {
+  // Word could split it into two paragraphs while the record names one.
+  const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+  expect(await editorFor(fake).apply([insert({ text: `First.${br}Second.` })])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "not_placed" },
+  ]);
+  expect(fake.log.wordRuns).toBe(0);
+});
+
+test.each([
+  ["an insert whose anchor is locked", [clause({ lockedControl: true }), payment()], insert()],
+  ["an insert before a locked next paragraph", [clause(), { ...payment(), lockedControl: true }], insert()],
+  ["a delete of a locked paragraph", [clause(), { ...payment(), lockedControl: true }], remove()],
+] as const)("%s is blocked", async (_, paragraphs, target) => {
+  const fake = createFakeWord({ paragraphs: [...paragraphs] });
+  expect(await editorFor(fake).apply([target])).toEqual([
+    { suggestionId: target.suggestionId, status: "blocked", reason: "locked" },
+  ]);
+  expect(fake.log.writes).toBe(0);
+});
+
+test("never calls insertParagraph After", async () => {
+  // The fake refuses it, so a regression is loud.
+  const probe = createFakeWord({ paragraphs: [clause()] });
+  await expect(
+    probe.run(async (ctx) => {
+      ctx.document.body.paragraphs.getFirst().insertParagraph(NOTICE, "After");
+      await ctx.sync();
+    }),
+  ).rejects.toThrow(/not modelled/);
+
+  const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+  const [after, before] = await editorFor(fake).apply([
+    insert(),
+    insert({ suggestionId: "i2", position: "before", text: "Recitals." }),
+  ]);
+  const ids = [applied(after).record.pid, applied(before).record.pid];
+  expect(fake.pids()).toEqual([ids[1], "a", ids[0], "p1"]);
+  expect(fake.log.paragraphCalls.filter((call) => call.includes("insertParagraph"))).toEqual([
+    "p1.insertParagraph(Before)",
+    "a.insertParagraph(Before)",
+  ]);
+});
+
+test("deletes a paragraph as a tracked deletion", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], trackingMode: "TrackMineOnly" });
+  const [r] = await editorFor(fake).apply([remove({ comment: "Counsel: Schedule 2 sets payment." })]);
+  expect(r).toEqual({
+    suggestionId: "d1",
+    status: "applied",
+    verified: true,
+    appliedOps: [],
+    record: {
+      kind: "deleteParagraph",
+      suggestionId: "d1",
+      pid: "p1",
+      fingerprints: [{ type: "Deleted", text: PAYMENT }],
+      commentIds: ["c1"],
+      preText: PAYMENT,
+      postText: "",
+      keyCounts: { [`Deleted:${PAYMENT}`]: 1 },
+    },
+  });
+  // The paragraph stays, its text tracked as deleted.
+  expect(fake.pids()).toEqual(["a", "p1"]);
+  expect(fake.paragraph("p1")).toMatchObject({ text: PAYMENT, canonical: "" });
+  expect(fake.comments()).toMatchObject([{ id: "c1", pid: "p1", text: "Counsel: Schedule 2 sets payment." }]);
+  expect(fake.log.paragraphCalls).toEqual(["p1.delete()"]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+  // Locate, read, write, read back.
+  expect(fake.log.syncs).toBe(4);
+});
+
+test("a delete whose paragraph changed is a conflict", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), { pid: "p1", text: PAYMENT_45 }] });
+  expect(await editorFor(fake).apply([remove()])).toEqual([{ suggestionId: "d1", status: "conflict" }]);
+  expect(fake.log.writes).toBe(0);
+});
+
+test("a delete Word refuses as read-only is blocked read_only", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], writeError: "AccessDenied" });
+  expect(await editorFor(fake).apply([remove()])).toEqual([
+    { suggestionId: "d1", status: "blocked", reason: "read_only" },
+  ]);
+  expect(fake.paragraph("p1")).toEqual(payment());
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "Off"]);
+});
+
+test("paragraph targets run alone, after the call's text targets; results keep input order", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment(), payment("p2")] });
+  const metrics: WordRunMetrics[] = [];
+  const results = await editorFor(fake, { metrics }).apply([remove({ pid: "p2" }), insert(), edit()]);
+  expect(results.map((r) => [r.suggestionId, r.status])).toEqual([
+    ["d1", "applied"],
+    ["i1", "applied"],
+    ["s1", "applied"],
+  ]);
+  // The edit's run (5 syncs), then the delete's (4), then the insert's (5).
+  expect(metrics.map((m) => m.syncs)).toEqual([5, 4, 5]);
+  expect(fake.paragraph("p1").canonical).toBe(PAYMENT_45);
+});
+
+test("a failed sync after an insert landed finds the new paragraph next to its anchor", async () => {
+  // Syncs: 1 locate, 2 read, 3 the next paragraph's text, 4 write: keeps the insert, then fails.
+  const landed = createFakeWord({
+    paragraphs: [clause(), payment()],
+    trackingMode: "TrackMineOnly",
+    failOnSync: 4,
+    keepWrites: 1,
+  });
+  const [r] = await editorFor(landed).apply([insert()]);
+  const added = applied(r).record.pid;
+  expect(landed.pids()).toEqual(["a", added, "p1"]);
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { kind: "insertParagraph", preText: "", postText: NOTICE, fingerprints: [{ type: "Added", text: NOTICE }] },
+  });
+  expect(landed.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+
+  const lost = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 4, keepWrites: 0 });
+  expect(await editorFor(lost).apply([insert()])).toEqual([
+    { suggestionId: "i1", status: "failed", reason: "office_error" },
+  ]);
+  expect(lost.pids()).toEqual(["a", "p1"]);
+});
+
+test("a failed sync after a delete landed reports it applied, unverified", async () => {
+  // Syncs: 1 locate, 2 read, 3 write: keeps the delete, then fails.
+  const landed = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 3 });
+  expect(await editorFor(landed).apply([remove()])).toMatchObject([
+    {
+      status: "applied",
+      verified: false,
+      record: { kind: "deleteParagraph", pid: "p1", preText: PAYMENT, postText: "" },
+    },
+  ]);
+
+  const lost = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 3, keepWrites: 0 });
+  expect(await editorFor(lost).apply([remove()])).toEqual([
+    { suggestionId: "d1", status: "failed", reason: "office_error" },
+  ]);
+  expect(lost.paragraph("p1")).toEqual(payment());
+});
+
+test("reject this run removes an inserted paragraph and restores a deleted one", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const records = (await editor.apply([insert({ comment: "Counsel: Notify." }), remove()])).map(
+    (r) => applied(r).record,
+  );
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.pids()).toEqual(["a", "p1"]);
+  expect(fake.paragraph("p1")).toMatchObject({ text: PAYMENT, canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.comments()).toEqual([]);
+  // The removed paragraph isn't read in the sync that removes it: that read would fail the sync.
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([
+    ["apply", true],
+    ["apply", true],
+    ["reject", true],
+  ]);
+});
+
+test("on the web a rejected delete that doesn't restore its text is unverified", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], rejectRestoresText: false });
+  const editor = editorFor(fake);
+  const records = (await editor.apply([remove()])).map((r) => applied(r).record);
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: [],
+    leftAlone: [],
+    unverified: ["d1"],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: "", trackedChanges: [] });
+});
+
+test("a failed reject after an inserted paragraph was removed reports it restored", async () => {
+  // Apply takes syncs 1–5. Reject: 6 locate, 7 read, 8 write (removes the paragraph, then fails).
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 8 });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const records = (await editor.apply([insert()])).map((r) => applied(r).record);
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["i1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.pids()).toEqual(["a", "p1"]);
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([
+    ["apply", true],
+    ["reject", false],
+    ["reject_recover", true],
+  ]);
+});

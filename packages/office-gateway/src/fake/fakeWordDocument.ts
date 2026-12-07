@@ -2,6 +2,7 @@ import { applyOps, diffWords, rebaseOps, type SnapshotParagraph, type WordSnapsh
 import type { CitationOutcome, WordDocumentPort } from "../word/documentPort";
 import {
   claimChanges,
+  isParagraphTarget,
   keyCountsOf,
   planHighlight,
   planTarget,
@@ -219,6 +220,8 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
           // The id it has now, which differs from the target's when it was found by its text.
           const { pid } = p;
           if (p.lockedControl === true) return { suggestionId, status: "blocked", reason: "locked" };
+          // The fake doesn't write paragraph targets yet; they can be copied.
+          if (isParagraphTarget(target)) return { suggestionId, status: "failed", reason: "not_placed" };
           const plan = planTarget(target, p.text);
           if (plan.kind === "conflict") return { suggestionId, status: "conflict" };
           if (plan.kind === "not_placed") return { suggestionId, status: "failed", reason: "not_placed" };

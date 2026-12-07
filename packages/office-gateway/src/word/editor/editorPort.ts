@@ -3,9 +3,11 @@ import { decideFlag, decideOps, type ApplyMode } from "./decide";
 import { planRangeOps, type RangeOp } from "./rangePlan";
 
 /**
- * A suggestion to write. `baseText` is the paragraph text Counsel read; an edit's `ops` apply to it. `comment` is
- * inserted verbatim (the pane builds `Counsel: <rationale>`, then the source quote on its own line when there is one).
- * When `pid` is gone, the paragraph is found again by `baseText`, nearest the suggestion's `ordinal`.
+ * A suggestion to write. `baseText` is the paragraph text Counsel read; an edit's `ops` apply to it. An
+ * `insertParagraph` adds a paragraph reading `text` before or after its paragraph (the anchor); a `deleteParagraph`
+ * deletes its paragraph. `comment` is inserted verbatim (the pane builds `Counsel: <rationale>`, then the source
+ * quote on its own line when there is one). When `pid` is gone, the paragraph is found again by `baseText`, nearest
+ * the suggestion's `ordinal`.
  */
 export type ApplyTarget =
   | {
@@ -26,7 +28,42 @@ export type ApplyTarget =
       ordinal?: number;
       quote: string;
       comment: string;
+    }
+  | {
+      kind: "insertParagraph";
+      suggestionId: string;
+      pid: string;
+      baseText: string;
+      ordinal?: number;
+      position: "before" | "after";
+      text: string;
+      comment?: string;
+    }
+  | {
+      kind: "deleteParagraph";
+      suggestionId: string;
+      pid: string;
+      baseText: string;
+      ordinal?: number;
+      comment?: string;
     };
+
+/** A target that writes into its paragraph's text. */
+export type TextTarget = Extract<ApplyTarget, { kind: "edit" | "flag" }>;
+/** A target that inserts a paragraph next to its paragraph, or deletes its paragraph. */
+export type ParagraphTarget = Extract<ApplyTarget, { kind: "insertParagraph" | "deleteParagraph" }>;
+
+export function isParagraphTarget(target: ApplyTarget): target is ParagraphTarget {
+  return target.kind === "insertParagraph" || target.kind === "deleteParagraph";
+}
+
+/**
+ * Whether an inserted paragraph's text holds a line break: Word could split it into two paragraphs while the
+ * record names one, so such a paragraph is never inserted (`not_placed`).
+ */
+export function holdsLineBreak(text: string): boolean {
+  return /[\n\r\v\u2028\u2029]/.test(text);
+}
 
 /** The shared contract's types, so the service can save the records Reject this run needs. */
 export type { AppliedRecord, ChangeFingerprint } from "@counsel/shared";
@@ -58,8 +95,9 @@ export type ApplyResult =
 export type RejectReport = { restored: string[]; leftAlone: string[]; unverified: string[]; commentsKept: string[] };
 
 /**
- * A pending suggestion to highlight: the ranges of its `ops` on `baseText`, or its `quote` when it has no ops. When
- * `pid` is gone, the paragraph is found again by `baseText`, nearest `ordinal`.
+ * A pending suggestion to highlight: the ranges of its `ops` on `baseText`, or its `quote` when it has no ops (a
+ * flag, or a paragraph suggestion: in its anchor or in the paragraph to delete). When `pid` is gone, the paragraph is
+ * found again by `baseText`, nearest `ordinal`.
  */
 export type HighlightTarget = { pid: string; baseText: string; ordinal?: number; ops: TextOp[]; quote: string };
 
@@ -90,7 +128,7 @@ export interface WordEditorPort {
  * an edit that can't be moved onto `live`, is a conflict; ranges Word's search can't reach are `not_placed`.
  */
 export function planTarget(
-  target: ApplyTarget,
+  target: TextTarget,
   live: string,
 ): { kind: "write"; ops: TextOp[]; rangeOps: RangeOp[] } | { kind: "conflict" } | { kind: "not_placed" } {
   let ops: TextOp[];

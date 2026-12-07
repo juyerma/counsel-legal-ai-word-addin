@@ -4,7 +4,9 @@
  * effect on `sync()`, in order; reading a property that wasn't loaded and synced throws `PropertyNotLoaded`, and a
  * `ClientResult` has no value until the next sync. Ranges are live: a write moves the ranges after it. Under a
  * tracking mode other than `Off` a write records `Deleted` and `Added` tracked changes and `Paragraph.text` keeps
- * the deleted text; rejecting such a change undoes it. `office-addin-mock` can't model collection paging
+ * the deleted text; rejecting such a change undoes it. Paragraphs can be inserted (only `"Before"` another) and
+ * deleted: a tracked insertion is an `Added` change whose rejection removes the paragraph, and a tracked deletion
+ * leaves the paragraph in place with its text marked deleted. `office-addin-mock` can't model collection paging
  * (`load({ select, top, skip })`), collection items, `ClientResult`s or search results, so it isn't used here.
  */
 
@@ -16,7 +18,8 @@ export type FakeParagraph = {
   canonical?: string;
   styleBuiltIn?: string;
   style?: string;
-  list?: { level: number; listString: string };
+  /** `id`: the list's id (default 1). */
+  list?: { level: number; listString: string; id?: number };
   tableNestingLevel?: number;
   /**
    * Tracked changes that start in this paragraph, in order; `body.getTrackedChanges()` lists them all. A change
@@ -54,9 +57,8 @@ export type FakeWordInit = {
   failOnSync?: number;
   keepWrites?: number;
   /**
-   * Every write (`insertText`, `delete`, `insertComment`, `TrackedChange.reject`, `Comment.delete`) fails at sync
-   * with this Office error code, as in a read-only document. The commands queued before it are kept; the rest of
-   * the batch is dropped.
+   * Every write (each of `FakeWordLog.writes`) fails at sync with this Office error code, as in a read-only
+   * document. The commands queued before it are kept; the rest of the batch is dropped.
    */
   writeError?: string;
   /**
@@ -94,8 +96,13 @@ export type FakeWordLog = {
   /** Every `document.changeTrackingMode` set, in order. */
   trackingModes: string[];
   /**
-   * Writes that reached the document: `insertText`, `delete`, `insertComment`, `TrackedChange.reject` and
-   * `Comment.delete`.
+   * The paragraph writes that reached the document, in order, as `pid.insertParagraph(Before)`, `pid.delete()`,
+   * `pid.style = …`, `pid.styleBuiltIn = …`, `pid.attachToList(listId, level)` and `pid.detachFromList()`.
+   */
+  paragraphCalls: string[];
+  /**
+   * Writes that reached the document: `insertText`, `Range.delete`, `insertComment`, `TrackedChange.reject`,
+   * `Comment.delete` and the paragraph writes in `paragraphCalls`.
    */
   writes: number;
 };
@@ -111,6 +118,8 @@ export type FakeWord = {
   log: FakeWordLog;
   /** The fake's own copy of a paragraph, with every write applied. Throws on an unknown pid. */
   paragraph(pid: string): FakeParagraph;
+  /** The paragraphs' pids, in document order. */
+  pids(): string[];
   comments(): FakeComment[];
   /** Simulates the lawyer replying to a comment. Throws on an unknown comment id. */
   reply(commentId: string, text: string): void;
@@ -120,6 +129,7 @@ type LoadArg = string | string[] | { select?: string | string[]; top?: number; s
 
 const PARAGRAPH_FIELDS = new Set(["uniqueLocalId", "text", "styleBuiltIn", "style", "isListItem", "tableNestingLevel"]);
 const LIST_ITEM_FIELDS = new Set(["level", "listString"]);
+const LIST_FIELDS = new Set(["id"]);
 const RANGE_FIELDS = new Set(["text"]);
 const TRACKED_CHANGE_FIELDS = new Set(["type", "text"]);
 const CONTENT_CONTROL_FIELDS = new Set(["cannotEdit"]);
@@ -151,8 +161,11 @@ type CommentModel = { id: string; text: string; anchor: Anchor; replies: { id: s
 
 type TrackedChangeModel = NonNullable<FakeParagraph["trackedChanges"]>[number];
 
-/** Where a change a write made sits: an insertion's live range, or a deletion's deleted text. */
-type ChangePosition = { anchor: Anchor } | { deletion: Deletion };
+/**
+ * Where a change a write made sits: an insertion's live range, a deletion's deleted text, or a paragraph inserted
+ * whole.
+ */
+type ChangePosition = { anchor: Anchor } | { deletion: Deletion } | { paragraph: FakeParagraph };
 
 function anchorText({ paragraph, start, end }: Anchor): string {
   return canonicalOf(paragraph).slice(start, end);
@@ -185,6 +198,7 @@ class World {
     highlights: [],
     removed: [],
     trackingModes: [],
+    paragraphCalls: [],
     writes: 0,
   };
   /** A copy of `init.paragraphs`, so writes never reach the caller's fixtures. */
@@ -194,6 +208,7 @@ class World {
   readonly #deletions = new Map<FakeParagraph, Deletion[]>();
   readonly #positions = new WeakMap<TrackedChangeModel, ChangePosition>();
   #commentCount = 0;
+  #paragraphCount = 0;
   trackingMode: TrackingMode;
 
   constructor(readonly init: FakeWordInit) {
@@ -261,13 +276,85 @@ class World {
     return inserted;
   }
 
-  /** Rejects `change`, one of `p`'s tracked changes, undoing its text unless `rejectRestoresText` is `false`. */
+  /**
+   * Inserts a paragraph reading `text` before `next`. Like Word, which splits `next` to make room, it takes on
+   * `next`'s style, list and table. Under tracking, its text is an `Added` change.
+   */
+  insertParagraph(next: FakeParagraph, text: string): FakeParagraph {
+    const p: FakeParagraph = { pid: `new${++this.#paragraphCount}`, text };
+    if (next.styleBuiltIn !== undefined) p.styleBuiltIn = next.styleBuiltIn;
+    if (next.style !== undefined) p.style = next.style;
+    if (next.list) p.list = { ...next.list };
+    if (next.tableNestingLevel !== undefined) p.tableNestingLevel = next.tableNestingLevel;
+    this.paragraphs.splice(this.paragraphs.indexOf(next), 0, p);
+    if (this.trackingMode !== "Off") {
+      const change = { type: "Added" as const, text };
+      this.#positions.set(change, { paragraph: p });
+      p.trackedChanges = [change];
+    }
+    this.#paragraphWrite(`${next.pid}.insertParagraph(Before)`);
+    return p;
+  }
+
+  /** Under tracking, the paragraph stays: its whole text becomes a `Deleted` change and its canonical text `""`. */
+  deleteParagraph(p: FakeParagraph): void {
+    if (this.trackingMode === "Off") throw new Error("fake Word: Paragraph.delete() without tracking is not modelled");
+    this.log.paragraphCalls.push(`${p.pid}.delete()`);
+    this.write(p, 0, canonicalOf(p).length, "");
+  }
+
+  /** Sets one of `p`'s style fields; the other follows a paragraph that already has the style, as in Word. */
+  setStyle(p: FakeParagraph, field: "style" | "styleBuiltIn", value: string): void {
+    const other = field === "style" ? "styleBuiltIn" : "style";
+    const like = this.paragraphs.find((q) => q !== p && paragraphField(q, field) === value);
+    p[field] = value;
+    p[other] = like === undefined ? (field === "style" ? "Other" : value) : String(paragraphField(like, other));
+    this.#paragraphWrite(`${p.pid}.${field} = ${value}`);
+  }
+
+  /** Word numbers the item; the fake leaves `listString` empty. */
+  attachToList(p: FakeParagraph, listId: number, level: number): void {
+    // As Word documents: it fails on a paragraph that is already a list item.
+    if (p.list) throw officeError("InvalidArgument", "fake Word: attachToList on a list item");
+    p.list = { id: listId, level, listString: "" };
+    this.#paragraphWrite(`${p.pid}.attachToList(${listId}, ${level})`);
+  }
+
+  detachFromList(p: FakeParagraph): void {
+    delete p.list;
+    this.#paragraphWrite(`${p.pid}.detachFromList()`);
+  }
+
+  #paragraphWrite(call: string): void {
+    this.log.paragraphCalls.push(call);
+    this.log.writes++;
+  }
+
+  /** Removes a paragraph whose insertion was rejected, with the comments on it. */
+  #removeParagraph(p: FakeParagraph): void {
+    if ((p.trackedChanges ?? []).length > 0) {
+      throw new Error("fake Word: rejecting a paragraph's insertion while it holds other changes is not modelled");
+    }
+    this.paragraphs.splice(this.paragraphs.indexOf(p), 1);
+    for (const comment of this.comments.filter((c) => c.anchor.paragraph === p)) {
+      this.comments.splice(this.comments.indexOf(comment), 1);
+    }
+  }
+
+  /**
+   * Rejects `change`, one of `p`'s tracked changes, undoing its text unless `rejectRestoresText` is `false`. A
+   * paragraph's insertion is undone either way: the paragraph is removed.
+   */
   reject(p: FakeParagraph, change: TrackedChangeModel): void {
     const changes = p.trackedChanges ?? [];
     if (!changes.includes(change)) throw officeError("ItemNotFound", "fake Word: the tracked change is gone");
     p.trackedChanges = changes.filter((c) => c !== change);
     this.log.writes++;
     const position = this.#positions.get(change);
+    if (position !== undefined && "paragraph" in position) {
+      this.#removeParagraph(position.paragraph);
+      return;
+    }
     if (position === undefined || this.init.rejectRestoresText === false) return;
     if ("anchor" in position) {
       this.#replace(p, position.anchor.start, position.anchor.end, "", false);
@@ -445,19 +532,50 @@ function paragraphField(p: FakeParagraph, field: string): unknown {
   }
 }
 
+/** A paragraph's list, a null object when it isn't a list item. */
+class FakeList {
+  readonly #loaded = new Loaded("List");
+  #isNull: boolean | undefined;
+
+  constructor(
+    private readonly ctx: Ctx,
+    private readonly paragraph: () => FakeParagraph,
+  ) {}
+
+  load(arg: LoadArg): this {
+    const { select } = this.ctx.parseLoad("List", arg, LIST_FIELDS, false);
+    this.ctx.queue(() => {
+      const list = this.paragraph().list;
+      this.#isNull = list === undefined;
+      if (!list) return;
+      for (const field of select) this.#loaded.set(field, list.id ?? 1);
+    });
+    return this;
+  }
+
+  get isNullObject(): boolean {
+    if (this.#isNull === undefined) throw officeError("PropertyNotLoaded", "List.isNullObject is not loaded");
+    return this.#isNull;
+  }
+
+  get id(): number {
+    return this.#loaded.get("id");
+  }
+}
+
 class FakeListItem {
   readonly #loaded = new Loaded("ListItem");
   #isNull: boolean | undefined;
 
   constructor(
     private readonly ctx: Ctx,
-    private readonly model: FakeParagraph,
+    private readonly paragraph: () => FakeParagraph,
   ) {}
 
   load(arg: LoadArg): this {
     const { select } = this.ctx.parseLoad("ListItem", arg, LIST_ITEM_FIELDS, false);
     this.ctx.queue(() => {
-      const list = this.model.list;
+      const list = this.paragraph().list;
       this.#isNull = list === undefined;
       if (!list) return;
       for (const field of select) this.#loaded.set(field, field === "level" ? list.level : list.listString);
@@ -481,22 +599,52 @@ class FakeListItem {
 
 class FakeParagraphProxy {
   readonly #loaded = new Loaded("Paragraph");
+  #list: FakeList | undefined;
   #listItem: FakeListItem | undefined;
   #parentControl: FakeContentControl | undefined;
+  /** `undefined` until the command that finds or creates the paragraph runs; `null` for a null object. */
+  #model: FakeParagraph | null | undefined;
 
+  /** Without `model`, the paragraph is resolved by the queued command that finds or creates it. */
   constructor(
     private readonly ctx: Ctx,
-    readonly model: FakeParagraph,
-  ) {}
+    model?: FakeParagraph,
+  ) {
+    this.#model = model;
+  }
+
+  /** Called while a sync runs, by the command that finds or creates the paragraph; `null` makes a null object. */
+  resolve(model: FakeParagraph | null): void {
+    this.#model = model;
+  }
+
+  /** The paragraph; using one that is gone from the document throws, as Word fails the sync. */
+  get model(): FakeParagraph {
+    const model = this.#model;
+    if (model === undefined) throw new Error("fake Word: paragraph used before the command that finds it ran");
+    if (model === null) throw new Error("fake Word: using a null paragraph object is not modelled");
+    if (!this.ctx.world.paragraphs.includes(model)) {
+      throw officeError("ItemNotFound", "fake Word: the paragraph is gone");
+    }
+    return model;
+  }
+
+  get isNullObject(): boolean {
+    if (this.#model === undefined) throw officeError("PropertyNotLoaded", "Paragraph.isNullObject is not loaded");
+    return this.#model === null;
+  }
 
   /** Called while a sync runs, for fields a collection load selected (from `source`, which defaults to `model`). */
   setLoaded(fields: string[], source: FakeParagraph = this.model): void {
     for (const field of fields) this.#loaded.set(field, paragraphField(source, field));
   }
 
+  /** On a null object, loads nothing: its fields stay unread. */
   load(arg: LoadArg): this {
     const { select } = this.ctx.parseLoad("Paragraph", arg, PARAGRAPH_FIELDS, false);
-    this.ctx.queue(() => this.setLoaded(select));
+    this.ctx.queue(() => {
+      if (this.#model !== null) this.setLoaded(select);
+    });
     return this;
   }
 
@@ -514,8 +662,16 @@ class FakeParagraphProxy {
     return this.#loaded.get("styleBuiltIn");
   }
 
+  set styleBuiltIn(value: string) {
+    this.ctx.queue(() => this.ctx.world.setStyle(this.model, "styleBuiltIn", value), true);
+  }
+
   get style(): string {
     return this.#loaded.get("style");
+  }
+
+  set style(value: string) {
+    this.ctx.queue(() => this.ctx.world.setStyle(this.model, "style", value), true);
   }
 
   get isListItem(): boolean {
@@ -527,7 +683,48 @@ class FakeParagraphProxy {
   }
 
   get listItemOrNullObject(): FakeListItem {
-    return (this.#listItem ??= new FakeListItem(this.ctx, this.model));
+    return (this.#listItem ??= new FakeListItem(this.ctx, () => this.model));
+  }
+
+  get listOrNullObject(): FakeList {
+    return (this.#list ??= new FakeList(this.ctx, () => this.model));
+  }
+
+  attachToList(listId: number, level: number): void {
+    this.ctx.queue(() => this.ctx.world.attachToList(this.model, listId, level), true);
+  }
+
+  detachFromList(): void {
+    this.ctx.queue(() => this.ctx.world.detachFromList(this.model), true);
+  }
+
+  getNextOrNullObject(): FakeParagraphProxy {
+    return this.#sibling(1);
+  }
+
+  getPreviousOrNullObject(): FakeParagraphProxy {
+    return this.#sibling(-1);
+  }
+
+  #sibling(step: 1 | -1): FakeParagraphProxy {
+    const sibling = new FakeParagraphProxy(this.ctx);
+    this.ctx.queue(() => {
+      const { paragraphs } = this.ctx.world;
+      sibling.resolve(paragraphs[paragraphs.indexOf(this.model) + step] ?? null);
+    });
+    return sibling;
+  }
+
+  /** Only `"Before"` is modelled: on Mac, `"After"` hands this paragraph's id to the new one (probe). */
+  insertParagraph(text: string, location: string): FakeParagraphProxy {
+    if (location !== "Before") throw new Error(`fake Word: insertParagraph "${location}" is not modelled`);
+    const created = new FakeParagraphProxy(this.ctx);
+    this.ctx.queue(() => created.resolve(this.ctx.world.insertParagraph(this.model, text)), true);
+    return created;
+  }
+
+  delete(): void {
+    this.ctx.queue(() => this.ctx.world.deleteParagraph(this.model), true);
   }
 
   getText(options?: unknown): FakeClientResult<string> {
@@ -1124,6 +1321,7 @@ export function createFakeWord(init: FakeWordInit): FakeWord {
     run: run as unknown as typeof Word.run,
     log: world.log,
     paragraph: (pid) => world.paragraph(pid),
+    pids: () => world.paragraphs.map((p) => p.pid),
     comments,
     reply: (commentId, text) => world.reply(commentId, text),
   };
