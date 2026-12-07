@@ -16,7 +16,10 @@ export type HighlightFocus = { runLocalId: string; id: string };
 
 /**
  * What to highlight: the pending suggestions of runs that have stopped streaming, in thread order (in `focused`
- * mode, only the focused one). `key` identifies the set, so a change to it is what calls for a refresh.
+ * mode, only the focused one). An edit's changes are highlighted; a flag or a paragraph suggestion has no ops, so its
+ * quote is (in the anchor, or in the paragraph to delete). Each target carries the suggestion's ordinal, so a
+ * paragraph whose id is gone is found again by its text. `key` identifies the set, so a change to it is what calls
+ * for a refresh.
  */
 export function highlightTargets(
   runs: readonly ThreadRun[],
@@ -31,8 +34,8 @@ export function highlightTargets(
       if (status !== "pending") continue;
       if (mode === "focused" && (focus?.runLocalId !== run.localId || focus.id !== suggestion.id)) continue;
       ids.push(`${run.localId}/${suggestion.id}`);
-      const { pid, baseText, ops, quote } = suggestion;
-      targets.push({ pid, baseText, ops, quote });
+      const { pid, baseText, ordinal, ops, quote } = suggestion;
+      targets.push({ pid, baseText, ordinal, ops, quote });
     }
   }
   return { key: ids.join("\n"), targets };

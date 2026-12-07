@@ -27,12 +27,12 @@ export type SuggestionActions = {
   undoDiscard(runLocalId: string, id: string): void;
   /**
    * Writes the `pending` and `conflict` suggestions among `ids` into the document, in document order; any other is
-   * ignored, so a second click while they are `applying` does nothing. An edit carries the Counsel comment only
-   * `withComment`; a flag always does. `reanchor` moves edits onto text the lawyer changed. Never rejects, and never
-   * leaves a suggestion `applying`.
+   * ignored, so a second click while they are `applying` does nothing. An edit or a paragraph suggestion carries the
+   * Counsel comment only `withComment`; a flag always does. `reanchor` moves edits onto text the lawyer changed. Never
+   * rejects, and never leaves a suggestion `applying`.
    */
   apply(runLocalId: string, ids: string[], opts?: { withComment?: boolean; reanchor?: boolean }): Promise<void>;
-  /** Applies every `pending` suggestion of the run, edits and flags, in document order. */
+  /** Applies every `pending` suggestion of the run, of every kind, in document order. */
   applyAll(runLocalId: string): Promise<void>;
   /**
    * Rejects the changes and comments of the run's `applied` suggestions. Never rejects: when Word fails, the
@@ -41,12 +41,16 @@ export type SuggestionActions = {
    */
   rejectRun(runLocalId: string): Promise<void>;
   /**
-   * Selects the suggestion's target in Word: an applied edit's inserted text, else its quote. When that text is gone
-   * it selects the whole paragraph (`textChanged`), or nothing when the paragraph is gone too (`missing`). Rejects
-   * when Word fails.
+   * Selects the suggestion's target in Word: its quote, or once applied, in the paragraph it was written to, an
+   * edit's inserted text, an inserted paragraph's text (its first 255 characters, as much as Word searches) or a
+   * deleted paragraph whole. When that text is gone it selects the whole paragraph (`textChanged`), or nothing when
+   * the paragraph is gone too (`missing`). Rejects when Word fails.
    */
   show(runLocalId: string, id: string): Promise<CitationOutcome>;
-  /** Copies an edit's paragraph as it would read once applied, or a flag's rationale. Rejects when copying fails. */
+  /**
+   * Copies an edit's paragraph as it would read once applied, a new paragraph's text, a deleted paragraph's text, or a
+   * flag's rationale. Rejects when copying fails.
+   */
   copy(runLocalId: string, id: string): Promise<void>;
   /** The suggestion the lawyer focused in the pane, if any; in `focused` highlight mode only its target is highlighted. */
   focus(runLocalId: string, id: string | undefined): void;
@@ -68,6 +72,8 @@ export const HIGHLIGHT_DEBOUNCE_MS = 150;
 const OFFICE_ERROR_KEY = "suggestion.failed.office_error";
 const REJECT_FAILED_KEY = "suggestions.rejectFailed";
 const REJECT_UNVERIFIED_KEY = "suggestion.rejectUnverified";
+/** The longest text Word's search finds. */
+const WORD_SEARCH_CHARS = 255;
 
 type ItemPatch = Partial<SuggestionItem>;
 
@@ -88,19 +94,62 @@ function commentOf(s: Suggestion): string {
     : t("comment.textWithSource", { note, title: source.title, quote: source.quote });
 }
 
+/** What a paragraph suggestion inserts; the contract requires it on an `insertParagraph`, so it is never missing. */
+function paragraphOf(s: Suggestion): NonNullable<Suggestion["paragraph"]> {
+  if (s.paragraph === undefined) throw new Error(`Suggestion ${s.id} has no paragraph to insert`);
+  return s.paragraph;
+}
+
 function targetFor(s: Suggestion, opts: { withComment?: boolean; reanchor?: boolean }): ApplyTarget {
   const comment = commentOf(s);
-  const { id: suggestionId, pid, baseText } = s;
-  if (s.kind === "flag") return { kind: "flag", suggestionId, pid, baseText, quote: s.quote, comment };
-  return {
-    kind: "edit",
-    suggestionId,
-    pid,
-    baseText,
-    ops: s.ops,
-    mode: opts.reanchor === true ? "reanchor" : "rebase",
-    ...(opts.withComment === true ? { comment } : {}),
-  };
+  const { id: suggestionId, pid, baseText, ordinal } = s;
+  const chosen = opts.withComment === true ? { comment } : {};
+  switch (s.kind) {
+    case "flag":
+      return { kind: "flag", suggestionId, pid, baseText, ordinal, quote: s.quote, comment };
+    case "edit": {
+      const mode = opts.reanchor === true ? "reanchor" : "rebase";
+      return { kind: "edit", suggestionId, pid, baseText, ordinal, ops: s.ops, mode, ...chosen };
+    }
+    case "insertParagraph": {
+      const { position, text } = paragraphOf(s);
+      return { kind: "insertParagraph", suggestionId, pid, baseText, ordinal, position, text, ...chosen };
+    }
+    case "deleteParagraph":
+      return { kind: "deleteParagraph", suggestionId, pid, baseText, ordinal, ...chosen };
+  }
+}
+
+/** Where Show selects, and what: see `SuggestionActions.show`. */
+function showTarget({ suggestion, status, record, appliedOps }: SuggestionItem): { pid: string; quote: string } {
+  const quoted = { pid: suggestion.pid, quote: suggestion.quote };
+  if (status !== "applied") return quoted;
+  const pid = record?.pid ?? suggestion.pid;
+  switch (suggestion.kind) {
+    case "flag":
+      return { pid, quote: suggestion.quote };
+    case "edit":
+      return { pid, quote: appliedOps?.find((op) => op.insert.trim() !== "")?.insert ?? suggestion.quote };
+    case "insertParagraph":
+      // Only the record knows the new paragraph.
+      return record === undefined ? quoted : { pid, quote: paragraphOf(suggestion).text.slice(0, WORD_SEARCH_CHARS) };
+    case "deleteParagraph":
+      return { pid, quote: "" };
+  }
+}
+
+/** What Copy puts on the clipboard: see `SuggestionActions.copy`. */
+function copiedText(s: Suggestion): string {
+  switch (s.kind) {
+    case "flag":
+      return noteOf(s);
+    case "edit":
+      return applyOps(s.baseText, s.ops);
+    case "insertParagraph":
+      return paragraphOf(s).text;
+    case "deleteParagraph":
+      return s.baseText;
+  }
 }
 
 /** What an apply result makes of its suggestion; no result means Word failed before it got to it. */
@@ -312,19 +361,14 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
     async show(runLocalId, id) {
       const item = itemOf(runLocalId, id);
       if (item === undefined) return "missing";
-      const { suggestion } = item;
-      const inserted =
-        item.status === "applied" && suggestion.kind === "edit"
-          ? item.appliedOps?.find((op) => op.insert.trim() !== "")?.insert
-          : undefined;
-      return host.document.selectCitation(suggestion.pid, inserted ?? suggestion.quote);
+      const { pid, quote } = showTarget(item);
+      return host.document.selectCitation(pid, quote);
     },
 
     async copy(runLocalId, id) {
       const item = itemOf(runLocalId, id);
       if (item === undefined) return;
-      const { suggestion } = item;
-      await copyText(suggestion.kind === "edit" ? applyOps(suggestion.baseText, suggestion.ops) : noteOf(suggestion));
+      await copyText(copiedText(item.suggestion));
     },
 
     focus(runLocalId, id) {

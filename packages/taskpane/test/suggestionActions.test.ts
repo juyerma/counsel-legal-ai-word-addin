@@ -10,7 +10,10 @@ import {
   completed,
   conformer,
   deferred,
+  insertSuggestion,
+  lateInterestDelete,
   liabilitySuggestion,
+  noticesInsert,
   paymentSuggestion,
   renewalFlag,
   settle,
@@ -375,6 +378,121 @@ describe("suggestion actions", () => {
 
     await actions.copy(id, "r-s2");
     expect(copySpy).toHaveBeenLastCalledWith("Term Sheet v3 doesn't address renewal.");
+  });
+});
+
+describe("paragraph suggestions", () => {
+  const NOTICES = noticesInsert.paragraph?.text ?? "";
+  const ENTIRE_AGREEMENT = noticesInsert.baseText;
+  const LATE_INTEREST = lateInterestDelete.baseText;
+
+  it("apply sends an insertParagraph target with its ordinal", async () => {
+    const { actions, id, editorApplySpy, item, fake } = await setup({ suggestions: [noticesInsert] });
+
+    await actions.apply(id, ["p-s1"], { withComment: true });
+
+    expect(editorApplySpy.mock.calls[0]?.[0]).toEqual([
+      {
+        kind: "insertParagraph",
+        suggestionId: "p-s1",
+        pid: "nw-30",
+        baseText: ENTIRE_AGREEMENT,
+        ordinal: 29,
+        position: "after",
+        text: NOTICES,
+        comment: "Counsel: Section 10 has no notices clause, which a supply agreement usually has.",
+      },
+    ]);
+    expect(item("p-s1")).toMatchObject({ status: "applied", verified: true });
+    const inserted = item("p-s1").record?.pid ?? "";
+    expect(inserted).not.toBe("nw-30");
+    expect(fake.paragraphText(inserted)).toBe(NOTICES);
+    expect(fake.comments(inserted)).toHaveLength(1);
+  });
+
+  it("apply sends a deleteParagraph target", async () => {
+    const { actions, id, editorApplySpy, statuses, fake } = await setup({
+      suggestions: [lateInterestDelete, paymentSuggestion, renewalFlag],
+    });
+
+    await actions.applyAll(id);
+
+    const targets = editorApplySpy.mock.calls[0]?.[0] ?? [];
+    // Every target carries its suggestion's ordinal, so the editor can find a paragraph again by its text.
+    expect(targets.map((t) => [t.suggestionId, t.ordinal])).toEqual([
+      ["r-s2", 13],
+      ["r-s1", 16],
+      ["p-s2", 17],
+    ]);
+    expect(targets[2]).toEqual({
+      kind: "deleteParagraph",
+      suggestionId: "p-s2",
+      pid: "nw-18",
+      baseText: LATE_INTEREST,
+      ordinal: 17,
+    });
+    expect(statuses()).toEqual(["applied", "applied", "applied"]);
+    expect(fake.paragraphText("nw-18")).toBe("");
+    expect(fake.comments("nw-18")).toEqual([]);
+  });
+
+  it("show selects the inserted paragraph once applied", async () => {
+    const long = insertSuggestion({
+      id: "p-s3",
+      pid: "nw-13",
+      title: "Add a renewal notice",
+      text: "Supplier shall remind Customer of each renewal in writing. ".repeat(6).trim(),
+    });
+    const { actions, id, fake, item } = await setup({ suggestions: [noticesInsert, lateInterestDelete, long] });
+
+    await actions.show(id, "p-s1");
+    expect(fake.lastSelected).toEqual({ pid: "nw-30", quote: noticesInsert.quote });
+    await actions.show(id, "p-s2");
+    expect(fake.lastSelected).toEqual({ pid: "nw-18", quote: lateInterestDelete.quote });
+
+    await actions.applyAll(id);
+    expect(await actions.show(id, "p-s1")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: item("p-s1").record?.pid, quote: NOTICES });
+    // Word searches at most 255 characters.
+    await actions.show(id, "p-s3");
+    expect(fake.lastSelected).toEqual({ pid: item("p-s3").record?.pid, quote: long.paragraph?.text.slice(0, 255) });
+    // A deleted paragraph is shown whole.
+    expect(await actions.show(id, "p-s2")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: "nw-18", quote: null });
+  });
+
+  it("show finds an applied suggestion where it was written, after the paragraph ids changed", async () => {
+    const { actions, id, fake, item } = await setup({ suggestions: [paymentSuggestion] });
+    fake.renumber();
+
+    await actions.apply(id, ["r-s1"]);
+    const written = item("r-s1").record?.pid;
+    expect(written).not.toBe("nw-payment");
+
+    expect(await actions.show(id, "r-s1")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: written, quote: "forty-five" });
+  });
+
+  it("copy copies the new paragraph's text, or the deleted paragraph's", async () => {
+    const { actions, id, copySpy } = await setup({ suggestions: [noticesInsert, lateInterestDelete] });
+
+    await actions.copy(id, "p-s1");
+    expect(copySpy).toHaveBeenLastCalledWith(NOTICES);
+
+    await actions.copy(id, "p-s2");
+    expect(copySpy).toHaveBeenLastCalledWith(LATE_INTEREST);
+  });
+
+  it("pending paragraph suggestions are highlighted by their quote", async () => {
+    const ctx = await setup({ suggestions: [paymentSuggestion, lateInterestDelete, noticesInsert] });
+    await flushDebounce();
+
+    expect(ctx.highlightSpy.mock.calls.at(-1)?.[0]).toEqual([
+      { pid: "nw-payment", baseText: PAYMENT, ordinal: 16, ops: paymentSuggestion.ops, quote: "thirty (30)" },
+      { pid: "nw-18", baseText: LATE_INTEREST, ordinal: 17, ops: [], quote: lateInterestDelete.quote },
+      { pid: "nw-30", baseText: ENTIRE_AGREEMENT, ordinal: 29, ops: [], quote: noticesInsert.quote },
+    ]);
+    expect(ctx.fake.highlights()).toEqual(["thirty", "30", lateInterestDelete.quote, noticesInsert.quote]);
   });
 });
 

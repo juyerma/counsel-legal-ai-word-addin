@@ -1,11 +1,15 @@
 import { Button, makeStyles, mergeClasses, Spinner, Tooltip } from "@fluentui/react-components";
 import {
+  AddSquare16Regular,
   CheckmarkCircle16Filled,
   Delete16Regular,
   Edit16Regular,
   Flag16Regular,
+  SubtractSquare16Regular,
   Warning16Regular,
+  type FluentIcon,
 } from "@fluentui/react-icons";
+import type { RiskTag, Suggestion } from "@counsel/shared";
 import { motion } from "motion/react";
 import { useCallback, useEffect, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import type { SuggestionActions } from "../../thread/suggestionActions";
@@ -13,6 +17,7 @@ import type { SuggestionItem, SuggestionStatus } from "../../thread/threadStore"
 import { hasString, t } from "../../strings/t";
 import { COLLAPSE_S, EASE, enterVariants } from "../../theme/motion";
 import { usePrefersReducedMotion } from "../../theme/reducedMotion";
+import { ParagraphPreview } from "./ParagraphPreview";
 import { RedlinePreview } from "./RedlinePreview";
 
 /** How long "Copied" shows after a copy. */
@@ -151,6 +156,17 @@ function useFlash(ms: number): [boolean, () => void] {
 
 const ONE_LINE: ReadonlySet<SuggestionStatus> = new Set(["discarded", "applied", "rejected"]);
 
+const KIND_ICONS: Record<Suggestion["kind"], FluentIcon> = {
+  edit: Edit16Regular,
+  flag: Flag16Regular,
+  insertParagraph: AddSquare16Regular,
+  deleteParagraph: SubtractSquare16Regular,
+};
+
+/** The suggestion's risk tags; a paragraph deletion always says that it deletes text. */
+const riskTagsOf = ({ kind, riskTags }: Suggestion): RiskTag[] =>
+  kind === "deleteParagraph" && !riskTags.includes("deletion") ? [...riskTags, "deletion"] : riskTags;
+
 /** The message for a `failed` or `blocked` item; Word's generic failure when it has none. */
 const problemKey = (item: SuggestionItem) =>
   item.messageKey !== undefined && hasString(item.messageKey) ? item.messageKey : "suggestion.failed.office_error";
@@ -224,17 +240,20 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
     }
   };
 
-  const kindIcon = suggestion.kind === "flag" ? <Flag16Regular /> : <Edit16Regular />;
+  const KindIcon = KIND_ICONS[suggestion.kind];
   const icon = (
     <span className={styles.icon} aria-hidden="true">
-      {kindIcon}
+      <KindIcon />
     </span>
   );
+  const riskTags = riskTagsOf(suggestion);
   const preview =
     suggestion.kind === "edit" ? (
       <RedlinePreview baseText={suggestion.baseText} ops={suggestion.ops} />
-    ) : (
+    ) : suggestion.kind === "flag" ? (
       <q className={styles.quote}>{suggestion.quote}</q>
+    ) : (
+      <ParagraphPreview suggestion={suggestion} />
     );
   const copyButton = (
     <Button className={styles.button} appearance="secondary" onClick={() => void copy()}>
@@ -304,9 +323,9 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
             <span className={styles.title}>{title}</span>
             {status === "applying" && <Spinner size="extra-tiny" aria-label={t("suggestion.applying")} />}
           </div>
-          {suggestion.riskTags.length > 0 && (
+          {riskTags.length > 0 && (
             <ul className={styles.tags}>
-              {suggestion.riskTags.map((tag) => (
+              {riskTags.map((tag) => (
                 <li key={tag} className={styles.tag}>
                   {t(`risk.${tag}`)}
                 </li>
@@ -340,7 +359,11 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
                   onClick={discard}
                 />
               </Tooltip>
-              {suggestion.kind === "edit" ? (
+              {suggestion.kind === "flag" ? (
+                <Button className={styles.button} appearance="secondary" onClick={(event) => apply(event, {})}>
+                  {t("suggestion.addComment")}
+                </Button>
+              ) : (
                 <>
                   <Button
                     className={styles.button}
@@ -353,10 +376,6 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
                     {t("suggestion.apply")}
                   </Button>
                 </>
-              ) : (
-                <Button className={styles.button} appearance="secondary" onClick={(event) => apply(event, {})}>
-                  {t("suggestion.addComment")}
-                </Button>
               )}
             </div>
           )}
@@ -366,7 +385,7 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
                 {t("suggestion.discard")}
               </Button>
               {copyButton}
-              {/* A flag conflicts when its quote is gone, so it would only conflict again. */}
+              {/* Only an edit moves onto the current text: a flag or a paragraph suggestion would conflict again. */}
               {suggestion.kind === "edit" && (
                 <Button
                   className={styles.button}

@@ -7,7 +7,14 @@ import { SuggestionsCard } from "../src/features/suggestions/SuggestionsCard";
 import type { SuggestionActions } from "../src/thread/suggestionActions";
 import type { SuggestionItem, SuggestionStatus, ThreadRun } from "../src/thread/threadStore";
 import { t } from "../src/strings/t";
-import { editSuggestion, renewalFlag } from "./threadHarness";
+import {
+  deleteSuggestion,
+  editSuggestion,
+  insertSuggestion,
+  lateInterestDelete,
+  noticesInsert,
+  renewalFlag,
+} from "./threadHarness";
 
 const RUN = "local-1";
 
@@ -280,11 +287,114 @@ describe("rows", () => {
 
   test("titles, rationale and previews are text, never markup", () => {
     const markup = "<b>bold</b><img src=x onerror=alert(1)>";
-    renderCard([item(edit("s1", `Title ${markup}`, { rationale: `Why ${markup}` })), item(renewalFlag)]);
+    const markupInsert: Suggestion = {
+      ...noticesInsert,
+      baseText: markup,
+      quote: markup,
+      paragraph: { position: "after", text: markup },
+    };
+    const markupDelete: Suggestion = { ...lateInterestDelete, baseText: markup, quote: markup };
+    renderCard([
+      item(edit("s1", `Title ${markup}`, { rationale: `Why ${markup}` })),
+      item(renewalFlag),
+      item(markupInsert),
+      item(markupDelete),
+    ]);
     const card = screen.getByTestId("suggestions");
     expect(card.textContent).toContain(`Title ${markup}`);
     expect(card.textContent).toContain(`Why ${markup}`);
+    expect(row(markupInsert.id).textContent).toContain(`After “${markup}”${markup}`);
+    expect(row(markupDelete.id).textContent).toContain(markup);
     expect(card.querySelector("b, img")).toBeNull();
+  });
+});
+
+describe("paragraph rows", () => {
+  const NOTICES = noticesInsert.paragraph?.text ?? "";
+  const LATE_INTEREST = lateInterestDelete.baseText;
+  const preview = (id: string) => within(row(id)).getByTestId("paragraph-preview");
+  const marked = (id: string, tag: "ins" | "del") =>
+    [...preview(id).querySelectorAll(tag)].map((el) => el.textContent);
+
+  test("an insert row previews the new paragraph after its anchor", async () => {
+    const before = insertSuggestion({
+      id: "p-s3",
+      pid: "nw-13",
+      title: "Add a term heading",
+      position: "before",
+      text: "Term.",
+      quote: "This Agreement begins on the Effective Date",
+    });
+    const { actions } = renderCard([item(noticesInsert), item(before)]);
+
+    const anchor = "After “This Agreement is the Parties’ entire agreement”";
+    expect(within(preview("p-s1")).getByText(anchor)).toBeTruthy();
+    expect(marked("p-s1", "ins")).toEqual([NOTICES]);
+    expect(within(preview("p-s1")).getByRole("img", { name: `inserted paragraph: ${NOTICES}` })).toBeTruthy();
+    expect(within(preview("p-s3")).getByText("Before “This Agreement begins on the Effective Date”")).toBeTruthy();
+    expect(marked("p-s3", "ins")).toEqual(["Term."]);
+
+    const r = row("p-s1");
+    fireEvent.click(within(r).getByRole("button", { name: "Discard" }));
+    expect(actions.discard).toHaveBeenCalledWith(RUN, "p-s1");
+    fireEvent.click(within(r).getByRole("button", { name: "Apply with comment" }));
+    expect(actions.apply).toHaveBeenLastCalledWith(RUN, ["p-s1"], { withComment: true });
+    fireEvent.click(within(r).getByRole("button", { name: "Apply" }));
+    expect(actions.apply).toHaveBeenLastCalledWith(RUN, ["p-s1"], {});
+    expect(within(r).queryByRole("button", { name: "Add comment" })).toBeNull();
+
+    await settle(() => fireEvent.click(within(r).getByTitle(t("suggestion.showInWord"))));
+    expect(actions.show).toHaveBeenCalledWith(RUN, "p-s1");
+  });
+
+  test("a long paragraph is cut at 240 characters in its preview", () => {
+    const sentence = "Either Party may terminate this Agreement for convenience on written notice. ";
+    const text = `${sentence.repeat(4)}End.`;
+    // The first 240 characters: three sentences of 77 characters, then 9 more, even mid-word.
+    const shown = `${sentence.repeat(3)}Either Pa`;
+    const long = insertSuggestion({ id: "p-s3", pid: "nw-renewal", title: "Add termination", text });
+    const struck = { ...lateInterestDelete, baseText: text, quote: "Either Party" };
+    renderCard([item(long), item(struck)]);
+
+    expect(marked("p-s3", "ins")).toEqual([shown]);
+    expect(preview("p-s3").textContent?.endsWith(`${shown}…`)).toBe(true);
+    expect(within(preview("p-s3")).getByRole("img", { name: `inserted paragraph: ${shown}…` })).toBeTruthy();
+    expect(marked("p-s2", "del")).toEqual([shown]);
+    expect(preview("p-s2").textContent).toBe(`${shown}…`);
+  });
+
+  test("a delete row previews the struck paragraph and says it deletes text", () => {
+    const untagged: Suggestion = {
+      ...deleteSuggestion({ id: "p-s4", pid: "nw-27", title: "Remove the damages exclusion" }),
+      riskTags: [],
+    };
+    const { actions } = renderCard([item(lateInterestDelete), item(untagged)]);
+
+    expect(marked("p-s2", "del")).toEqual([LATE_INTEREST]);
+    expect(marked("p-s2", "ins")).toEqual([]);
+    expect(within(preview("p-s2")).getByRole("img", { name: `deleted paragraph: ${LATE_INTEREST}` })).toBeTruthy();
+    // Said once, whether or not the agent tagged it.
+    expect(within(row("p-s2")).getAllByText("Deletes text")).toHaveLength(1);
+    expect(within(row("p-s4")).getAllByText("Deletes text")).toHaveLength(1);
+
+    const r = row("p-s2");
+    fireEvent.click(within(r).getByRole("button", { name: "Apply with comment" }));
+    expect(actions.apply).toHaveBeenLastCalledWith(RUN, ["p-s2"], { withComment: true });
+    fireEvent.click(within(r).getByRole("button", { name: "Apply" }));
+    expect(actions.apply).toHaveBeenLastCalledWith(RUN, ["p-s2"], {});
+  });
+
+  test("a paragraph suggestion in conflict offers only Discard and Copy", async () => {
+    const { actions } = renderCard([item(noticesInsert, "conflict"), item(lateInterestDelete, "conflict")]);
+
+    for (const id of ["p-s1", "p-s2"]) {
+      const r = row(id);
+      expect(within(r).getByText("This text changed after Counsel read it.")).toBeTruthy();
+      expect(preview(id)).toBeTruthy();
+      expect(within(r).getAllByRole("button").map((b) => b.textContent)).toEqual(["Discard", "Copy"]);
+    }
+    await settle(() => fireEvent.click(within(row("p-s2")).getByRole("button", { name: "Copy" })));
+    expect(actions.copy).toHaveBeenCalledWith(RUN, "p-s2");
   });
 });
 

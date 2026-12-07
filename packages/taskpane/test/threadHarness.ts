@@ -8,13 +8,13 @@ import {
 } from "@counsel/office-gateway";
 import {
   compileQuotedEdit,
+  Suggestion,
   type AgentInfo,
   type LibraryDocSummary,
   type LibrarySearchResult,
   type QuestionEvent,
   type QuestionOption,
   type RunEvent,
-  type Suggestion,
 } from "@counsel/shared";
 import { vi } from "vitest";
 import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
@@ -296,6 +296,54 @@ export function flagSuggestion(init: SuggestionInit & { quote: string }): Sugges
   };
 }
 
+/** A paragraph's first words, at most 120 characters, as the agent quotes a paragraph suggestion's target. */
+function excerptOf(text: string): string {
+  if (text.length <= 120) return text;
+  const cut = text.lastIndexOf(" ", 120);
+  return text.slice(0, cut > 0 ? cut : 120);
+}
+
+/** A new paragraph reading `text` after (or `before`) a Northwind paragraph, quoting the anchor's first words. */
+export function insertSuggestion(
+  init: SuggestionInit & { text: string; position?: "before" | "after"; quote?: string },
+): Suggestion {
+  const baseText = northwindText(init.pid);
+  return Suggestion.parse({
+    id: init.id,
+    runId: "run-1",
+    kind: "insertParagraph",
+    title: init.title,
+    ...(init.rationale === undefined ? {} : { rationale: init.rationale }),
+    risk: "low",
+    riskTags: [],
+    pid: init.pid,
+    ordinal: ordinalOf(init.pid),
+    quote: init.quote ?? excerptOf(baseText),
+    baseText,
+    ops: [],
+    paragraph: { position: init.position ?? "after", text: init.text },
+  });
+}
+
+/** Deleting a Northwind paragraph, quoting its first words. */
+export function deleteSuggestion(init: SuggestionInit & { quote?: string }): Suggestion {
+  const baseText = northwindText(init.pid);
+  return Suggestion.parse({
+    id: init.id,
+    runId: "run-1",
+    kind: "deleteParagraph",
+    title: init.title,
+    ...(init.rationale === undefined ? {} : { rationale: init.rationale }),
+    risk: "high",
+    riskTags: ["deletion"],
+    pid: init.pid,
+    ordinal: ordinalOf(init.pid),
+    quote: init.quote ?? excerptOf(baseText),
+    baseText,
+    ops: [],
+  });
+}
+
 /** The Term Sheet Conformer's three suggestions on the Northwind MSA, in document order. */
 export const paymentSuggestion = editSuggestion({
   id: "r-s1",
@@ -319,6 +367,26 @@ export const liabilitySuggestion = editSuggestion({
   rationale: "Term Sheet v3 caps liability at twelve months' fees.",
   find: "six (6)",
   replace: "twelve (12)",
+});
+
+/** A notices clause after the entire-agreement clause (10.2) of the Northwind MSA. */
+export const noticesInsert = insertSuggestion({
+  id: "p-s1",
+  pid: "nw-30",
+  title: "Add a notices clause",
+  rationale: "Section 10 has no notices clause, which a supply agreement usually has.",
+  text:
+    "Notices under this Agreement must be in writing and are effective when delivered to the address a Party " +
+    "designates for notices.",
+  quote: "This Agreement is the Parties’ entire agreement",
+});
+
+/** Deleting the late payment interest clause (5.3) of the Northwind MSA. */
+export const lateInterestDelete = deleteSuggestion({
+  id: "p-s2",
+  pid: "nw-18",
+  title: "Remove late payment interest",
+  rationale: "The clause bank has no late payment interest on the customer side.",
 });
 
 /**
