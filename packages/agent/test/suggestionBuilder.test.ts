@@ -1,6 +1,12 @@
 import { Suggestion } from "@counsel/shared";
 import { describe, expect, it } from "vitest";
-import { buildEditSuggestion, buildFlagSuggestion } from "../src/edits/suggestionBuilder";
+import {
+  buildDeleteParagraphSuggestion,
+  buildEditSuggestion,
+  buildFlagSuggestion,
+  buildInsertParagraphSuggestion,
+  SOURCE_QUOTE_NOT_FOUND,
+} from "../src/edits/suggestionBuilder";
 import type { LibraryDocument } from "../src/library/library";
 import { paragraph } from "./helpers/snapshots";
 
@@ -151,6 +157,133 @@ describe("buildFlagSuggestion", () => {
     expect(buildFlagSuggestion({ ...flag, quote: "" })).toEqual({ rejected: "quote_not_found" });
     expect(buildFlagSuggestion({ ...flag, source: termSheet, sourceQuote: "Net 30" })).toEqual({
       rejected: "source_quote_not_found",
+    });
+  });
+});
+
+describe("paragraph suggestions", () => {
+  const entireAgreement = paragraph(
+    "nw-30",
+    29,
+    "This Agreement is the Parties’ entire agreement about its subject matter and may be amended only in a writing " +
+      "signed by both Parties.",
+  );
+  const lateInterest = paragraph(
+    "nw-18",
+    17,
+    "Late payments bear interest at one percent (1%) per month or, if less, the highest rate permitted by law.",
+  );
+  const clauseBank: LibraryDocument = {
+    id: "bank",
+    title: "Clause bank",
+    fileName: "Clause bank.docx",
+    type: "clauseBank",
+    text: "Termination for convenience: either Party on ninety (90) days’ written notice.",
+  };
+  const notices = {
+    runId: "run-1",
+    index: 3,
+    paragraph: entireAgreement,
+    title: "Add a notices clause",
+    rationale: "Section 10 has no notices clause.",
+    text: "Notices under this Agreement must be in writing.",
+    position: "after" as const,
+    context: "",
+  };
+  const termination = {
+    ...notices,
+    title: "Add termination for convenience",
+    text: "Either Party may terminate this Agreement for convenience on ninety (90) days’ written notice.",
+    source: clauseBank,
+    sourceQuote: "Termination for convenience: either Party on ninety (90) days’ written notice.",
+  };
+  const removal = {
+    runId: "run-1",
+    index: 4,
+    paragraph: lateInterest,
+    title: "Remove late-payment interest",
+    rationale: "No interest on late payments.",
+    context: "",
+  };
+
+  it("buildInsertParagraphSuggestion quotes the anchor's first words", () => {
+    const suggestion = buildInsertParagraphSuggestion(notices);
+    expect(suggestion).toEqual({
+      id: "run-1-s3",
+      runId: "run-1",
+      kind: "insertParagraph",
+      title: "Add a notices clause",
+      rationale: "Section 10 has no notices clause.",
+      risk: "low",
+      riskTags: [],
+      pid: "nw-30",
+      ordinal: 29,
+      // At most 120 characters, cut before "both".
+      quote:
+        "This Agreement is the Parties’ entire agreement about its subject matter and may be amended only in a " +
+        "writing signed by",
+      baseText: entireAgreement.text,
+      ops: [],
+      paragraph: { position: "after", text: "Notices under this Agreement must be in writing." },
+    });
+    expect(Suggestion.safeParse(suggestion).success).toBe(true);
+    // A short anchor is quoted whole; one with no space in its first 120 characters is cut there.
+    const heading = paragraph("nw-28", 27, "General");
+    expect(buildInsertParagraphSuggestion({ ...notices, paragraph: heading, position: "before" })).toMatchObject({
+      quote: "General",
+      paragraph: { position: "before" },
+    });
+    const unbroken = paragraph("p", 0, "x".repeat(130));
+    expect(buildInsertParagraphSuggestion({ ...notices, paragraph: unbroken })).toMatchObject({
+      quote: "x".repeat(120),
+    });
+  });
+
+  it("an inserted amount the source backs is low risk", () => {
+    expect(buildInsertParagraphSuggestion(termination)).toMatchObject({
+      risk: "low",
+      riskTags: [],
+      sourceQuote: { docId: "bank", title: "Clause bank", quote: termination.sourceQuote },
+    });
+    // Without a source quote, the context has to back "ninety (90)".
+    const uncited = { ...termination, source: undefined, sourceQuote: undefined };
+    expect(buildInsertParagraphSuggestion(uncited)).toMatchObject({ risk: "medium", riskTags: ["amount"] });
+    expect(buildInsertParagraphSuggestion({ ...uncited, context: clauseBank.text })).toMatchObject({ risk: "low" });
+  });
+
+  it("a paragraph delete is high risk and tagged deletion", () => {
+    const suggestion = buildDeleteParagraphSuggestion(removal);
+    expect(suggestion).toEqual({
+      id: "run-1-s4",
+      runId: "run-1",
+      kind: "deleteParagraph",
+      title: "Remove late-payment interest",
+      rationale: "No interest on late payments.",
+      risk: "high",
+      riskTags: ["deletion"],
+      pid: "nw-18",
+      ordinal: 17,
+      quote: lateInterest.text,
+      baseText: lateInterest.text,
+      ops: [],
+    });
+    expect(Suggestion.safeParse(suggestion).success).toBe(true);
+    // However short the paragraph.
+    const reserved = paragraph("p", 0, "Reserved.");
+    expect(buildDeleteParagraphSuggestion({ ...removal, paragraph: reserved })).toMatchObject({
+      risk: "high",
+      riskTags: ["deletion"],
+    });
+  });
+
+  it("a paragraph rule whose source quote is missing is dropped", () => {
+    const missing = { source: clauseBank, sourceQuote: "Late payment interest: none on the customer side." };
+    expect(buildInsertParagraphSuggestion({ ...termination, ...missing })).toEqual({
+      rejected: SOURCE_QUOTE_NOT_FOUND,
+    });
+    expect(buildDeleteParagraphSuggestion({ ...removal, ...missing })).toEqual({ rejected: SOURCE_QUOTE_NOT_FOUND });
+    expect(buildDeleteParagraphSuggestion({ ...removal, sourceQuote: missing.sourceQuote })).toEqual({
+      rejected: SOURCE_QUOTE_NOT_FOUND,
     });
   });
 });

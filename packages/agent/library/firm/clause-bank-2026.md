@@ -38,6 +38,10 @@ Termination for convenience: either Party on ninety (90) days’ written notice.
 Termination for cause: either Party, if the other materially breaches the agreement and doesn’t cure the breach
 within thirty (30) days after written notice describing it.
 
+## Late payment
+
+Late payment interest: none on the customer side.
+
 ## Confidentiality
 
 Each Party keeps the other’s confidential information confidential, uses it only to perform the agreement and

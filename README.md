@@ -144,11 +144,13 @@ send its starter prompt.
   playbook accepts only as a fallback. Without a playbook attached, it asks which one to use, listing Mutual NDA
   playbook first.
 - **Document Review** reads the document on its own terms and needs no source. On the Northwind MSA it defines
-  "Parties" and flags two gaps: an undefined "confidential information" and no notices or assignment clause.
+  "Parties", flags an undefined "confidential information" and drafts a notices clause after the entire-agreement
+  clause.
 - **Clause Benchmarking** compares the key clauses with the firm's clause bank. It asks which clause bank to use
   (pick **Clause bank (2026)**; the 2022 one is superseded) and which side the firm acts for, and its suggestions
-  follow your answers. Skip the clause bank question and it says it needs one; skip the side question and it leaves
-  out the liability cap.
+  follow your answers: it drafts a termination for convenience clause, and for the customer it also deletes the
+  late-payment interest clause. Skip the clause bank question and it says it needs one; skip the side question and
+  it leaves out the side's liability cap and the deletion.
 - **Key Terms Summary** lists the document's key terms, each with a citation chip that selects its paragraph. It
   changes nothing.
 

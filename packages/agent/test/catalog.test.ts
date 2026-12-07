@@ -203,6 +203,49 @@ describe("loadAgentCatalog", () => {
     expect(() => loadAgentCatalog(tmp)).toThrow(/no-replace\.yaml/);
   });
 
+  it("loads paragraph rules", () => {
+    const insert = ["- id: add", "  kind: insertParagraph", "  title: Add a clause", "  match: '^(General)$'"];
+    const remove = ["- id: cut", "  kind: deleteParagraph", "  title: Cut a clause", "  match: '^(Late payments)'"];
+    const rules = [...insert, "  text: A new clause.", "  rationale: Because.", ...remove, "  rationale: Because."];
+    write("paragraphs.yaml", agentYaml("paragraphs", mockBlock(rules)));
+    expect(loadAgentCatalog(tmp).get("paragraphs")?.mock?.rules).toEqual([
+      {
+        id: "add",
+        kind: "insertParagraph",
+        title: "Add a clause",
+        match: "^(General)$",
+        text: "A new clause.",
+        rationale: "Because.",
+      },
+      { id: "cut", kind: "deleteParagraph", title: "Cut a clause", match: "^(Late payments)", rationale: "Because." },
+    ]);
+    const before = [...insert, "  text: A new clause.", "  position: before", "  rationale: Because."];
+    write("paragraphs.yaml", agentYaml("paragraphs", mockBlock(before)));
+    expect(loadAgentCatalog(tmp).get("paragraphs")?.mock?.rules[0]).toMatchObject({ position: "before" });
+  });
+
+  it.each([
+    ["an insert rule without `text`", ["  kind: insertParagraph"], /An insertParagraph rule needs `text`/],
+    ["`text` on an edit rule", ["  replace: y", "  text: A."], /Only an insertParagraph rule takes `text`/],
+    ["`text` on a delete rule", ["  kind: deleteParagraph", "  text: A."], /Only an insertParagraph rule takes `text`/],
+    [
+      "`position` on a flag rule",
+      ["  kind: flag", "  position: after"],
+      /Only an insertParagraph rule takes `position`/,
+    ],
+    [
+      "`replace` on an insert rule",
+      ["  kind: insertParagraph", "  text: A.", "  replace: y"],
+      /Only an edit rule takes `replace`/,
+    ],
+    ["`replace` on a flag rule", ["  kind: flag", "  replace: y"], /Only an edit rule takes `replace`/],
+  ])("%s fails loading with the file name", (_name, lines, message) => {
+    const rule = ["- id: r1", "  title: A rule", "  match: x", "  rationale: Because.", ...lines];
+    write("bad-rule.yaml", agentYaml("bad-rule", mockBlock(rule)));
+    expect(() => loadAgentCatalog(tmp)).toThrow(/bad-rule\.yaml/);
+    expect(() => loadAgentCatalog(tmp)).toThrow(message);
+  });
+
   it("a duplicate agent id fails with both file names", () => {
     write("one.yaml", agentYaml("same"));
     write("two.yaml", agentYaml("same"));

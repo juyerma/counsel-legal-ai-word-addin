@@ -148,6 +148,7 @@ describe("the shipped Library", () => {
     "Variant B (supplier side): fees paid in the six (6) months preceding the claim.",
     "Consequential damages: excluded, except for breaches of confidentiality or indemnification obligations.",
     "Termination for convenience: either Party on ninety (90) days’ written notice.",
+    "Late payment interest: none on the customer side.",
   ];
   const QUOTED: Record<string, string[]> = {
     "northwind-term-sheet-v3": [

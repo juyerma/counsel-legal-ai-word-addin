@@ -15,8 +15,10 @@ import {
   type MockTerm,
 } from "../../catalog/agentCatalog";
 import {
+  buildDeleteParagraphSuggestion,
   buildEditSuggestion,
   buildFlagSuggestion,
+  buildInsertParagraphSuggestion,
   SOURCE_QUOTE_NOT_FOUND,
   type Rejected,
 } from "../../edits/suggestionBuilder";
@@ -205,6 +207,11 @@ function buildRule(
     context: input.context,
   };
   if (rule.kind === "flag") return buildFlagSuggestion({ ...common, quote: match.text });
+  if (rule.kind === "deleteParagraph") return buildDeleteParagraphSuggestion(common);
+  if (rule.kind === "insertParagraph") {
+    if (rule.text === undefined) return { rejected: "no_text" };
+    return buildInsertParagraphSuggestion({ ...common, text: rule.text, position: rule.position ?? "after" });
+  }
   if (rule.replace === undefined) return { rejected: "no_replace" };
   const occurrence = occurrenceAt(match.paragraph.text, match.text, match.offset);
   if (occurrence === undefined) return { rejected: "unaligned_match" };

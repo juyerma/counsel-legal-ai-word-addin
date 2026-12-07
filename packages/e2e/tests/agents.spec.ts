@@ -55,14 +55,14 @@ test("NDA Review applies the playbook to the NDA", async ({ page }) => {
   expect(after.comments).toBe(1);
 });
 
-test("Document Review defines Parties and flags two gaps", async ({ page }) => {
+test("Document Review defines Parties, flags a gap and drafts a notices clause", async ({ page }) => {
   await openPane(page);
   await runAgent(page, "document", "Document Review");
 
   await expect(page.getByTestId("suggestion")).toHaveText([
     /Define “Parties”/,
     /“Confidential information” isn't defined/,
-    /No notices or assignment clause/,
+    /Add a notices clause/,
   ]);
   await expectCompletedWithoutQuestions(page);
 
@@ -90,7 +90,7 @@ test("Clause Benchmarking asks two questions and follows the answers", async ({ 
   await expect(page.getByTestId("suggestion")).toHaveText([
     /Liability cap matches variant B/,
     /Carve confidentiality and indemnity out of the exclusion/,
-    /No termination rights/,
+    /Add termination for convenience/,
   ]);
   await expect(page.getByTestId("run")).toHaveAttribute("data-status", "completed");
   await expect(card).toHaveCount(0);

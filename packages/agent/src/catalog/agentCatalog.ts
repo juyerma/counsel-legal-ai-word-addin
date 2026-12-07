@@ -53,24 +53,35 @@ export type MockQuestion = z.infer<typeof MockQuestion>;
 
 /**
  * `match` is a JS regex source compiled with flag "u". Capture group 1, if present, is the text to change;
- * otherwise the whole match is. With `when`, the rule runs only if the option chosen for that question is one of
- * `options`; a skipped or typed answer chooses none.
+ * otherwise the whole match is. A paragraph rule acts on the first paragraph `match` matches: `insertParagraph` adds
+ * `text` as a new paragraph `position` it (after, by default) and `deleteParagraph` deletes it. With `when`, the rule
+ * runs only if the option chosen for that question is one of `options`; a skipped or typed answer chooses none.
  */
 export const MockRule = z
   .strictObject({
     id: z.string().min(1),
-    kind: z.enum(["edit", "flag"]).default("edit"),
+    kind: z.enum(["edit", "flag", "insertParagraph", "deleteParagraph"]).default("edit"),
     title: z.string().min(1),
     match: z.string().min(1),
     replace: z.string().optional(),
+    text: z.string().min(1).optional(),
+    position: z.enum(["after", "before"]).optional(),
     rationale: z.string(),
     sourceQuote: z.string().optional(),
     when: z.strictObject({ question: z.string().min(1), options: z.array(z.string().min(1)).min(1) }).optional(),
   })
   .superRefine((rule, ctx) => {
     checkRegex(rule.match, ctx);
-    if (rule.kind === "edit" && rule.replace === undefined) {
-      ctx.addIssue({ code: "custom", path: ["replace"], message: "An edit rule needs `replace`." });
+    const issue = (key: "replace" | "text" | "position", message: string): void =>
+      ctx.addIssue({ code: "custom", path: [key], message });
+    if (rule.kind === "edit" && rule.replace === undefined) issue("replace", "An edit rule needs `replace`.");
+    if (rule.kind !== "edit" && rule.replace !== undefined) issue("replace", "Only an edit rule takes `replace`.");
+    if (rule.kind === "insertParagraph" && rule.text === undefined) {
+      issue("text", "An insertParagraph rule needs `text`.");
+    }
+    if (rule.kind !== "insertParagraph") {
+      if (rule.text !== undefined) issue("text", "Only an insertParagraph rule takes `text`.");
+      if (rule.position !== undefined) issue("position", "Only an insertParagraph rule takes `position`.");
     }
   });
 export type MockRule = z.infer<typeof MockRule>;

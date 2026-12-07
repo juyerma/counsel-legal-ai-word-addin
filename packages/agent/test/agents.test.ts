@@ -48,6 +48,7 @@ const appliedText = (suggestion: Suggestion | undefined): string | undefined =>
   suggestion === undefined ? undefined : applyOps(suggestion.baseText, suggestion.ops);
 
 const msa = fixtureSnapshot("northwind-msa");
+const msaText = (pid: string): string => msa.paragraphs.find((p) => p.pid === pid)?.text ?? "";
 const nda = fixtureSnapshot("mutual-nda");
 
 const benchmark = (bank: string, side: QuestionAnswer): Promise<Harness> =>
@@ -149,7 +150,7 @@ describe("NDA Review", () => {
 });
 
 describe("Document Review", () => {
-  it("on the Northwind MSA, defines “Parties” and flags two gaps without asking", async () => {
+  it("on the Northwind MSA, defines “Parties”, flags a gap and drafts a notices clause without asking", async () => {
     const h = await run("document-review", { snapshot: msa });
     expect(ofType(h.events, "question")).toEqual([]);
     expect(doneStepLabels(h.events)).toEqual([
@@ -160,14 +161,26 @@ describe("Document Review", () => {
     expect(summariesOf(h)).toEqual([
       ["Define “Parties”", "edit", "nw-02"],
       ["“Confidential information” isn't defined", "flag", "nw-22"],
-      ["No notices or assignment clause", "flag", "nw-28"],
+      ["Add a notices clause", "insertParagraph", "nw-30"],
     ]);
     const suggestions = suggestionsOf(h);
-    const [parties, confidential, boilerplate] = suggestions;
+    const [parties, confidential, notices] = suggestions;
     expect(parties).toMatchObject({ risk: "low", riskTags: [] });
     expect(appliedText(parties)).toMatch(/Supplier and Customer are each a “Party” and together the “Parties”\.$/u);
     expect(confidential?.quote).toBe("non-public business information");
-    expect(boilerplate?.quote).toBe("General");
+    expect(notices).toMatchObject({
+      risk: "low",
+      riskTags: [],
+      baseText: msaText("nw-30"),
+      ops: [],
+      paragraph: {
+        position: "after",
+        text:
+          "Notices under this Agreement must be in writing and are effective when delivered to the address a Party " +
+          "designates for notices.",
+      },
+    });
+    expect(msaText("nw-30").startsWith(notices?.quote ?? "-")).toBe(true);
     expect(suggestions.some((s) => s.sourceQuote !== undefined)).toBe(false);
     expect(answerOf(h.events)).toBe(
       "I checked the defined terms, the cross-references and the usual clauses. " +
@@ -225,24 +238,43 @@ describe("Clause Benchmarking", () => {
     ]);
   });
 
-  it("for the customer, raises the cap to variant A, carves out the exclusion and flags termination", async () => {
+  it("for the customer, raises the cap, carves out the exclusion, adds termination and removes interest", async () => {
     const h = await benchmark("firm-clause-bank-2026", { optionId: "customer" });
     expect(summariesOf(h)).toEqual([
       ["Cap liability at 12 months' fees (variant A)", "edit", "nw-liability"],
       ["Carve confidentiality and indemnity out of the exclusion", "edit", "nw-27"],
-      ["No termination rights", "flag", "nw-12"],
+      ["Add termination for convenience", "insertParagraph", "nw-renewal"],
+      ["Remove late-payment interest", "deleteParagraph", "nw-18"],
     ]);
     const suggestions = suggestionsOf(h);
-    const [cap, carveOut, termination] = suggestions;
-    expect(suggestions.map((s) => s.risk)).toEqual(["low", "low", "low"]);
+    const [cap, carveOut, termination, interest] = suggestions;
+    // "ninety (90)" in the new clause is backed by the clause bank's quote.
+    expect(suggestions.map((s) => s.risk)).toEqual(["low", "low", "low", "high"]);
     expect(appliedText(cap)).toMatch(/ the fees paid in the twelve \(12\) months preceding the claim\.$/u);
     expect(appliedText(carveOut)).toBe(
       "Neither Party is liable for indirect, incidental or consequential damages or for lost profits, even if " +
         "advised of their possibility, except for breaches of confidentiality or of either Party’s " +
         "indemnification obligations.",
     );
-    expect(termination?.quote).toBe("Term and Renewal");
+    expect(termination).toMatchObject({
+      baseText: msaText("nw-renewal"),
+      paragraph: {
+        position: "after",
+        text:
+          "Either Party may terminate this Agreement for convenience on ninety (90) days’ written notice to the " +
+          "other Party.",
+      },
+      sourceQuote: { quote: "Termination for convenience: either Party on ninety (90) days’ written notice." },
+    });
+    expect(interest).toMatchObject({
+      riskTags: ["deletion"],
+      quote: msaText("nw-18"),
+      baseText: msaText("nw-18"),
+      ops: [],
+      sourceQuote: { quote: "Late payment interest: none on the customer side." },
+    });
     expect(suggestions.map((s) => s.sourceQuote?.docId)).toEqual([
+      "firm-clause-bank-2026",
       "firm-clause-bank-2026",
       "firm-clause-bank-2026",
       "firm-clause-bank-2026",
@@ -259,7 +291,7 @@ describe("Clause Benchmarking", () => {
     expect(summariesOf(h)).toEqual([
       ["Liability cap matches variant B", "flag", "nw-liability"],
       ["Carve confidentiality and indemnity out of the exclusion", "edit", "nw-27"],
-      ["No termination rights", "flag", "nw-12"],
+      ["Add termination for convenience", "insertParagraph", "nw-renewal"],
     ]);
     expect(suggestionsOf(h)[0]).toMatchObject({
       quote: "fees paid in the six (6) months",
@@ -267,12 +299,12 @@ describe("Clause Benchmarking", () => {
     });
   });
 
-  it("skipping the side question leaves out the side's liability cap", async () => {
-    // Counsel never answers for the lawyer: no side, so neither variant's rule runs.
+  it("skipping the side question leaves out the side's liability cap and late-payment interest", async () => {
+    // Counsel never answers for the lawyer: no side, so no side's rule runs.
     const h = await benchmark("firm-clause-bank-2026", { skipped: true });
     expect(summariesOf(h)).toEqual([
       ["Carve confidentiality and indemnity out of the exclusion", "edit", "nw-27"],
-      ["No termination rights", "flag", "nw-12"],
+      ["Add termination for convenience", "insertParagraph", "nw-renewal"],
     ]);
   });
 
@@ -283,7 +315,7 @@ describe("Clause Benchmarking", () => {
     // The 2022 clause bank has no carve-out from the exclusion and no termination for convenience.
     expect(h.logs.map((entry) => entry.details)).toEqual([
       { runId: "run-1", ruleId: "consequential-carve-out", reason: "source_quote_not_found" },
-      { runId: "run-1", ruleId: "termination-missing", reason: "source_quote_not_found" },
+      { runId: "run-1", ruleId: "termination-for-convenience", reason: "source_quote_not_found" },
     ]);
     // One finding: the answer counts nothing, so it never reads "1 clauses".
     expect(answerOf(h.events)).toBe(
@@ -295,6 +327,13 @@ describe("Clause Benchmarking", () => {
   it("with the 2022 clause bank for the customer, says the bank doesn't cover the clauses", async () => {
     const h = await benchmark("firm-clause-bank-2022", { optionId: "customer" });
     expect(suggestionsOf(h)).toEqual([]);
+    // The paragraph rules' dropped quotes count toward the answer as the others' do.
+    expect(h.logs.map((entry) => entry.details.ruleId)).toEqual([
+      "liability-cap-customer",
+      "consequential-carve-out",
+      "termination-for-convenience",
+      "late-payment-interest",
+    ]);
     expect(answerOf(h.events)).toBe(
       "Clause bank 2022.docx doesn't cover what this agent checks. " +
         "Attach the right clause bank from the Library and run again.",

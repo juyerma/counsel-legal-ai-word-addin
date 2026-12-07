@@ -27,8 +27,9 @@ mock:
       title: "“Confidential information” isn't defined"
       match: '(non-public business information)'
       rationale: "Section 7 relies on “non-public business information” without a definition or the usual exclusions (public, already known, independently developed)."
-    - id: missing-boilerplate
-      kind: flag
-      title: No notices or assignment clause
-      match: '^(General)$'
-      rationale: Section 10 has governing law and entire agreement but no notices or assignment clause, which a supply agreement usually has.
+    - id: notices-clause
+      kind: insertParagraph
+      title: Add a notices clause
+      match: '^(This Agreement is the Parties’ entire agreement)'
+      text: Notices under this Agreement must be in writing and are effective when delivered to the address a Party designates for notices.
+      rationale: Section 10 has no notices clause, which a supply agreement usually has.

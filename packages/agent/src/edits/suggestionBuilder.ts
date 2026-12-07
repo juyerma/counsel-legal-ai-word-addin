@@ -92,3 +92,70 @@ export function buildFlagSuggestion(
     ...(sourceQuote === undefined ? {} : { sourceQuote }),
   });
 }
+
+/** The longest a paragraph suggestion's quote of its paragraph gets. */
+const MAX_PARAGRAPH_QUOTE_LENGTH = 120;
+
+/** The text's first words, at most MAX_PARAGRAPH_QUOTE_LENGTH characters; a first word longer than that is cut. */
+function leadingWords(text: string): string {
+  if (text.length <= MAX_PARAGRAPH_QUOTE_LENGTH) return text;
+  // Searches one character past the limit, so a word that ends right at it is kept.
+  const cut = text.slice(0, MAX_PARAGRAPH_QUOTE_LENGTH + 1).search(/\s\S*$/u);
+  const words = cut === -1 ? "" : text.slice(0, cut).trimEnd();
+  return words === "" ? text.slice(0, MAX_PARAGRAPH_QUOTE_LENGTH) : words;
+}
+
+type ParagraphFields = Omit<Suggestion, "kind" | "risk" | "riskTags" | "paragraph" | "sourceQuote">;
+
+/** What every paragraph suggestion has: no ops, and its target paragraph quoted by its first words. */
+function paragraphFields(input: Common & { rationale?: string }): ParagraphFields {
+  const { paragraph } = input;
+  return {
+    id: `${input.runId}-s${input.index}`,
+    runId: input.runId,
+    title: input.title,
+    ...(input.rationale === undefined ? {} : { rationale: input.rationale }),
+    pid: paragraph.pid,
+    ordinal: paragraph.ordinal,
+    quote: leadingWords(paragraph.text),
+    baseText: paragraph.text,
+    ops: [],
+  };
+}
+
+/**
+ * A new paragraph of `text`, `position` the paragraph (its anchor). Its risk is that of inserting `text` into an
+ * empty paragraph, judged as an edit's is: against the source quote it cites, or against `context` when it cites none.
+ */
+export function buildInsertParagraphSuggestion(
+  input: Common & { text: string; position: "after" | "before"; rationale?: string; context: string },
+): Suggestion | Rejected {
+  const sourceQuote = citation(input);
+  if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
+  const backing = sourceQuote === undefined ? input.context : sourceQuote.quote;
+  const ops = [{ start: 0, end: 0, insert: input.text }];
+  const { risk, tags } = classifyRisk({ base: "", ops, context: backing });
+  return checked({
+    ...paragraphFields(input),
+    kind: "insertParagraph",
+    risk,
+    riskTags: tags,
+    paragraph: { position: input.position, text: input.text },
+    ...(sourceQuote === undefined ? {} : { sourceQuote }),
+  });
+}
+
+/** Deletes the whole paragraph: always high risk, however short it is. */
+export function buildDeleteParagraphSuggestion(
+  input: Common & { rationale?: string; context: string },
+): Suggestion | Rejected {
+  const sourceQuote = citation(input);
+  if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
+  return checked({
+    ...paragraphFields(input),
+    kind: "deleteParagraph",
+    risk: "high",
+    riskTags: ["deletion"],
+    ...(sourceQuote === undefined ? {} : { sourceQuote }),
+  });
+}

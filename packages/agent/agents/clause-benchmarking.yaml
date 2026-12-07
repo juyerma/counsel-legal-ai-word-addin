@@ -54,9 +54,19 @@ mock:
       replace: even if advised of their possibility, except for breaches of confidentiality or of either Party’s indemnification obligations.
       rationale: The approved exclusion doesn't cover breaches of confidentiality or indemnification obligations.
       sourceQuote: "Consequential damages: excluded, except for breaches of confidentiality or indemnification obligations."
-    - id: termination-missing
-      kind: flag
-      title: No termination rights
-      match: '^(Term and Renewal)$'
-      rationale: The agreement has no termination for convenience or for cause. The clause bank allows either party to terminate on ninety days' notice.
+    - id: termination-for-convenience
+      kind: insertParagraph
+      title: Add termination for convenience
+      match: '^(This Agreement renews automatically)'
+      text: Either Party may terminate this Agreement for convenience on ninety (90) days’ written notice to the other Party.
+      rationale: The agreement has no termination right. The clause bank's approved variant lets either party terminate on ninety days' notice.
       sourceQuote: "Termination for convenience: either Party on ninety (90) days’ written notice."
+    - id: late-payment-interest
+      kind: deleteParagraph
+      title: Remove late-payment interest
+      when:
+        question: side
+        options: [customer]
+      match: '^(Late payments bear interest)'
+      rationale: The clause bank's customer-side position is no interest on late payments.
+      sourceQuote: "Late payment interest: none on the customer side."
