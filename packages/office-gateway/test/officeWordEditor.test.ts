@@ -1242,6 +1242,35 @@ test("reject this run leaves an inserted paragraph alone when the lawyer replied
   expect(fake.comments()).toMatchObject([{ id: "c1", replies: ["Lawyer: agreed."] }]);
 });
 
+test.each([
+  ["with", { comment: "Counsel: Notify." }, ["Counsel: Notify.", "Lawyer: why?"]],
+  ["without", {}, ["Lawyer: why?"]],
+] as const)(
+  "reject this run leaves an inserted paragraph %s Counsel's comment alone when the lawyer commented on it",
+  async (_, over, texts) => {
+    const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+    const editor = editorFor(fake);
+    const record = applied((await editor.apply([insert(over)]))[0]).record;
+    await fake.run(async (ctx) => {
+      const paragraphs = ctx.document.body.paragraphs.load("uniqueLocalId");
+      await ctx.sync();
+      paragraphs.items.find((p) => p.uniqueLocalId === record.pid)?.getRange("Whole").insertComment("Lawyer: why?");
+      await ctx.sync();
+    });
+    const writes = fake.log.writes;
+    // Rejecting the insertion would remove the paragraph, and the lawyer's comment with it.
+    expect(await editor.rejectRun([record])).toEqual({
+      restored: [],
+      leftAlone: ["i1"],
+      unverified: [],
+      commentsKept: [],
+    });
+    expect(fake.log.writes).toBe(writes);
+    expect(fake.pids()).toEqual(["a", record.pid, "p1"]);
+    expect(fake.comments().map((c) => c.text)).toEqual(texts);
+  },
+);
+
 test("on the web a rejected delete that doesn't restore its text is unverified", async () => {
   const fake = createFakeWord({ paragraphs: [clause(), payment()], rejectRestoresText: false });
   const editor = editorFor(fake);

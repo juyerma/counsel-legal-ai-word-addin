@@ -39,7 +39,7 @@ import {
   type TextTarget,
   type WordEditorPort,
 } from "./editorPort";
-import { applyParagraph, readAfterRemoval, removedByReject } from "./paragraphEdits";
+import { applyParagraph, readAfterRemoval, removedByReject, removesOthersComments } from "./paragraphEdits";
 import type { RangeOp } from "./rangePlan";
 
 /** Targets per `Word.run`; each group is one WriteQueue job. */
@@ -506,7 +506,8 @@ async function rejectBatch(
     ),
   );
   if (found.size === 0) return;
-  const commented = new Set(records.filter((r) => r.commentIds.length > 0).map((r) => r.pid));
+  // An inserted paragraph's comments are all read: rejecting it removes every one of them.
+  const commented = new Set(records.filter((r) => r.commentIds.length > 0 || removedByReject(r)).map((r) => r.pid));
   const reads = queueRejectReads(found, commented, caps);
   await sync();
   for (const [pid, read] of reads) {
@@ -515,7 +516,8 @@ async function rejectBatch(
   }
 
   // 2. Per paragraph, claim the changes of the records whose changes can be told apart from anyone else's; the
-  // rest, and every record in a locked paragraph, are left alone. Load the replies of their comments.
+  // rest, every record in a locked paragraph, and an inserted paragraph holding someone else's comment are left
+  // alone. Load the replies of their comments.
   const candidates: (QueuedReject & { replies: Word.CommentReplyCollection[] })[] = [];
   for (const [pid, read] of reads) {
     const before = state.before.get(pid);
@@ -524,6 +526,7 @@ async function rejectBatch(
     const clear = new Set(unambiguousRecords(before.changes, mine));
     const used = new Set<number>();
     for (const record of mine) {
+      if (removesOthersComments(record, (read.comments?.items ?? []).map((c) => c.id))) continue;
       const claimed = clear.has(record) ? claimChanges(before.changes, record.fingerprints, used) : undefined;
       if (claimed === undefined) continue;
       for (const k of claimed) used.add(k);

@@ -387,6 +387,14 @@ export function removedByReject(record: AppliedRecord): boolean {
 }
 
 /**
+ * Whether rejecting the record would remove a comment that isn't one of its own: `commentIds` are the comments on
+ * its paragraph, and an inserted paragraph goes with all of them, so one the lawyer added there leaves it alone.
+ */
+export function removesOthersComments(record: AppliedRecord, commentIds: string[]): boolean {
+  return removedByReject(record) && commentIds.some((id) => !record.commentIds.includes(id));
+}
+
+/**
  * The canonical text of paragraphs whose insertion was just rejected, found again by their ids now (`ids`: record
  * pid → id), keyed by record pid; one Word removed is absent. Read only after the sync that rejected them, as
  * reading a removed paragraph can fail a sync.

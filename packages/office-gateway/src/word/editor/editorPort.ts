@@ -88,8 +88,8 @@ export type ApplyResult =
  * - `leftAlone`: nothing of it was touched, because its paragraph is gone (its id is gone and its text doesn't find
  *   it alone) or locked, or because one of its changes can't be told apart from someone else's: a change is gone, or
  *   the paragraph holds more or fewer changes with the same type and text than right after the apply or than this
- *   call's records claim. An inserted paragraph whose comment the lawyer replied to is left alone too: rejecting it
- *   would remove the paragraph with the comment and its replies.
+ *   call's records claim. An inserted paragraph that holds a comment the lawyer added, or whose comment the lawyer
+ *   replied to, is left alone too: rejecting it would remove the paragraph with every comment and reply on it.
  * - `commentsKept`: a comment the lawyer replied to was kept (deleting a comment deletes its replies): restored or
  *   unverified with that comment left in place, or an inserted paragraph left alone for it.
  */
