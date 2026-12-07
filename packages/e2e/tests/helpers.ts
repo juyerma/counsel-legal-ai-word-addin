@@ -10,8 +10,20 @@ export type CounselFake = {
   /** Gives every paragraph a new id (`${pid}~r<n>`), as reopening the document does. */
   renumber(): void;
   readonly lastSelected: { pid: string; quote: string | null } | null;
+  /** The document's settings, where the pane keeps its document key. */
+  readonly settings: { get(key: string): string | undefined };
 };
 type FakeWindow = Window & { __counselFake?: CounselFake };
+
+/** A status a saved thread holds for a suggestion, as `@counsel/shared`'s `SavedSuggestionStatus`. */
+export type SavedSuggestionStatus =
+  | "pending"
+  | "applied"
+  | "discarded"
+  | "conflict"
+  | "failed"
+  | "blocked"
+  | "rejected";
 
 /**
  * Opens the pane on the fake Word host: the Northwind MSA, or the Mutual NDA with `"nda"`. The tab keeps the fake
@@ -84,4 +96,104 @@ export async function addFromLibrary(page: Page, query: string, fileName: string
   await add.click();
   await expect(add).toHaveAttribute("aria-pressed", "true");
   await expect(add).toHaveText("Added");
+}
+
+/** Picks `agent` from the composer's @ picker (filtered by `filter`) and sends its starter prompt. */
+export async function runAgent(page: Page, filter: string, agent: string): Promise<void> {
+  await pickFromComposer(page, filter, agent);
+  await expect(page.getByRole("button", { name: `Remove ${agent}` })).toBeVisible();
+  await promptBox(page).press("Enter");
+}
+
+/**
+ * Picks the Term Sheet Conformer from the @ menu, sends its starter prompt, answers which term sheet to use with
+ * Term Sheet v3 and waits for its 3 suggestions.
+ */
+export async function conform(page: Page): Promise<void> {
+  const box = promptBox(page);
+  // Read-only until the agent list loads.
+  await expect(box).toBeEditable();
+  // "@term" would also match Key Terms Summary, which the menu lists first.
+  await box.fill("@conform");
+  await expect(page.getByRole("listbox", { name: "Agents" })).toBeVisible();
+  await box.press("Enter");
+  await expect(box).toHaveValue("Conform this document to the attached term sheet.");
+  await box.press("Enter");
+  await page.getByRole("option", { name: "Term Sheet v3" }).click();
+  await expect(page.getByTestId("suggestion")).toHaveCount(3);
+}
+
+/** Selects Reject this run and confirms it. */
+export async function rejectThisRun(page: Page): Promise<void> {
+  const reject = page.getByRole("button", { name: "Reject this run" });
+  // Disabled while nothing it can reject was applied.
+  await expect(reject).toBeEnabled();
+  await reject.click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  const confirm = dialog.getByRole("button", { name: "Reject", exact: true });
+  await expect(confirm).toBeEnabled();
+  await confirm.click();
+}
+
+/** History, while it shows. */
+function historyPanel(page: Page) {
+  return page.getByRole("region", { name: "History", exact: true });
+}
+
+/** Opens History from the pane's header and waits for its threads to load. */
+export async function openHistory(page: Page): Promise<void> {
+  await page.getByRole("button", { name: "History", exact: true }).click();
+  const history = historyPanel(page);
+  await expect(history).toBeVisible();
+  await expect(history.getByText("Loading threads")).toBeHidden();
+  await expect(history.getByText("Counsel couldn't load your threads.")).toBeHidden();
+}
+
+/** Opens the thread titled `title` from History's "This document", and waits for Threads to show it. */
+export async function openThreadFromHistory(page: Page, title: string): Promise<void> {
+  await page.getByRole("list", { name: "This document" }).getByRole("button", { name: title, exact: true }).click();
+  await expect(historyPanel(page)).toBeHidden();
+  await expect(page.getByRole("heading", { name: title, level: 2 })).toBeVisible();
+}
+
+type SavedThread = { id: string; runs: { suggestions: { status: SavedSuggestionStatus }[] }[] };
+
+/**
+ * Waits until the service holds `expected` as the statuses of the suggestions (every run's, in order) of this
+ * document's one thread titled `threadTitle`, and returns the thread's id. The pane saves each status after the fact,
+ * so a reload must wait for them first.
+ */
+export async function waitForSaved(
+  page: Page,
+  threadTitle: string,
+  expected: SavedSuggestionStatus[],
+): Promise<string> {
+  const docKey = await fake(page, (f) => f.settings.get("counsel.docKey"));
+  if (docKey === undefined) throw new Error("The document has no key: nothing has run on it.");
+  const config = await page.request.get("/config.json");
+  const { apiBase, devToken } = (await config.json()) as { apiBase: string; devToken: string };
+  const get = (path: string) =>
+    page.request.get(`${apiBase}${path}`, { headers: { authorization: `Bearer ${devToken}` } });
+  let id: string | undefined;
+  await expect
+    .poll(
+      async () => {
+        const listed = await get(`/threads?docKey=${encodeURIComponent(docKey)}`);
+        if (!listed.ok()) return `GET /threads answered ${listed.status()}`;
+        const { threads } = (await listed.json()) as { threads: { id: string; title: string }[] };
+        const titled = threads.filter((thread) => thread.title === threadTitle);
+        const [only] = titled;
+        if (only === undefined || titled.length > 1) return `${titled.length} threads titled ${threadTitle}`;
+        const saved = await get(`/threads/${only.id}`);
+        if (!saved.ok()) return `GET /threads/:id answered ${saved.status()}`;
+        const thread = (await saved.json()) as SavedThread;
+        id = thread.id;
+        return thread.runs.flatMap((run) => run.suggestions.map((item) => item.status));
+      },
+      { message: `the saved statuses of "${threadTitle}"` },
+    )
+    .toEqual(expected);
+  if (id === undefined) throw new Error(`No saved thread titled ${threadTitle}`);
+  return id;
 }

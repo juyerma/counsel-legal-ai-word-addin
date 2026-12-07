@@ -1,16 +1,9 @@
 import { expect, test, type Page } from "@playwright/test";
-import { addFromLibrary, documentState, fake, openPane, openTab, pickFromComposer, promptBox, row } from "./helpers";
+import { addFromLibrary, documentState, fake, openPane, openTab, promptBox, row, runAgent } from "./helpers";
 
 /** The question Clause Benchmarking asks without a clause bank attached, and the one it always asks. */
 const CLAUSE_BANK_QUESTION = "Which clause bank should I use?";
 const SIDE_QUESTION = "Which side does the firm act for?";
-
-/** Picks `agent` from the composer's @ picker (filtered by `filter`) and sends its starter prompt. */
-async function runAgent(page: Page, filter: string, agent: string): Promise<void> {
-  await pickFromComposer(page, filter, agent);
-  await expect(page.getByRole("button", { name: `Remove ${agent}` })).toBeVisible();
-  await promptBox(page).press("Enter");
-}
 
 function questionCard(page: Page) {
   return page.getByTestId("question-card");

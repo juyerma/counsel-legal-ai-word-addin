@@ -1,12 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
-import { documentState, fake, openPane, row } from "./helpers";
+import { conform, documentState, fake, openPane, rejectThisRun, row } from "./helpers";
 
 /** The Northwind MSA's payment and liability clauses (`nw-payment`, `nw-liability`) as the fixture has them. */
 const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
 const LIABILITY =
   "Except for breaches of confidentiality, each Party’s total liability under this Agreement shall not exceed " +
   "the fees paid in the six (6) months preceding the claim.";
-const STARTER_PROMPT = "Conform this document to the attached term sheet.";
 
 /** The mock Term Sheet Conformer's suggestions on the Northwind MSA, by their titles. */
 const TITLES = {
@@ -14,24 +13,6 @@ const TITLES = {
   renewal: "Renewal isn't in the term sheet",
   liability: "Cap liability at 12 months' fees",
 } as const;
-
-/**
- * Picks the Term Sheet Conformer from the @ menu, sends its starter prompt, answers which term sheet to use with
- * Term Sheet v3 and waits for its 3 suggestions.
- */
-async function conform(page: Page): Promise<void> {
-  const box = page.getByRole("textbox", { name: "Ask Counsel anything" });
-  // Read-only until the agent list loads.
-  await expect(box).toBeEditable();
-  // "@term" would also match Key Terms Summary, which the menu lists first.
-  await box.fill("@conform");
-  await expect(page.getByRole("listbox", { name: "Agents" })).toBeVisible();
-  await box.press("Enter");
-  await expect(box).toHaveValue(STARTER_PROMPT);
-  await box.press("Enter");
-  await page.getByRole("option", { name: "Term Sheet v3" }).click();
-  await expect(page.getByTestId("suggestion")).toHaveCount(3);
-}
 
 async function runConformer(page: Page): Promise<void> {
   await openPane(page);
@@ -135,12 +116,7 @@ test("reject this run undoes Counsel's changes and keeps the lawyer's edit in th
   const lawyersPayment = "Customer shall pay each undisputed invoice within forty-five (45) days of receipt.";
   await fake(page, (f, text) => f.replaceText("nw-payment", text), lawyersPayment);
 
-  await page.getByRole("button", { name: "Reject this run" }).click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toBeVisible();
-  const confirm = dialog.getByRole("button", { name: "Reject", exact: true });
-  await expect(confirm).toBeEnabled();
-  await confirm.click();
+  await rejectThisRun(page);
 
   // Counsel's change undone around the lawyer's word, which stays.
   await expect(page.locator('[data-testid="suggestion"][data-status="rejected"]')).toHaveCount(3);

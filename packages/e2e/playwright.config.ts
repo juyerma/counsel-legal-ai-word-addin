@@ -1,12 +1,14 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, devices } from "@playwright/test";
+import { E2E_THREADS_DIR } from "./globalSetup";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const paneUrl = "https://localhost:3000";
 
 export default defineConfig({
   testDir: "tests",
+  globalSetup: "./globalSetup.ts",
   forbidOnly: !!process.env.CI,
   reporter: "list",
   use: {
@@ -19,6 +21,9 @@ export default defineConfig({
   webServer: {
     command: "npm run dev:fake",
     cwd: repoRoot,
+    // Playwright adds these to `process.env`. The tests' threads are kept apart from the developer's, and start empty
+    // each run (see globalSetup.ts).
+    env: { COUNSEL_THREADS_DIR: E2E_THREADS_DIR },
     // 404 until the agent has written its dev token and accepts it on /v1/health (a stale token left by a killed
     // agent stays 404), then 200: exactly when the pane can boot.
     url: `${paneUrl}/config.json`,
