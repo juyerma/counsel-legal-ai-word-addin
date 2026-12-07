@@ -14,6 +14,7 @@ describe("loadConfig", () => {
       host: "127.0.0.1",
       port: 4000,
       devTokenFile: path.join(repoRoot, ".counsel", "dev-token"),
+      threadsDir: path.join(repoRoot, ".counsel", "threads"),
       defaultProvider: "mock",
       providers: {},
       paneDisconnectMs: 30000,
@@ -29,6 +30,12 @@ describe("loadConfig", () => {
 
   it("COUNSEL_DEV_TOKEN_FILE overrides the token path", () => {
     expect(loadConfig({ COUNSEL_DEV_TOKEN_FILE: "/x/token" }).devTokenFile).toBe("/x/token");
+  });
+
+  it("COUNSEL_THREADS_DIR overrides the threads directory, relative to the repo root", () => {
+    expect(loadConfig({ COUNSEL_THREADS_DIR: "tmp/threads" }).threadsDir).toBe(path.join(repoRoot, "tmp", "threads"));
+    expect(loadConfig({ COUNSEL_THREADS_DIR: "/x/threads" }).threadsDir).toBe("/x/threads");
+    expect(loadConfig({ COUNSEL_THREADS_DIR: " " }).threadsDir).toBe(path.join(repoRoot, ".counsel", "threads"));
   });
 
   it("a provider entry exists only when its key (and, for Anthropic/OpenAI, its model) is set", () => {

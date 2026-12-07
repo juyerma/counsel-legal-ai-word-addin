@@ -10,6 +10,8 @@ export interface AgentConfig {
   host: "127.0.0.1";
   port: number;
   devTokenFile: string;
+  /** Where saved threads live, one `<id>.json` file each. */
+  threadsDir: string;
   defaultProvider: ProviderId;
   providers: {
     copilot?: { token: string; model?: string };
@@ -59,11 +61,13 @@ export function loadConfig(env: NodeJS.ProcessEnv, overrides: Partial<AgentConfi
   }
 
   const tokenFile = read(env, "COUNSEL_DEV_TOKEN_FILE");
+  const threadsDir = read(env, "COUNSEL_THREADS_DIR");
 
   return {
     host: "127.0.0.1",
     port: 4000,
     devTokenFile: tokenFile ? path.resolve(repoRoot, tokenFile) : path.join(repoRoot, ".counsel", "dev-token"),
+    threadsDir: threadsDir ? path.resolve(repoRoot, threadsDir) : path.join(repoRoot, ".counsel", "threads"),
     defaultProvider: defaultProvider.data,
     providers: readProviders(env),
     paneDisconnectMs: 30_000,
