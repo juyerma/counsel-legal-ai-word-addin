@@ -42,4 +42,5 @@ export {
   type FakeState,
   type FakeWordDocument,
 } from "./fake/fakeWordDocument";
+export { parseFakeState } from "./fake/fakeState";
 export { mutualNda, northwindMsa } from "./fake/fixtures";

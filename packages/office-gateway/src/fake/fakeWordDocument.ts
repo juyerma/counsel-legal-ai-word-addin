@@ -20,7 +20,12 @@ import {
   type TextTarget,
   type WordEditorPort,
 } from "../word/editor/editorPort";
-import { INSERT_SCAN, removedByReject, removesOthersComments } from "../word/editor/paragraphEdits";
+import {
+  INSERT_SCAN,
+  paragraphApplied,
+  removedByReject,
+  removesOthersComments,
+} from "../word/editor/paragraphEdits";
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
 import { refindMissing, type ParagraphWant } from "../word/refind";
@@ -39,12 +44,13 @@ export type FakeParagraph = {
   lockedControl?: boolean;
 };
 export type FakeDocument = { paragraphs: FakeParagraph[] };
-type FakeComment = { id: string; text: string; replies?: string[] };
+export type FakeComment = { id: string; text: string; replies?: string[] };
 
 /**
  * Everything the fake document keeps, as plain data: what a saved document holds, so a fake made from it behaves
  * like the document reopened. `commentCount`, `renumbers` and `inserts` count the comments, renumbers and inserted
- * paragraphs so far, so new ids never repeat one; `settings` are the document's settings.
+ * paragraphs so far, so new ids never repeat one; `settings` are the document's settings. `parseFakeState`
+ * (`fakeState.ts`) reads one back.
  */
 export type FakeState = {
   paragraphs: FakeParagraph[];
@@ -149,37 +155,6 @@ type DeleteTarget = Extract<ParagraphTarget, { kind: "deleteParagraph" }>;
 type Located = FakeParagraph | "ambiguous" | undefined;
 
 const inTable = (p: FakeParagraph | undefined) => (p?.tableNesting ?? 0) > 0;
-
-/**
- * A paragraph target's result, always verified: an insert's record names the new paragraph and reads `""` before; a
- * delete's reads `""` after. `changes`: the paragraph's tracked changes after writing, for the record's `keyCounts`.
- */
-function paragraphApplied(
-  target: ParagraphTarget,
-  pid: string,
-  fingerprints: ChangeFingerprint[],
-  commentIds: string[],
-  changes: ChangeFingerprint[],
-): ApplyResult {
-  const { suggestionId } = target;
-  const inserted = target.kind === "insertParagraph";
-  return {
-    suggestionId,
-    status: "applied",
-    verified: true,
-    appliedOps: [],
-    record: {
-      kind: target.kind,
-      suggestionId,
-      pid,
-      fingerprints,
-      commentIds,
-      preText: inserted ? "" : target.baseText,
-      postText: inserted ? target.text : "",
-      keyCounts: keyCountsOf(fingerprints, changes),
-    },
-  };
-}
 
 /**
  * `doc` is copied, so edits never reach the caller's object (or a shared fixture). With `state`, the document is
@@ -331,7 +306,8 @@ export function createFakeWordDocument(
     if (after) insertedAfter.set(target.pid, created);
     const fingerprints: ChangeFingerprint[] = [{ type: "Added", text: target.text }];
     changes.set(created.pid, [...fingerprints]);
-    return paragraphApplied(target, created.pid, fingerprints, addComment(created.pid, target.comment), fingerprints);
+    const commentIds = addComment(created.pid, target.comment);
+    return paragraphApplied(target, true, created.pid, { fingerprints, commentIds, changes: fingerprints });
   };
 
   /** Deletes a paragraph as a tracked change: it stays, reading `""`, and its old text is a `Deleted` change. */
@@ -344,7 +320,8 @@ export function createFakeWordDocument(
     const fingerprints: ChangeFingerprint[] = [{ type: "Deleted", text: target.baseText }];
     const after = [...(changes.get(p.pid) ?? []), ...fingerprints];
     changes.set(p.pid, after);
-    return paragraphApplied(target, p.pid, fingerprints, addComment(p.pid, target.comment), after);
+    const commentIds = addComment(p.pid, target.comment);
+    return paragraphApplied(target, true, p.pid, { fingerprints, commentIds, changes: after });
   };
 
   return {

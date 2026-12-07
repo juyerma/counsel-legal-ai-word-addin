@@ -8,6 +8,7 @@ import {
   detectCapabilities,
   mutualNda,
   northwindMsa,
+  parseFakeState,
   readOfficeHost,
   WriteQueue,
   type Capabilities,
@@ -18,7 +19,6 @@ import {
   type WordDocumentPort,
   type WordEditorPort,
 } from "@counsel/office-gateway";
-import { ChangeFingerprint } from "@counsel/shared";
 import { z } from "zod";
 import { createSessionStore, type KeyValueStore } from "../platform/storage";
 
@@ -63,39 +63,12 @@ export function isOfficeNotLoaded(error: unknown): boolean {
   return error instanceof CounselError && error.userMessageKey === OFFICE_NOT_LOADED_KEY;
 }
 
-const FakeStateSchema: z.ZodType<FakeState> = z.object({
-  paragraphs: z.array(
-    z.object({
-      pid: z.string(),
-      text: z.string(),
-      styleBuiltIn: z.string().optional(),
-      listLevel: z.number().optional(),
-      listString: z.string().optional(),
-      tableNesting: z.number().optional(),
-      trackedChanges: z.boolean().optional(),
-      lockedControl: z.boolean().optional(),
-    }),
-  ),
-  changes: z.array(z.tuple([z.string(), z.array(ChangeFingerprint)])),
-  comments: z.array(
-    z.tuple([
-      z.string(),
-      z.array(z.object({ id: z.string(), text: z.string(), replies: z.array(z.string()).optional() })),
-    ]),
-  ),
-  commentCount: z.number(),
-  renumbers: z.number(),
-  inserts: z.number(),
-  settings: z.record(z.string(), z.string()),
-});
-
 /** The fake document saved under `key`, or undefined when there is none or it can't be read. */
 function savedFakeState(session: KeyValueStore, key: string): FakeState | undefined {
   const saved = session.get(key);
   if (saved === undefined) return undefined;
   try {
-    const parsed = FakeStateSchema.safeParse(JSON.parse(saved));
-    return parsed.success ? parsed.data : undefined;
+    return parseFakeState(JSON.parse(saved));
   } catch {
     return undefined;
   }

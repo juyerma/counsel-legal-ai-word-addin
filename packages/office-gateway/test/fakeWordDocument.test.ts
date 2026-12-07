@@ -6,6 +6,7 @@ import {
   type FakeState,
   type FakeWordDocument,
 } from "../src/fake/fakeWordDocument";
+import { parseFakeState } from "../src/fake/fakeState";
 import { mutualNda, northwindMsa } from "../src/fake/fixtures";
 import type { ApplyResult, ApplyTarget, HighlightTarget } from "../src/word/editor/editorPort";
 
@@ -544,11 +545,22 @@ test("an insert whose text already follows the anchor is a conflict", async () =
   expect(await before.apply([insert({ position: "before" })])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
 });
 
-test("an insert looks for its text in the 10 paragraphs on its side", async () => {
-  const filler = Array.from({ length: 10 }, (_, i) => payment({ pid: `f${i}` }));
-  const doc = createFakeWordDocument({ paragraphs: [clause(), ...filler, { pid: "x", text: NOTICE }] });
-  expect(await doc.apply([insert()])).toMatchObject([{ status: "applied", record: { pid: "a+1" } }]);
-});
+test.each(["after", "before"] as const)(
+  "an insert looks for its text in the 10 paragraphs %s the anchor, and no further",
+  async (position) => {
+    /** The anchor with its text `distance` paragraphs away on the insert's side. */
+    const textAt = (distance: number) => {
+      const filler = Array.from({ length: distance - 1 }, (_, i) => payment({ pid: `f${i}` }));
+      const side = [...filler, { pid: "x", text: NOTICE }];
+      const paragraphs = position === "after" ? [clause(), ...side] : [...[...side].reverse(), clause()];
+      return createFakeWordDocument({ paragraphs });
+    };
+    expect(await textAt(10).apply([insert({ position })])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+    expect(await textAt(11).apply([insert({ position })])).toMatchObject([
+      { status: "applied", record: { pid: "a+1" } },
+    ]);
+  },
+);
 
 test.each(["after", "before"] as const)(
   "two inserts %s one anchor keep their order in one call; applying them again is two conflicts",
@@ -703,6 +715,50 @@ test("reject this run leaves an inserted paragraph alone when someone else comme
     commentsKept: [],
   });
   expect(reopened.comments("a+1").map((c) => c.text)).toEqual(["Counsel: Notify.", "Lawyer: why?"]);
+});
+
+test("reject this run finds an inserted paragraph whose id changed by its post-apply text", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  const records = (await doc.apply([insert({ comment: "Counsel: Notify." }), remove()])).map(recordOf);
+  doc.renumber();
+  // As in Word's editor, a paragraph is never found again by empty text: the deleted one, reading "", is left alone.
+  expect(await doc.rejectRun(records)).toEqual({
+    restored: ["i1"],
+    leftAlone: ["d1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(await textsOf(doc)).toEqual([
+    ["a~r1", CLAUSE],
+    ["p1~r1", ""],
+  ]);
+});
+
+test("parseFakeState reads back a saved state with every field set, and rejects anything else", () => {
+  const state: FakeState = {
+    paragraphs: [
+      {
+        pid: "a",
+        text: CLAUSE,
+        styleBuiltIn: "ListParagraph",
+        listLevel: 1,
+        listString: "2.1",
+        tableNesting: 1,
+        trackedChanges: true,
+        lockedControl: true,
+      },
+    ],
+    changes: [["a", [{ type: "Added", text: NOTICE }]]],
+    comments: [["a", [{ id: "c1", text: "Counsel: Notify.", replies: ["Lawyer: agreed."] }]]],
+    commentCount: 1,
+    renumbers: 2,
+    inserts: 3,
+    settings: { "counsel.matter": "northwind" },
+  };
+  expect(parseFakeState(JSON.parse(JSON.stringify(state)))).toEqual(state);
+  expect(parseFakeState({ ...state, paragraphs: "not a list" })).toBeUndefined();
+  // Saved before a field was added.
+  expect(parseFakeState({ ...state, inserts: undefined })).toBeUndefined();
 });
 
 test("state() round-trips through createFakeWordDocument", async () => {

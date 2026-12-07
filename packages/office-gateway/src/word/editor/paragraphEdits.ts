@@ -352,7 +352,7 @@ async function recoverParagraph(
  * A paragraph target's result: an insert's record names the new paragraph and reads `""` before; a delete's reads
  * `""` after. `changes`: the paragraph's tracked changes read back after writing, for the record's `keyCounts`.
  */
-function paragraphApplied(
+export function paragraphApplied(
   target: ParagraphTarget,
   verified: boolean,
   pid: string,
