@@ -32,7 +32,8 @@ const NOW = new Date(2026, 11, 6, 12, 0);
 const at = (month: number, day: number, hour: number, minute = 0) => new Date(2026, month, day, hour, minute).toISOString();
 const BUSY = "Finish the current run first.";
 const DELETE_BODY =
-  "It leaves Counsel's history. Changes you applied stay in the document as tracked changes.";
+  "It leaves Counsel's history. Changes you applied stay in the document as tracked changes, and Counsel can no " +
+  "longer reject them for you.";
 
 /** The nth made-up saved thread id. */
 const threadId = (n: number) => `00000000-0000-4000-8000-${String(n).padStart(12, "0")}`;

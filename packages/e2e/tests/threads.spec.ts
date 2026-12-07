@@ -231,7 +231,9 @@ test("deleting a thread removes it from History and leaves the document", async 
   const mine = page.getByRole("list", { name: "This document" });
   await mine.getByRole("button", { name: `Delete ${CONFORMER}`, exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "Delete this thread?" });
-  await expect(dialog).toContainText("Changes you applied stay in the document as tracked changes.");
+  await expect(dialog).toContainText(
+    "Changes you applied stay in the document as tracked changes, and Counsel can no longer reject them for you.",
+  );
   await dialog.getByRole("button", { name: "Delete", exact: true }).click();
 
   await expect(dialog).toBeHidden();

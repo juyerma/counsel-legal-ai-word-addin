@@ -1,6 +1,7 @@
 import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
 import type { RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
+import { t } from "../src/strings/t";
 import { DOC_KEY_SETTING } from "../src/thread/docKey";
 import { createSuggestionActions } from "../src/thread/suggestionActions";
 import { canStartNewThread, openQuestions, type RunStatus } from "../src/thread/threadStore";
@@ -678,6 +679,31 @@ describe("saved threads", () => {
     const docKey = ctx.host.settings.get(DOC_KEY_SETTING);
     expect(docKey).toMatch(UUID);
     expect(createdWith(ctx)).toMatchObject([{ docKey, prompt: "second" }]);
+  });
+
+  it("a run sent into a thread that was deleted fails with its own message and keeps the thread", async () => {
+    const ctx = setupThread();
+    await completeRun(ctx, 1);
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.thread_not_found",
+        message: "Counsel service error thread_not_found (404)",
+        debug: { status: 404, code: "thread_not_found", correlationId: "corr-404" },
+      }),
+    );
+
+    await ctx.store.getState().send({ prompt: "And the renewal?" });
+
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      error: { key: "run.failed.thread_not_found", correlationId: "corr-404" },
+    });
+    expect(t("run.failed.thread_not_found")).toBe(
+      "This thread was deleted, so Counsel can't add to it. Start a new thread to continue.",
+    );
+    expect(ctx.store.getState()).toMatchObject({ threadId: THREAD_ID, serviceLost: false });
+    expect(ctx.store.getState().runs).toHaveLength(2);
   });
 
   it("knownDocKey never makes a key: the saved one, else the document's URL, else none", async () => {
