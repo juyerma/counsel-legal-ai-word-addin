@@ -31,22 +31,22 @@ export function refindByText(paragraphs: RefindParagraph[], want: { text: string
 
 /**
  * Re-finds, by pid, several paragraphs whose ids are gone (`refindByText`). A paragraph is one want's at most: one
- * that `taken` names (found by its id for another want) or that several wants re-find is ambiguous for each of
- * them. Wants found nowhere are absent.
+ * that `taken` names (another want's, found by its id) is never re-found, and one that several wants re-find is
+ * ambiguous for each of them. Wants found nowhere are absent.
  */
 export function refindMissing(
   paragraphs: RefindParagraph[],
   wants: (ParagraphWant & { text: string })[],
   taken: ReadonlySet<string>,
 ): Map<string, Exclude<Refound, { kind: "none" }>> {
-  const refound = wants.map((want) => [want.pid, refindByText(paragraphs, want)] as const);
+  const free = paragraphs.filter((p) => !taken.has(p.key));
+  const refound = wants.map((want) => [want.pid, refindByText(free, want)] as const);
   const claims = new Map<string, number>();
   for (const [, r] of refound) if (r.kind === "found") claims.set(r.key, (claims.get(r.key) ?? 0) + 1);
   const out = new Map<string, Exclude<Refound, { kind: "none" }>>();
   for (const [pid, r] of refound) {
     if (r.kind === "none") continue;
-    const shared = r.kind === "found" && (taken.has(r.key) || (claims.get(r.key) ?? 0) > 1);
-    out.set(pid, shared ? { kind: "ambiguous" } : r);
+    out.set(pid, r.kind === "found" && (claims.get(r.key) ?? 0) > 1 ? { kind: "ambiguous" } : r);
   }
   return out;
 }

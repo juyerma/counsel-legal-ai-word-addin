@@ -85,8 +85,13 @@ export type RelocatedParagraph = LocatedParagraph & { refound: boolean };
 /**
  * Locates each wanted paragraph by its pid (`locateParagraphs`), keyed by that pid. Only when some pids are missing
  * and have text does it page `body.paragraphs` once more, reading every paragraph's canonical text, to find them
- * by it (`refindMissing`: a paragraph another want names, by id or by text, is `"ambiguous"`). A missing pid
- * without text, or whose text is nowhere, is absent. For a pid wanted more than once, its first want counts.
+ * by it (`refindMissing`: a paragraph another want names by its id is never re-found for it, and one that several
+ * re-find is `"ambiguous"`). A missing pid without text, or whose text is nowhere, is absent. For a pid wanted more
+ * than once, its first want counts.
+ *
+ * `others`: wants of the same operation that are located in another batch. They count as wants when re-finding (a
+ * paragraph one of them names by its id is never re-found; one that one of them would re-find is ambiguous) but are
+ * never paged for by id nor returned. One with a pid among `wants` is ignored.
  */
 export async function locateParagraphsOrText(
   ctx: Word.RequestContext,
@@ -94,21 +99,20 @@ export async function locateParagraphsOrText(
   caps: Capabilities,
   wants: ParagraphWant[],
   select: string,
-  pageSize: number = PAGE_SIZE,
+  { others = [], pageSize = PAGE_SIZE }: { others?: ParagraphWant[]; pageSize?: number } = {},
 ): Promise<Map<string, RelocatedParagraph | "ambiguous">> {
-  const byPid = new Map<string, ParagraphWant>();
-  for (const want of wants) if (!byPid.has(want.pid)) byPid.set(want.pid, want);
+  const byPid = firstPerPid(wants);
   const found = await locateParagraphs(ctx, sync, new Set(byPid.keys()), select, pageSize);
   const located = new Map<string, RelocatedParagraph | "ambiguous">(
     [...found].map(([pid, l]) => [pid, { ...l, refound: false }]),
   );
-  const missing = [...byPid.values()].flatMap(({ pid, text, ordinal }) =>
-    found.has(pid) || text === undefined || text === "" ? [] : [{ pid, text, ordinal }],
-  );
+  const missing = withText([...byPid.values()].filter(({ pid }) => !found.has(pid)));
   if (missing.length === 0) return located;
 
+  const elsewhere = [...firstPerPid(others).values()].filter(({ pid }) => !byPid.has(pid));
   // Only the paragraphs reading a wanted text matter, so only those are kept.
-  const texts = new Set(missing.map((w) => w.text));
+  const texts = new Set([...missing, ...withText(elsewhere)].map((w) => w.text));
+  const ids = new Set<string>();
   const candidates = new Map<string, RefindParagraph & LocatedParagraph>();
   await pageParagraphs(ctx, sync, withField(select, "uniqueLocalId"), pageSize, async (items, skip) => {
     const pending = items.map((paragraph, i) => ({
@@ -122,13 +126,29 @@ export async function locateParagraphsOrText(
       check();
       const key = paragraph.uniqueLocalId;
       const read = text();
+      ids.add(key);
       if (texts.has(read)) candidates.set(key, { key, text: read, ordinal, paragraph });
     }
     return true;
   });
-  for (const [pid, r] of refindMissing([...candidates.values()], missing, new Set(found.keys()))) {
+  const named = elsewhere.filter(({ pid }) => ids.has(pid)).map(({ pid }) => pid);
+  const lost = withText(elsewhere.filter(({ pid }) => !ids.has(pid)));
+  const taken = new Set([...found.keys(), ...named]);
+  for (const [pid, r] of refindMissing([...candidates.values()], [...missing, ...lost], taken)) {
+    if (!byPid.has(pid)) continue;
     const c = r.kind === "found" ? candidates.get(r.key) : undefined;
     located.set(pid, c ? { paragraph: c.paragraph, ordinal: c.ordinal, refound: true } : "ambiguous");
   }
   return located;
+}
+
+function firstPerPid(wants: ParagraphWant[]): Map<string, ParagraphWant> {
+  const byPid = new Map<string, ParagraphWant>();
+  for (const want of wants) if (!byPid.has(want.pid)) byPid.set(want.pid, want);
+  return byPid;
+}
+
+/** The wants that can be re-found: those with text. */
+function withText(wants: ParagraphWant[]): (ParagraphWant & { text: string })[] {
+  return wants.flatMap(({ pid, text, ordinal }) => (text === undefined || text === "" ? [] : [{ pid, text, ordinal }]));
 }

@@ -351,6 +351,25 @@ test("after renumber, a clause whose text two paragraphs share is found only whe
   expect(doc.paragraphText("a~r1")).toBe(PAYMENT);
 });
 
+test("after renumber, the fake leaves alone records whose post-apply text two paragraphs read", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [
+      { pid: "a", text: PAYMENT },
+      { pid: "b", text: PAYMENT },
+    ],
+  });
+  const records = (await doc.apply([payTo45({ pid: "a" }), payTo45({ suggestionId: "s2", pid: "b" })])).map(recordOf);
+  doc.renumber();
+  expect(await doc.rejectRun(records)).toEqual({
+    restored: [],
+    leftAlone: ["s1", "s2"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(doc.trackedChanges("a~r1")).toHaveLength(4);
+  expect(doc.trackedChanges("b~r1")).toHaveLength(4);
+});
+
 test("the fake leaves alone records sharing an identical change and keeps a comment with replies", async () => {
   const doc = createFakeWordDocument({
     paragraphs: [

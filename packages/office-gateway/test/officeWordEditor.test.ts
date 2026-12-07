@@ -1,6 +1,7 @@
 import type { TextOp } from "@counsel/shared";
 import { expect, test, vi } from "vitest";
 import type { Capabilities } from "../src/capabilities";
+import { createFakeWordDocument } from "../src/fake/fakeWordDocument";
 import { WriteQueue } from "../src/queue/writeQueue";
 import type {
   AppliedRecord,
@@ -132,6 +133,66 @@ test("a later suggestion for a paragraph found by its text is rebased onto the e
     verified: true,
     record: { pid: "p1~r1", preText: PAYMENT_45, postText: PAYMENT_45.replace("receipt", "the invoice date") },
   });
+});
+
+/** What `apply` reports for `targets`, as `[suggestionId, status]`, from Word's editor and from the fake. */
+async function applyInBoth(paragraphs: { pid: string; text: string }[], targets: ApplyTarget[]) {
+  const word = createFakeWord({ paragraphs });
+  const statuses = (results: ApplyResult[]) => results.map((r) => [r.suggestionId, r.status]);
+  return {
+    word,
+    office: statuses(await editorFor(word).apply(targets)),
+    fake: statuses(await createFakeWordDocument({ paragraphs }).apply(targets)),
+  };
+}
+
+const receipt = (insert: string): TextOp[] => {
+  const at = PAYMENT.indexOf("receipt");
+  return [{ start: at, end: at + 7, insert }];
+};
+
+test("a gone id never re-finds the paragraph a later group's target names, as in the fake", async () => {
+  // Groups [A] and [A2, B]. A and A2's paragraph is gone; the only one reading their text is B's.
+  const { word, office, fake } = await applyInBoth(
+    [{ pid: "q", text: PAYMENT }],
+    [
+      edit({ suggestionId: "A" }),
+      edit({ suggestionId: "A2", ops: receipt("the invoice date") }),
+      edit({ suggestionId: "B", pid: "q", ops: receipt("delivery") }),
+    ],
+  );
+  expect(office).toEqual([
+    ["A", "conflict"],
+    ["A2", "conflict"],
+    ["B", "applied"],
+  ]);
+  expect(fake).toEqual(office);
+  expect(word.paragraph("q")).toMatchObject({
+    canonical: PAYMENT.replace("receipt", "delivery"),
+    trackedChanges: [
+      { type: "Deleted", text: "receipt" },
+      { type: "Added", text: "delivery" },
+    ],
+  });
+});
+
+test("two gone ids that re-find one paragraph are conflicts even in different groups, as in the fake", async () => {
+  // Groups [A] and [A2, C]. A's and C's paragraphs were different ones reading the same text; only x reads it now.
+  const { word, office, fake } = await applyInBoth(
+    [{ pid: "x", text: PAYMENT }],
+    [
+      edit({ suggestionId: "A" }),
+      edit({ suggestionId: "A2", ops: receipt("the invoice date") }),
+      edit({ suggestionId: "C", pid: "p3" }),
+    ],
+  );
+  expect(office).toEqual([
+    ["A", "conflict"],
+    ["A2", "conflict"],
+    ["C", "conflict"],
+  ]);
+  expect(fake).toEqual(office);
+  expect(word.log.writes).toBe(0);
 });
 
 test("a failed write to a paragraph found by its text re-reads it by its new id", async () => {
@@ -521,6 +582,23 @@ test("a failed reject in paragraphs found by their text re-reads them by their n
   });
   expect(fake.paragraph("p1~r1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
   expect(fake.paragraph("p2~r1").canonical).toBe(`Each ${PAYMENT_45}`);
+});
+
+test("rejectRun leaves records alone when two paragraphs read their post-apply text", async () => {
+  const fake = createFakeWord({
+    paragraphs: [
+      { pid: "x", text: PAYMENT_45, trackedChanges: FINGERPRINTS },
+      { pid: "y", text: PAYMENT_45, trackedChanges: FINGERPRINTS },
+    ],
+  });
+  expect(await editorFor(fake).rejectRun([record({ pid: "gone" })])).toEqual({
+    restored: [],
+    leftAlone: ["s1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.log.writes).toBe(0);
+  expect(fake.paragraph("x").trackedChanges).toEqual(FINGERPRINTS);
 });
 
 test("rejecting two suggestions in one paragraph restores the text before both", async () => {

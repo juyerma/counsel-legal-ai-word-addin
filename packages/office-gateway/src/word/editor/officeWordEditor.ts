@@ -68,6 +68,13 @@ type Write = {
 
 type GroupState = { results: (ApplyResult | undefined)[]; userMode?: TrackingMode; writes?: Write[] };
 
+/** What the groups of one `apply` call share. */
+type ApplyCall = {
+  targets: ApplyTarget[];
+  /** A target's pid → the id its paragraph was found again under by its text, so later groups find it by id. */
+  moved: Map<string, string>;
+};
+
 const NBSP = "\u00a0";
 /** Codes Word reports for a write to a document the user can't edit. */
 const READ_ONLY_CODES = new Set(["AccessDenied", "InvalidOperation"]);
@@ -80,11 +87,10 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
     queue.read(label, () => runWord(label, fn, runDeps));
   return {
     async apply(targets) {
-      // The ids paragraphs were found again under by their text, so a later group finds them by id.
-      const moved = new Map<string, string>();
+      const call: ApplyCall = { targets, moved: new Map() };
       const results = await Promise.all(
         groupTargets(targets).map((group) =>
-          queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, caps, runDeps, moved) }),
+          queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, call, caps, runDeps) }),
         ),
       );
       return results.flat();
@@ -125,19 +131,16 @@ function groupTargets(targets: ApplyTarget[]): ApplyTarget[][] {
   return groups;
 }
 
-/**
- * Applies one group in one `Word.run`; if a sync fails once writing has started, re-reads what landed. `moved` maps
- * a target's pid to the id its paragraph was found again under, and gains the group's.
- */
+/** Applies one group in one `Word.run`; if a sync fails once writing has started, re-reads what landed. */
 async function applyGroup(
   group: ApplyTarget[],
+  call: ApplyCall,
   caps: Capabilities,
   runDeps: RunWordDeps,
-  moved: Map<string, string>,
 ): Promise<ApplyResult[]> {
   const state: GroupState = { results: group.map(() => undefined) };
   try {
-    await runWord("apply", (ctx, sync) => applyBatch(ctx, sync, group, caps, state, moved), runDeps);
+    await runWord("apply", (ctx, sync) => applyBatch(ctx, sync, group, call, caps, state), runDeps);
   } catch (e) {
     if (state.writes !== undefined) {
       const { writes, userMode } = state;
@@ -155,25 +158,32 @@ async function applyBatch(
   ctx: Word.RequestContext,
   sync: Sync,
   group: ApplyTarget[],
+  call: ApplyCall,
   caps: Capabilities,
   state: GroupState,
-  moved: Map<string, string>,
 ): Promise<void> {
-  // 1. Locate the paragraphs (by id, else by their text) and read their text, lock, tracked changes and comments,
-  // and the user's tracking mode. A paragraph not found, or not told apart from another, is a conflict.
-  const pidOf = (target: ApplyTarget) => moved.get(target.pid) ?? target.pid;
-  const wants = group.map((t) => ({ pid: pidOf(t), text: t.baseText, ordinal: t.ordinal }));
-  const found = await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId");
+  // 1. Locate the paragraphs (by id, else by their text, counting the call's other targets) and read their text,
+  // lock, tracked changes and comments, and the user's tracking mode. A paragraph not found, or not told apart from
+  // another, is a conflict.
+  const { moved } = call;
+  const wantOf = (t: ApplyTarget) => ({ pid: moved.get(t.pid) ?? t.pid, text: t.baseText, ordinal: t.ordinal });
+  const others = call.targets.filter((t) => !group.includes(t)).map(wantOf);
+  const found = await locateParagraphsOrText(ctx, sync, caps, group.map(wantOf), "uniqueLocalId", { others });
   const doc = ctx.document;
   doc.load("changeTrackingMode");
+  // A group writes each paragraph once (`groupTargets`); a second target reaching one is a conflict.
+  const claimed = new Set<string>();
   const reads = group.map((target) => {
-    const located = found.get(pidOf(target));
+    const located = found.get(wantOf(target).pid);
     if (located === undefined || located === "ambiguous") return undefined;
     const { paragraph } = located;
-    if (located.refound) moved.set(target.pid, paragraph.uniqueLocalId);
+    const pid = paragraph.uniqueLocalId;
+    if (claimed.has(pid)) return undefined;
+    claimed.add(pid);
+    if (located.refound) moved.set(target.pid, pid);
     return {
       paragraph,
-      pid: paragraph.uniqueLocalId,
+      pid,
       check: queueIdentityCheck(located),
       text: queueCanonicalText(paragraph, caps),
       control: paragraph.parentContentControlOrNullObject.load("cannotEdit"),

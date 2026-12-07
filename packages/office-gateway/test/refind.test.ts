@@ -31,10 +31,14 @@ test("empty text is never found", () => {
 
 const para = (pid: string, text: string): FakeParagraph => ({ pid, text });
 
-async function locate(init: FakeWordInit, wants: ParagraphWant[], pageSize?: number) {
+async function locate(
+  init: FakeWordInit,
+  wants: ParagraphWant[],
+  opts: { pageSize?: number; others?: ParagraphWant[] } = {},
+) {
   const fake = createFakeWord(init);
   const found = await fake.run(async (ctx) => {
-    const located = await locateParagraphsOrText(ctx, () => ctx.sync(), wordCaps(), wants, "uniqueLocalId", pageSize);
+    const located = await locateParagraphsOrText(ctx, () => ctx.sync(), wordCaps(), wants, "uniqueLocalId", opts);
     return new Map(
       [...located].map(([pid, l]) => [
         pid,
@@ -77,36 +81,66 @@ test("a missing id without text never pages again", async () => {
   expect(log.syncs).toBe(1);
 });
 
-test("a paragraph another want already names is ambiguous", async () => {
-  const paragraphs = [para("a", "Net 45."), para("b", "Net 60."), para("c", "Net 90.")];
+test("a paragraph another want names by its id is never re-found; one two wants re-find is ambiguous", async () => {
+  const paragraphs = [para("a", "Net 45."), para("b", "Net 60."), para("c", "Net 90."), para("d", "Net 90.")];
   const { found } = await locate({ paragraphs }, [
     { pid: "a", text: "Net 45." },
-    // Re-finds a, which is the first want's paragraph.
+    { pid: "c", text: "Net 90." },
+    // Only a reads it, and a is the first want's.
     { pid: "gone1", text: "Net 45." },
     // Both re-find b.
     { pid: "gone2", text: "Net 60." },
     { pid: "gone3", text: "Net 60." },
-    { pid: "gone4", text: "Net 90." },
+    // c is nearer, but it is the second want's.
+    { pid: "gone4", text: "Net 90.", ordinal: 2 },
   ]);
   expect(found).toEqual(
     new Map<string, unknown>([
       ["a", { id: "a", ordinal: 0, refound: false }],
-      ["gone1", "ambiguous"],
+      ["c", { id: "c", ordinal: 2, refound: false }],
       ["gone2", "ambiguous"],
       ["gone3", "ambiguous"],
-      ["gone4", { id: "c", ordinal: 2, refound: true }],
+      ["gone4", { id: "d", ordinal: 3, refound: true }],
     ]),
   );
 });
 
+test("wants located elsewhere count: what they name is never re-found, what they re-find is ambiguous", async () => {
+  const paragraphs = [para("q", "Net 45."), para("y", "Net 60."), para("z", "Net 90.")];
+  const { found, log } = await locate(
+    { paragraphs },
+    [
+      { pid: "gone1", text: "Net 45." },
+      { pid: "gone2", text: "Net 60." },
+      { pid: "gone4", text: "Net 90." },
+    ],
+    {
+      others: [
+        { pid: "q", text: "Net 30." },
+        { pid: "gone3", text: "Net 60." },
+        // The same pid as a want: the want counts.
+        { pid: "gone4", text: "Net 90." },
+      ],
+    },
+  );
+  expect(found).toEqual(
+    new Map<string, unknown>([
+      ["gone2", "ambiguous"],
+      ["gone4", { id: "z", ordinal: 2, refound: true }],
+    ]),
+  );
+  // Never paged for by id: one page for the wants' ids, then one to load and one to read the text.
+  expect(log.syncs).toBe(3);
+});
+
 test("re-finding pages through the whole document and checks each paragraph's identity", async () => {
   const paragraphs = Array.from({ length: 5 }, (_, i) => para(`n${i}`, `Paragraph ${i}.`));
-  const healthy = await locate({ paragraphs }, [{ pid: "gone", text: "Paragraph 3.", ordinal: 3 }], 2);
+  const healthy = await locate({ paragraphs }, [{ pid: "gone", text: "Paragraph 3.", ordinal: 3 }], { pageSize: 2 });
   expect(healthy.found).toEqual(new Map([["gone", { id: "n3", ordinal: 3, refound: true }]]));
   // Three pages by id, then three pages of two syncs each.
   expect(healthy.log.syncs).toBe(9);
 
   await expect(
-    locate({ paragraphs, relativeSkipIndexes: true }, [{ pid: "gone", text: "Paragraph 3." }], 2),
+    locate({ paragraphs, relativeSkipIndexes: true }, [{ pid: "gone", text: "Paragraph 3." }], { pageSize: 2 }),
   ).rejects.toMatchObject({ officeCode: "ParagraphIndexMismatch" });
 });
