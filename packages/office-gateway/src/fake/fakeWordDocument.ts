@@ -30,6 +30,7 @@ import {
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
 import { canRefind, refindMissing, type ParagraphWant } from "../word/refind";
+import { escapeWordSearch, WORD_SEARCH_MAX } from "../word/searchEscape";
 
 export type FakeParagraph = {
   pid: string;
@@ -69,10 +70,10 @@ export type FakeState = {
  * it makes, for tests to inspect. An inserted paragraph gets the pid `${anchorPid}+<n>`, where n counts the
  * paragraphs this document has inserted; a deleted one stays, reading `""`. `rejectRun` decides which records it may
  * touch and keeps comments with replies as Word's editor does, removes an inserted paragraph, and always restores
- * the text (as on Mac); `highlight` records the texts it would highlight. Like Word's editor, `apply`, `rejectRun`
- * and `highlight` find a paragraph whose pid is gone by its text, and `rejectRun` a paragraph it deleted by its
- * `Deleted` changes' text. Every change to the document, its comments or its settings is reported to `onChange` with
- * the new `state()`.
+ * the text (as on Mac); `highlight` records the texts it would highlight. Like Word's editor and document, `apply`,
+ * `rejectRun`, `highlight` and `selectCitation` find a paragraph whose pid is gone by its text, or one it deleted by
+ * its `Deleted` changes' text; a citation without text to find it by is selected where its quote is the only match.
+ * Every change to the document, its comments or its settings is reported to `onChange` with the new `state()`.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -327,6 +328,23 @@ export function createFakeWordDocument(
     return paragraphApplied(target, true, created.pid, { fingerprints, commentIds, changes: fingerprints });
   };
 
+  /**
+   * Selects `quote` where it is the body's only match, as Word's document does for a citation whose paragraph is
+   * gone; `missing` when it has none or several, or is longer than Word searches.
+   */
+  const selectOnlyMatch = (quote: string): CitationOutcome => {
+    if (quote.length === 0 || escapeWordSearch(quote).length > WORD_SEARCH_MAX) return "missing";
+    const hits = paragraphs.flatMap((p) => {
+      const found: FakeParagraph[] = [];
+      for (let at = p.text.indexOf(quote); at >= 0; at = p.text.indexOf(quote, at + quote.length)) found.push(p);
+      return found;
+    });
+    const [only] = hits;
+    if (only === undefined || hits.length > 1) return "missing";
+    lastSelected = { pid: only.pid, quote };
+    return "selected";
+  };
+
   /** Deletes a paragraph as a tracked change: it stays, reading `""`, and its old text is a `Deleted` change. */
   const applyDelete = (target: DeleteTarget, p: Located): ApplyResult => {
     const { suggestionId } = target;
@@ -511,16 +529,16 @@ export function createFakeWordDocument(
         };
       }),
 
-    selectCitation: (pid, quote) =>
+    selectCitation: (pid, quote, want) =>
       call((): CitationOutcome => {
-        const p = find(pid);
-        if (!p) return "missing";
+        const p = locate([{ pid, ...want }]).get(pid);
+        if (p === undefined || p === "ambiguous") return want === undefined ? selectOnlyMatch(quote) : "missing";
         if (quote.length > 0 && p.text.includes(quote)) {
-          lastSelected = { pid, quote };
+          lastSelected = { pid: p.pid, quote };
           return "selected";
         }
         // The quote is gone: show the whole paragraph instead.
-        lastSelected = { pid, quote: null };
+        lastSelected = { pid: p.pid, quote: null };
         return quote.length === 0 ? "selected" : "textChanged";
       }),
   };

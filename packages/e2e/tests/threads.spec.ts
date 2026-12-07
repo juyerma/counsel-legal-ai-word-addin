@@ -171,6 +171,29 @@ test("after the ids change, Apply finds the clause by its text", async ({ page }
   });
 });
 
+test("after the ids change, Show on a restored pending suggestion selects its clause", async ({ page }) => {
+  await openPane(page);
+  await conform(page);
+  await waitForSaved(page, CONFORMER, ["pending", "pending", "pending"]);
+
+  await fake(page, (f) => f.renumber());
+  await page.reload();
+  // The lawyer has since written the quote elsewhere too: only the clause's own text tells where it is.
+  await fake(page, (f) =>
+    f.replaceText("nw-16~r1", `${f.paragraphText("nw-16~r1")} Credits are due within thirty (30) days.`),
+  );
+  await openHistory(page);
+  await openThreadFromHistory(page, CONFORMER);
+  const payment = row(page, "Payment terms to Net 45");
+  await payment.getByTitle("Show in Word").click();
+
+  await expect
+    .poll(() => fake(page, (f) => f.lastSelected))
+    .toEqual({ pid: "nw-payment~r1", quote: "thirty (30)" });
+  await expect(payment.getByText("Counsel can't find this text in the document now.")).toHaveCount(0);
+  await expect(payment.getByText("This text has changed since the answer")).toHaveCount(0);
+});
+
 test("after a reopen that changes the ids, Reject this run restores the whole run, the deleted clause too", async ({
   page,
 }) => {

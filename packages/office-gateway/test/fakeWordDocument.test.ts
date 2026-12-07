@@ -32,6 +32,31 @@ test("deleteParagraph removes the paragraph and later ordinals shift down", asyn
   expect(await doc.selectCitation(deleted.pid, deleted.text)).toBe("missing");
 });
 
+test("selectCitation finds a paragraph whose id changed by the text it wants, or a citation by its quote alone", async () => {
+  const doc = createFakeWordDocument(mutualNda);
+  doc.renumber();
+  const terms = "means any non-public";
+  const definition = mutualNda.paragraphs.find((p) => p.pid === "nda-05")?.text ?? "";
+
+  expect(await doc.selectCitation("nda-05", terms, { text: definition, ordinal: 4 })).toBe("selected");
+  expect(doc.lastSelected).toEqual({ pid: "nda-05~r1", quote: terms });
+  expect(await doc.selectCitation("nda-05", terms, { text: "Gone." })).toBe("missing");
+
+  // A citation has no text to find its paragraph by: its quote is, when the body has it once.
+  expect(await doc.selectCitation("nda-05", terms)).toBe("selected");
+  expect(doc.lastSelected).toEqual({ pid: "nda-05~r1", quote: terms });
+  expect(await doc.selectCitation("nda-05", "Receiving Party")).toBe("missing");
+  expect(await doc.selectCitation("nda-05", `${definition} ${"x".repeat(255)}`)).toBe("missing");
+});
+
+test("selectCitation shows a paragraph Counsel deleted, found by its deleted text", async () => {
+  const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
+  await doc.apply([remove()]);
+  doc.renumber();
+  expect(await doc.selectCitation("p1", "", { deletedText: PAYMENT, ordinal: 1 })).toBe("selected");
+  expect(doc.lastSelected).toEqual({ pid: "p1~r1", quote: null });
+});
+
 test("replaceText changes the snapshot text and never the shared fixture", async () => {
   const doc = createFakeWordDocument(mutualNda);
   const pid = mutualNda.paragraphs[4]?.pid ?? "";

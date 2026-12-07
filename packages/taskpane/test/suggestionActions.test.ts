@@ -473,6 +473,29 @@ describe("paragraph suggestions", () => {
     expect(fake.lastSelected).toEqual({ pid: written, quote: "forty-five" });
   });
 
+  it("show finds each suggestion's paragraph by its text after the ids changed, applied or not", async () => {
+    const { actions, id, fake, item } = await setup({
+      suggestions: [paymentSuggestion, lateInterestDelete, noticesInsert],
+    });
+    fake.renumber();
+    expect(await actions.show(id, "r-s1")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: "nw-payment~r1", quote: "thirty (30)" });
+    expect(await actions.show(id, "p-s2")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: "nw-18~r1", quote: lateInterestDelete.quote });
+
+    await actions.applyAll(id);
+    const inserted = item("p-s1").record?.pid ?? "";
+    fake.renumber();
+
+    expect(await actions.show(id, "r-s1")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: "nw-payment~r1~r2", quote: "forty-five" });
+    expect(await actions.show(id, "p-s1")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: `${inserted}~r2`, quote: NOTICES });
+    // The deleted paragraph reads "": it is found by its deleted text, and shown whole.
+    expect(await actions.show(id, "p-s2")).toBe("selected");
+    expect(fake.lastSelected).toEqual({ pid: "nw-18~r1~r2", quote: null });
+  });
+
   it("Reject this run finds a paragraph Counsel deleted after the ids changed, near its suggestion's ordinal", async () => {
     const { actions, id, fake, status } = await setup({ suggestions: [lateInterestDelete, paymentSuggestion] });
     await actions.applyAll(id);

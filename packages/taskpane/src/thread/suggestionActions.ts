@@ -1,9 +1,11 @@
-import type {
-  ApplyResult,
-  ApplyTarget,
-  CitationOutcome,
-  HighlightTarget,
-  RejectReport,
+import {
+  wantForRecords,
+  type ApplyResult,
+  type ApplyTarget,
+  type CitationOutcome,
+  type HighlightTarget,
+  type RefindBy,
+  type RejectReport,
 } from "@counsel/office-gateway";
 import { applyOps, type Suggestion } from "@counsel/shared";
 import type { StoreApi } from "zustand/vanilla";
@@ -43,8 +45,10 @@ export type SuggestionActions = {
   /**
    * Selects the suggestion's target in Word: its quote, or once applied, in the paragraph it was written to, an
    * edit's inserted text, an inserted paragraph's text (its first 255 characters, as much as Word searches) or a
-   * deleted paragraph whole. When that text is gone it selects the whole paragraph (`textChanged`), or nothing when
-   * the paragraph is gone too (`missing`). Rejects when Word fails.
+   * deleted paragraph whole. Once the paragraph's id is gone (after a reopen), it is found as Apply finds it: by the
+   * text Counsel read (`baseText`), or once applied by the text the run's records left it (a deleted paragraph by its
+   * deleted text), nearest the suggestion's ordinal. When that text is gone it selects the whole paragraph
+   * (`textChanged`), or nothing when the paragraph can't be found (`missing`). Rejects when Word fails.
    */
   show(runLocalId: string, id: string): Promise<CitationOutcome>;
   /**
@@ -120,21 +124,32 @@ function targetFor(s: Suggestion, opts: { withComment?: boolean; reanchor?: bool
   }
 }
 
-/** Where Show selects, and what: see `SuggestionActions.show`. */
-function showTarget({ suggestion, status, record, appliedOps }: SuggestionItem): { pid: string; quote: string } {
-  const quoted = { pid: suggestion.pid, quote: suggestion.quote };
+/** Where Show selects, what, and how its paragraph is found once its id is gone (`want`). */
+type ShowTarget = { pid: string; quote: string; want: RefindBy };
+
+/** Where Show selects, and what: see `SuggestionActions.show`. `run` is the suggestion's run. */
+function showTarget({ suggestion, status, record, appliedOps }: SuggestionItem, run: ThreadRun): ShowTarget {
+  const { ordinal } = suggestion;
+  const quoted = { pid: suggestion.pid, quote: suggestion.quote, want: { text: suggestion.baseText, ordinal } };
   if (status !== "applied") return quoted;
   const pid = record?.pid ?? suggestion.pid;
+  // The text the run's records left in the paragraph it was written to; without a record, by its id alone.
+  const records = run.suggestions.flatMap((item) =>
+    item.status === "applied" && item.record !== undefined && item.record.pid === pid ? [item.record] : [],
+  );
+  const want = record === undefined ? {} : { ...wantForRecords(records), ordinal };
   switch (suggestion.kind) {
     case "flag":
-      return { pid, quote: suggestion.quote };
+      return { pid, quote: suggestion.quote, want };
     case "edit":
-      return { pid, quote: appliedOps?.find((op) => op.insert.trim() !== "")?.insert ?? suggestion.quote };
+      return { pid, quote: appliedOps?.find((op) => op.insert.trim() !== "")?.insert ?? suggestion.quote, want };
     case "insertParagraph":
       // Only the record knows the new paragraph.
-      return record === undefined ? quoted : { pid, quote: paragraphOf(suggestion).text.slice(0, WORD_SEARCH_CHARS) };
+      return record === undefined
+        ? quoted
+        : { pid, quote: paragraphOf(suggestion).text.slice(0, WORD_SEARCH_CHARS), want };
     case "deleteParagraph":
-      return { pid, quote: "" };
+      return { pid, quote: "", want };
   }
 }
 
@@ -360,10 +375,11 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
     },
 
     async show(runLocalId, id) {
-      const item = itemOf(runLocalId, id);
-      if (item === undefined) return "missing";
-      const { pid, quote } = showTarget(item);
-      return host.document.selectCitation(pid, quote);
+      const run = runOf(runLocalId);
+      const item = run?.suggestions.find((candidate) => candidate.suggestion.id === id);
+      if (run === undefined || item === undefined) return "missing";
+      const { pid, quote, want } = showTarget(item, run);
+      return host.document.selectCitation(pid, quote, want);
     },
 
     async copy(runLocalId, id) {

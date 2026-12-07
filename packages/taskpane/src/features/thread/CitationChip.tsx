@@ -3,6 +3,7 @@ import type { WordDocumentPort } from "@counsel/office-gateway";
 import { useId, useState } from "react";
 import type { RunCitation } from "../../thread/threadStore";
 import { t } from "../../strings/t";
+import { citationNoticeKey } from "../shared/citationNotice";
 
 const useStyles = makeStyles({
   root: { display: "inline-flex", alignItems: "center", gap: "6px" },
@@ -38,7 +39,7 @@ export function CitationChip({ citation, ordinal, doc }: CitationChipProps) {
   const select = async () => {
     try {
       const outcome = await doc.selectCitation(citation.pid, citation.quote);
-      setNoticeKey(outcome === "selected" ? undefined : "citation.changed");
+      setNoticeKey(outcome === "selected" ? undefined : citationNoticeKey(outcome));
     } catch {
       setNoticeKey("office.generic");
     }

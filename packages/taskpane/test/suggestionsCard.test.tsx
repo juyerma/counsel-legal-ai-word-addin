@@ -431,7 +431,8 @@ describe("Show and Copy", () => {
 
     actions.show.mockResolvedValueOnce("missing");
     await settle(() => fireEvent.click(within(row("s2")).getByTitle(t("suggestion.showInWord"))));
-    expect(within(row("s2")).getByText(t("citation.changed"))).toBeTruthy();
+    expect(within(row("s2")).getByText("Counsel can't find this text in the document now.")).toBeTruthy();
+    expect(within(row("s2")).queryByText(t("citation.changed"))).toBeNull();
   });
 
   test("Copy confirms briefly, and says so when copying fails", async () => {

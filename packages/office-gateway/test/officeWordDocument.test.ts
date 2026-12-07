@@ -77,6 +77,51 @@ test("selectCitation returns missing / textChanged / selected", async () => {
   expect(log.selected).toEqual({ pid: "p12", text: "Corp ^ Beta" });
 });
 
+test("selectCitation finds a paragraph whose id changed by the text it wants, as Apply does", async () => {
+  const renumbered = NDA.map((p) => ({ ...p, pid: `${p.pid}~r1` }));
+  const { doc, log } = open({ paragraphs: [...renumbered, { pid: "copy", text: "Signed by the parties on the date below." }] });
+
+  await expect(doc.selectCitation("p7", "thirty (30) days", { text: P7_CANONICAL, ordinal: 6 })).resolves.toBe(
+    "selected",
+  );
+  expect(log.selected).toEqual({ pid: "p7~r1", text: "thirty (30) days" });
+  await expect(doc.selectCitation("p7", "sixty (60) days", { text: P7_CANONICAL })).resolves.toBe("textChanged");
+  expect(log.selected).toEqual({ pid: "p7~r1", text: P7_CANONICAL });
+
+  // Two paragraphs read it and no ordinal tells them apart; another text is nowhere. Neither searches the body.
+  log.selected = null;
+  const searches = log.searches.length;
+  await expect(doc.selectCitation("p11", "Signed", { text: "Signed by the parties on the date below." })).resolves.toBe(
+    "missing",
+  );
+  await expect(doc.selectCitation("p7", "thirty (30) days", { text: "Gone." })).resolves.toBe("missing");
+  expect(log.selected).toBeNull();
+  expect(log.searches).toHaveLength(searches);
+});
+
+test("selectCitation shows a paragraph Counsel deleted, found by its deleted text", async () => {
+  const { doc, log } = open({ paragraphs: [...NDA, { pid: "d~r1", text: "Old clause.", canonical: "" }] });
+  await expect(doc.selectCitation("d", "", { deletedText: "Old clause.", ordinal: 12 })).resolves.toBe("selected");
+  expect(log.selected).toEqual({ pid: "d~r1", text: "" });
+});
+
+test("a citation whose paragraph is gone is selected where its quote is the body's only match", async () => {
+  const { doc, log } = open({ paragraphs: NDA });
+
+  await expect(doc.selectCitation("gone", "thirty (30) days")).resolves.toBe("selected");
+  expect(log.searches.at(-1)).toEqual({ scope: "body", text: "thirty (30) days", options: { matchCase: true } });
+  expect(log.selected).toEqual({ pid: "p7", text: "thirty (30) days" });
+  expect(log.highlighted).toEqual({ pid: "p7", text: "thirty (30) days" });
+
+  // Several matches, or a quote longer than Word searches: nothing is selected.
+  log.selected = null;
+  await expect(doc.selectCitation("gone", "Acme Corp")).resolves.toBe("missing");
+  const searches = log.searches.length;
+  await expect(doc.selectCitation("gone", "x".repeat(256))).resolves.toBe("missing");
+  expect(log.searches).toHaveLength(searches);
+  expect(log.selected).toBeNull();
+});
+
 test("selectCitation highlights only when WordApi 1.8 is supported", async () => {
   const { doc, log } = open({ paragraphs: NDA }, wordCaps({ highlight: false }));
   await expect(doc.selectCitation("p7", "thirty (30) days")).resolves.toBe("selected");

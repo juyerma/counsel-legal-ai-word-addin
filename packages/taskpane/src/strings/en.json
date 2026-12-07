@@ -170,6 +170,7 @@
   "ask.answer": "Answer",
   "ask.citations": "Citations",
   "citation.changed": "This text has changed since the answer",
+  "citation.missing": "Counsel can't find this text in the document now.",
   "question.of": "{index} of {total}",
   "question.previous": "Previous question",
   "question.next": "Next question",

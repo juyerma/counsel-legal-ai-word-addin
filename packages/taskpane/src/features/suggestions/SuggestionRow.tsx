@@ -17,6 +17,7 @@ import type { SuggestionItem, SuggestionStatus } from "../../thread/threadStore"
 import { hasString, t } from "../../strings/t";
 import { COLLAPSE_S, EASE, enterVariants } from "../../theme/motion";
 import { usePrefersReducedMotion } from "../../theme/reducedMotion";
+import { citationNoticeKey } from "../shared/citationNotice";
 import { ParagraphPreview } from "./ParagraphPreview";
 import { RedlinePreview } from "./RedlinePreview";
 
@@ -231,8 +232,8 @@ export function SuggestionRow({ runLocalId, item, actions, layoutKey }: Suggesti
   const show = async () => {
     try {
       const outcome = await actions.show(runLocalId, id);
-      // As a citation chip does when its text changed: Word shows the whole paragraph, or nothing if it's gone.
-      setNotice(outcome === "selected" ? undefined : { key: "citation.changed", status });
+      // As a citation chip does when its text changed (Word shows the whole paragraph) or can't be found.
+      setNotice(outcome === "selected" ? undefined : { key: citationNoticeKey(outcome), status });
     } catch {
       setNotice({ key: "office.generic", status });
     }

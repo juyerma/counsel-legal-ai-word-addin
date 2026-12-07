@@ -352,7 +352,14 @@ describe("citations", () => {
 
     doc.deleteParagraph("nda-07");
     await settle(() => fireEvent.click(screen.getByRole("button", { name: "¶ 7" })));
-    expect(screen.getAllByText(t("citation.changed"))).toHaveLength(2);
+    expect(screen.getAllByText(t("citation.changed"))).toHaveLength(1);
+    expect(screen.getByText("Counsel can't find this text in the document now.")).toBeTruthy();
+
+    // Reopened with new paragraph ids: a chip selects its quote where the document has it once.
+    doc.renumber();
+    await settle(() => fireEvent.click(first));
+    expect(doc.lastSelected).toEqual({ pid: "nda-05~r1", quote: "means any non-public" });
+    expect(first.getAttribute("aria-describedby")).toBeNull();
   });
 
   it("a citation that Word fails to select shows office.generic", async () => {

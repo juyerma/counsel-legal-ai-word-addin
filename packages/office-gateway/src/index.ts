@@ -21,15 +21,16 @@ export { refindByText, type ParagraphWant, type RefindBy, type Refound } from ".
 export { findMatches } from "./word/snippet";
 export { planRangeOps, type RangeOp } from "./word/editor/rangePlan";
 export { decideFlag, decideOps, type ApplyMode } from "./word/editor/decide";
-export type {
-  AppliedRecord,
-  ApplyResult,
-  ApplyTarget,
-  ChangeFingerprint,
-  HighlightTarget,
-  RejectRecord,
-  RejectReport,
-  WordEditorPort,
+export {
+  wantForRecords,
+  type AppliedRecord,
+  type ApplyResult,
+  type ApplyTarget,
+  type ChangeFingerprint,
+  type HighlightTarget,
+  type RejectRecord,
+  type RejectReport,
+  type WordEditorPort,
 } from "./word/editor/editorPort";
 export {
   APPLY_GROUP_SIZE,
