@@ -7,9 +7,18 @@ import { locateParagraphs, locateParagraphsOrText, queueIdentityCheck, type Loca
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
 import {
+  failed,
+  fingerprintsOf,
+  locateGroup,
+  newChanges,
+  writeFailure,
+  type ApplyCall,
+  type Sync,
+  type TrackingMode,
+} from "./applyShared";
+import {
   claimChanges,
   fingerprintKey,
-  holdsLineBreak,
   isParagraphTarget,
   keyCountsOf,
   planHighlight,
@@ -30,6 +39,7 @@ import {
   type TextTarget,
   type WordEditorPort,
 } from "./editorPort";
+import { applyParagraph, readAfterRemoval, removedByReject } from "./paragraphEdits";
 import type { RangeOp } from "./rangePlan";
 
 /** Targets per `Word.run`; each group is one WriteQueue job. */
@@ -43,8 +53,6 @@ export type OfficeWordEditorDeps = {
   onRun?: (m: WordRunMetrics) => void;
 };
 
-type Sync = () => Promise<void>;
-type TrackingMode = Word.Document["changeTrackingMode"];
 /** A tracked change as Word reports it, of any type. */
 type Change = { type: string; text: string };
 
@@ -72,19 +80,7 @@ type Write = {
 
 type GroupState = { results: (ApplyResult | undefined)[]; userMode?: TrackingMode; writes?: Write[] };
 
-/** What the groups of one `apply` call share. */
-type ApplyCall = {
-  targets: ApplyTarget[];
-  /**
-   * Each target pid's paragraph id (its own, or the one it was found again under by its text), set by the first
-   * group to locate the call. A pid it lacks is a conflict: not found, or not told apart from another paragraph.
-   */
-  resolved?: Map<string, string>;
-};
-
 const NBSP = "\u00a0";
-/** Codes Word reports for a write to a document the user can't edit. */
-const READ_ONLY_CODES = new Set(["AccessDenied", "InvalidOperation"]);
 
 export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPort {
   const { caps, queue } = deps;
@@ -94,7 +90,7 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
     queue.read(label, () => runWord(label, fn, runDeps));
   return {
     async apply(targets) {
-      const call: ApplyCall = { targets };
+      const call: ApplyCall = { targets, insertedAfter: new Map() };
       const groups = groupTargets(targets);
       const results = await Promise.all(
         groups.map((group) =>
@@ -111,7 +107,7 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
       const byIndex = new Map(
         groups.flatMap((group, g) => group.indexes.map((index, k) => [index, results[g]?.[k]] as const)),
       );
-      return targets.flatMap((_, index) => byIndex.get(index) ?? []);
+      return targets.map((target, index) => byIndex.get(index) ?? failed(target, "office_error"));
     },
 
     async rejectRun(records) {
@@ -291,37 +287,6 @@ async function applyBatch(
   });
 }
 
-/**
- * The group's paragraphs, by target pid. The first group to run locates every target of the call, by id or else by
- * its text (`locateParagraphsOrText`), once and before any of the call's writes, and records each pid's paragraph
- * id; later groups find those ids only. A target absent from the result is a conflict.
- */
-async function locateGroup(
-  ctx: Word.RequestContext,
-  sync: Sync,
-  group: ApplyTarget[],
-  call: ApplyCall,
-  caps: Capabilities,
-): Promise<Map<string, LocatedParagraph>> {
-  if (call.resolved === undefined) {
-    const wants = call.targets.map(({ pid, baseText, ordinal }) => ({ pid, text: baseText, ordinal }));
-    const found = await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId");
-    const located = new Map([...found].flatMap(([pid, l]) => (l === "ambiguous" ? [] : [[pid, l] as const])));
-    call.resolved = new Map([...located].map(([pid, l]) => [pid, l.paragraph.uniqueLocalId]));
-    return located;
-  }
-  const { resolved } = call;
-  const ids = new Set(group.flatMap((t) => resolved.get(t.pid) ?? []));
-  const byId = await locateParagraphs(ctx, sync, ids, "uniqueLocalId");
-  return new Map(
-    group.flatMap((t) => {
-      const id = resolved.get(t.pid);
-      const located = id === undefined ? undefined : byId.get(id);
-      return located ? [[t.pid, located] as const] : [];
-    }),
-  );
-}
-
 /** Searches the paragraph for a planned range, loading Word's matches up to it. */
 function queueSearch(paragraph: Word.Paragraph, { search, nth }: SearchRange): Word.RangeCollection {
   return paragraph.search(escapeWordSearch(search), { matchCase: true }).load({ select: "text", top: nth + 1 });
@@ -453,351 +418,6 @@ function appliedResult(
   };
 }
 
-function failed(target: ApplyTarget, reason: "not_placed" | "office_error"): ApplyResult {
-  return { suggestionId: target.suggestionId, status: "failed", reason };
-}
-
-/** A target whose write sync failed and didn't land: blocked when Word refused it as read-only, else failed. */
-function writeFailure(target: ApplyTarget, code: string | undefined): ApplyResult {
-  return code !== undefined && READ_ONLY_CODES.has(code)
-    ? { suggestionId: target.suggestionId, status: "blocked", reason: "read_only" }
-    : failed(target, "office_error");
-}
-
-function fingerprintsOf(changes: Word.TrackedChangeCollection): ChangeFingerprint[] {
-  return changes.items.flatMap((change): ChangeFingerprint[] => {
-    const type = String(change.type);
-    return type === "Added" || type === "Deleted" ? [{ type, text: change.text }] : [];
-  });
-}
-
-/** The changes in `after` beyond those in `before`, counted as a multiset. */
-function newChanges(before: ChangeFingerprint[], after: ChangeFingerprint[]): ChangeFingerprint[] {
-  const unmatched = [...before];
-  return after.filter((change) => {
-    const i = unmatched.findIndex((b) => b.type === change.type && b.text === change.text);
-    if (i === -1) return true;
-    unmatched.splice(i, 1);
-    return false;
-  });
-}
-
-type InsertTarget = Extract<ParagraphTarget, { kind: "insertParagraph" }>;
-type DeleteTarget = Extract<ParagraphTarget, { kind: "deleteParagraph" }>;
-
-/** A paragraph target that reached its write sync. */
-type ParagraphWrite = {
-  target: ParagraphTarget;
-  /** The id now of its paragraph: the anchor of an insert, or the paragraph to delete. */
-  pid: string;
-  /** The paragraph to delete's tracked changes before writing (none for an insert). */
-  before: ChangeFingerprint[];
-  /** The ids of the paragraph to delete's comments before writing, read only for a target with a comment. */
-  commentsBefore?: string[];
-};
-
-type ParagraphState = { result?: ApplyResult; userMode?: TrackingMode; write?: ParagraphWrite };
-
-/** Applies a paragraph target in its own `Word.run`; if a sync fails once writing has started, re-reads what landed. */
-async function applyParagraph(
-  target: ParagraphTarget,
-  call: ApplyCall,
-  caps: Capabilities,
-  runDeps: RunWordDeps,
-): Promise<ApplyResult> {
-  if (target.kind === "insertParagraph" && holdsLineBreak(target.text)) return failed(target, "not_placed");
-  const state: ParagraphState = {};
-  try {
-    await runWord(
-      "apply",
-      (ctx, sync) =>
-        target.kind === "insertParagraph"
-          ? insertBatch(ctx, sync, target, call, caps, state)
-          : deleteBatch(ctx, sync, target, call, caps, state),
-      runDeps,
-    );
-  } catch (e) {
-    const { write, userMode } = state;
-    if (write !== undefined) {
-      state.result = await recoverParagraph(write, userMode, toCounselError(e).officeCode, caps, runDeps);
-    }
-  }
-  return state.result ?? failed(target, "office_error");
-}
-
-function isLocked(control: Word.ContentControl): boolean {
-  return !control.isNullObject && control.cannotEdit;
-}
-
-/**
- * Inserts a tracked paragraph next to the anchor: "after" it as the paragraph before the next one, because on Mac
- * `insertParagraph(…, "After")` hands the anchor's id to the new paragraph (probe). It takes the anchor's style
- * and list. Not placed after the last paragraph or next to a table; a conflict when the anchor's text changed or
- * the neighbour on that side already reads the text (an earlier apply landed).
- */
-async function insertBatch(
-  ctx: Word.RequestContext,
-  sync: Sync,
-  target: InsertTarget,
-  call: ApplyCall,
-  caps: Capabilities,
-  state: ParagraphState,
-): Promise<void> {
-  const { suggestionId } = target;
-  // 1. Locate the anchor; read its text, style, list, table and lock, its neighbour on the insert side, and the
-  // user's tracking mode.
-  const located = (await locateGroup(ctx, sync, [target], call, caps)).get(target.pid);
-  if (located === undefined) {
-    state.result = { suggestionId, status: "conflict" };
-    return;
-  }
-  const anchor = located.paragraph;
-  const pid = anchor.uniqueLocalId;
-  const doc = ctx.document;
-  doc.load("changeTrackingMode");
-  const check = queueIdentityCheck(located);
-  const anchorText = queueCanonicalText(anchor, caps);
-  anchor.load("style,styleBuiltIn,isListItem,tableNestingLevel");
-  const list = anchor.listOrNullObject.load("id");
-  const listItem = anchor.listItemOrNullObject.load("level");
-  const control = anchor.parentContentControlOrNullObject.load("cannotEdit");
-  const after = target.position === "after";
-  const neighbour = after ? anchor.getNextOrNullObject() : anchor.getPreviousOrNullObject();
-  neighbour.load("tableNestingLevel,isListItem");
-  await sync();
-  check();
-  const userMode = doc.changeTrackingMode;
-  state.userMode = userMode;
-  if (anchorText() !== target.baseText) {
-    state.result = { suggestionId, status: "conflict" };
-    return;
-  }
-  if (isLocked(control)) {
-    state.result = { suggestionId, status: "blocked", reason: "locked" };
-    return;
-  }
-  const inTable = anchor.tableNestingLevel > 0 || (!neighbour.isNullObject && neighbour.tableNestingLevel > 0);
-  if ((after && neighbour.isNullObject) || inTable) {
-    state.result = failed(target, "not_placed");
-    return;
-  }
-
-  // 2. Read the neighbour's text, and its lock when the new paragraph goes at its start. Only once it is known to
-  // exist: a method called on a null object may fail the sync.
-  if (!neighbour.isNullObject) {
-    const neighbourText = queueCanonicalText(neighbour, caps);
-    const next = after ? neighbour.parentContentControlOrNullObject.load("cannotEdit") : undefined;
-    await sync();
-    if (next !== undefined && isLocked(next)) {
-      state.result = { suggestionId, status: "blocked", reason: "locked" };
-      return;
-    }
-    if (neighbourText() === target.text) {
-      state.result = { suggestionId, status: "conflict" };
-      return;
-    }
-  }
-
-  // 3. Insert as a tracked change, restore the user's mode in the same batch, then comment on the new paragraph.
-  doc.changeTrackingMode = "TrackAll";
-  const created = (after ? neighbour : anchor).insertParagraph(target.text, "Before");
-  if (anchor.styleBuiltIn === "Other") created.style = anchor.style;
-  else created.styleBuiltIn = anchor.styleBuiltIn;
-  // It may take on the list of the paragraph it went before, and attachToList fails on a list item.
-  const neighbourInList = !neighbour.isNullObject && neighbour.isListItem;
-  if (neighbourInList || (!after && anchor.isListItem)) created.detachFromList();
-  if (anchor.isListItem) created.attachToList(list.id, listItem.level);
-  doc.changeTrackingMode = userMode;
-  const comment =
-    target.comment === undefined ? undefined : created.getRange("Whole").insertComment(target.comment).load("id");
-  created.load("uniqueLocalId");
-  state.write = { target, pid, before: [] };
-  await sync();
-  const commentId = comment?.id;
-
-  // 4. Read back the new paragraph and the anchor.
-  const text = queueCanonicalText(created, caps);
-  const changes = created.getTrackedChanges().load("type,text");
-  const anchorAfter = queueCanonicalText(anchor, caps);
-  await sync();
-  // The paragraph is new: every tracked change in it is Counsel's.
-  const landed = fingerprintsOf(changes);
-  const verified =
-    text() === target.text &&
-    anchorAfter() === target.baseText &&
-    (target.comment === undefined || commentId !== undefined);
-  const commentIds = commentId === undefined ? [] : [commentId];
-  state.result = paragraphApplied(target, verified, created.uniqueLocalId, {
-    fingerprints: landed,
-    commentIds,
-    changes: landed,
-  });
-}
-
-/**
- * Deletes a paragraph as a tracked change: it stays in the document, its text marked as deleted, so it reads `""`.
- * A conflict when its text changed; not placed in a table.
- */
-async function deleteBatch(
-  ctx: Word.RequestContext,
-  sync: Sync,
-  target: DeleteTarget,
-  call: ApplyCall,
-  caps: Capabilities,
-  state: ParagraphState,
-): Promise<void> {
-  const { suggestionId } = target;
-  // 1. Locate the paragraph; read its text, table, lock, tracked changes and comments, and the user's mode.
-  const located = (await locateGroup(ctx, sync, [target], call, caps)).get(target.pid);
-  if (located === undefined) {
-    state.result = { suggestionId, status: "conflict" };
-    return;
-  }
-  const { paragraph } = located;
-  const pid = paragraph.uniqueLocalId;
-  const doc = ctx.document;
-  doc.load("changeTrackingMode");
-  const check = queueIdentityCheck(located);
-  const text = queueCanonicalText(paragraph, caps);
-  paragraph.load("tableNestingLevel");
-  const control = paragraph.parentContentControlOrNullObject.load("cannotEdit");
-  const changes = paragraph.getTrackedChanges().load("type,text");
-  const comments = target.comment === undefined ? undefined : paragraph.getComments().load("id");
-  await sync();
-  check();
-  const userMode = doc.changeTrackingMode;
-  state.userMode = userMode;
-  if (text() !== target.baseText) {
-    state.result = { suggestionId, status: "conflict" };
-    return;
-  }
-  if (isLocked(control)) {
-    state.result = { suggestionId, status: "blocked", reason: "locked" };
-    return;
-  }
-  if (paragraph.tableNestingLevel > 0) {
-    state.result = failed(target, "not_placed");
-    return;
-  }
-
-  // 2. Comment on the paragraph, then delete it as a tracked change; restore the user's mode in the same batch.
-  doc.changeTrackingMode = "TrackAll";
-  const comment =
-    target.comment === undefined ? undefined : paragraph.getRange("Whole").insertComment(target.comment).load("id");
-  paragraph.delete();
-  doc.changeTrackingMode = userMode;
-  const before = fingerprintsOf(changes);
-  state.write = { target, pid, before, ...(comments ? { commentsBefore: comments.items.map((c) => c.id) } : {}) };
-  await sync();
-  const commentId = comment?.id;
-
-  // 3. Read the same paragraph back.
-  const textAfter = queueCanonicalText(paragraph, caps);
-  const changesAfter = paragraph.getTrackedChanges().load("type,text");
-  await sync();
-  const landed = fingerprintsOf(changesAfter);
-  const verified = textAfter() === "" && (target.comment === undefined || commentId !== undefined);
-  const commentIds = commentId === undefined ? [] : [commentId];
-  state.result = paragraphApplied(target, verified, pid, {
-    fingerprints: newChanges(before, landed),
-    commentIds,
-    changes: landed,
-  });
-}
-
-/**
- * After a failed sync, re-reads a paragraph target in a fresh batch whose first command restores the user's mode.
- * An insert landed when the anchor's neighbour on its side reads the text (it didn't before writing); a delete
- * landed when its paragraph reads `""`. Either is applied, unverified; otherwise it failed (or is blocked when Word
- * refused the writes).
- */
-async function recoverParagraph(
-  w: ParagraphWrite,
-  userMode: TrackingMode | undefined,
-  code: string | undefined,
-  caps: Capabilities,
-  runDeps: RunWordDeps,
-): Promise<ApplyResult> {
-  const { target } = w;
-  const failure = writeFailure(target, code);
-  try {
-    return await runWord(
-      "apply_recover",
-      async (ctx, sync) => {
-        if (userMode !== undefined) ctx.document.changeTrackingMode = userMode;
-        const located = (await locateParagraphs(ctx, sync, new Set([w.pid]), "uniqueLocalId")).get(w.pid);
-        if (!located) return failure;
-        const check = queueIdentityCheck(located);
-        let paragraph = located.paragraph;
-        if (target.kind === "insertParagraph") {
-          const side =
-            target.position === "after" ? paragraph.getNextOrNullObject() : paragraph.getPreviousOrNullObject();
-          side.load("uniqueLocalId");
-          await sync();
-          check();
-          if (side.isNullObject) return failure;
-          paragraph = side;
-        }
-        const text = queueCanonicalText(paragraph, caps);
-        const changes = paragraph.getTrackedChanges().load("type,text");
-        const comments = target.comment === undefined ? undefined : paragraph.getComments().load("id");
-        await sync();
-        check();
-        const landed = fingerprintsOf(changes);
-        const before = new Set(w.commentsBefore);
-        const commentIds = (comments?.items ?? []).map((c) => c.id).filter((id) => !before.has(id));
-        if (target.kind === "insertParagraph") {
-          if (text() !== target.text) return failure;
-          return paragraphApplied(target, false, paragraph.uniqueLocalId, {
-            fingerprints: landed,
-            commentIds,
-            changes: landed,
-          });
-        }
-        if (text() !== "") return failure;
-        return paragraphApplied(target, false, w.pid, {
-          fingerprints: newChanges(w.before, landed),
-          commentIds,
-          changes: landed,
-        });
-      },
-      runDeps,
-    );
-  } catch {
-    return failure;
-  }
-}
-
-/**
- * A paragraph target's result: an insert's record names the new paragraph and reads `""` before; a delete's reads
- * `""` after. `changes`: the paragraph's tracked changes read back after writing, for the record's `keyCounts`.
- */
-function paragraphApplied(
-  target: ParagraphTarget,
-  verified: boolean,
-  pid: string,
-  landed: { fingerprints: ChangeFingerprint[]; commentIds: string[]; changes: ChangeFingerprint[] },
-): ApplyResult {
-  const { suggestionId } = target;
-  const inserted = target.kind === "insertParagraph";
-  return {
-    suggestionId,
-    status: "applied",
-    verified,
-    appliedOps: [],
-    record: {
-      kind: target.kind,
-      suggestionId,
-      pid,
-      fingerprints: landed.fingerprints,
-      commentIds: landed.commentIds,
-      preText: inserted ? "" : target.baseText,
-      postText: inserted ? target.text : "",
-      keyCounts: keyCountsOf(landed.fingerprints, landed.changes),
-    },
-  };
-}
-
 /** Every tracked change in the collection, of any type, so indexes match `items`. */
 function changesOf(changes: Word.TrackedChangeCollection): Change[] {
   return changes.items.map((change) => ({ type: String(change.type), text: change.text }));
@@ -842,7 +462,10 @@ async function rejectRecords(
     // Nothing landed (or the re-read failed too): every record is as it was.
     if (recovered === undefined || !recovered.landed) throw e;
     queued.forEach((q, k) => {
-      state.outcomes[q.index] = recovered.outcomes[k] ?? "leftAlone";
+      const outcome = recovered.outcomes[k] ?? "leftAlone";
+      state.outcomes[q.index] = outcome;
+      // Left alone by the failure, not for a reply: nothing of it was kept on purpose.
+      if (outcome === "leftAlone") state.kept[q.index] = false;
     });
   }
   return toRejectReport(records, state.outcomes, state.kept);
@@ -919,14 +542,17 @@ async function rejectBatch(
   }
   if (candidates.length === 0) return;
   if (candidates.some((c) => c.replies.length > 0)) await sync();
-  // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept.
+  // Deleting a comment deletes its replies, which the lawyer wrote: a comment with any is kept. Rejecting an
+  // inserted paragraph would take that comment with it, so such a record is left alone.
   const queued = candidates
     .sort((x, y) => x.index - y.index)
-    .map(({ replies, ...q }): QueuedReject => {
+    .flatMap(({ replies, ...q }): QueuedReject[] => {
       const comments = q.comments.filter((_, k) => (replies[k]?.items.length ?? 0) === 0);
       state.kept[q.index] = comments.length < q.comments.length;
-      return { ...q, comments, commentIds: comments.map((c) => c.id) };
+      if (state.kept[q.index] && removedByReject(q.record)) return [];
+      return [{ ...q, comments, commentIds: comments.map((c) => c.id) }];
     });
+  if (queued.length === 0) return;
 
   // 3. Record by record (so a failed sync cuts at most one record short), delete the comments, then reject the
   // changes: Word may drop a comment along with the insertion it sits on. Then read back.
@@ -937,17 +563,17 @@ async function rejectBatch(
   // Rejecting a paragraph's insertion removes it, and reading a removed paragraph can fail the sync: those are
   // found again by their ids once it has run.
   const rejected = [...new Set(queued.map((q) => q.record.pid))];
-  const removed = queued.filter((q) => q.record.kind === "insertParagraph");
+  const removed = new Map(queued.filter((q) => removedByReject(q.record)).map((q) => [q.record.pid, q.pid]));
   const after = new Map(
     rejected.flatMap((pid) => {
       const read = reads.get(pid);
-      if (!read || removed.some((q) => q.record.pid === pid)) return [];
+      if (!read || removed.has(pid)) return [];
       return [[pid, queueCanonicalText(read.paragraph, caps)] as const];
     }),
   );
   state.queued = queued;
   await sync();
-  const reread = removed.length === 0 ? new Map<string, string>() : await readAgain(ctx, sync, removed, caps);
+  const reread = removed.size === 0 ? new Map<string, string>() : await readAfterRemoval(ctx, sync, removed, caps);
   for (const pid of rejected) {
     const group = queued.filter((q) => q.record.pid === pid);
     // A paragraph gone once its insertion was rejected reads as before it: nothing.
@@ -955,29 +581,6 @@ async function rejectBatch(
     const outcome = verifyRejected(state.before.get(pid)?.text, text, group);
     for (const q of group) state.outcomes[q.index] = outcome;
   }
-}
-
-/** The canonical text of the queued records' paragraphs that are still there, by their ids now; keyed by record pid. */
-async function readAgain(
-  ctx: Word.RequestContext,
-  sync: Sync,
-  queued: QueuedReject[],
-  caps: Capabilities,
-): Promise<Map<string, string>> {
-  const ids = new Map(queued.map((q) => [q.record.pid, q.pid]));
-  const byId = await locateParagraphs(ctx, sync, new Set(ids.values()), "uniqueLocalId");
-  const reads = [...ids].flatMap(([pid, id]) => {
-    const located = byId.get(id);
-    if (!located) return [];
-    return [{ pid, check: queueIdentityCheck(located), text: queueCanonicalText(located.paragraph, caps) }];
-  });
-  if (reads.length > 0) await sync();
-  return new Map(
-    reads.map(({ pid, check, text }) => {
-      check();
-      return [pid, text()] as const;
-    }),
-  );
 }
 
 /**
@@ -1035,7 +638,7 @@ async function recoverReject(
         const counts = gone.get(q.record.pid);
         if (!read || !counts) {
           // It was found before rejecting: an inserted paragraph is gone once its insertion was rejected.
-          const removed = q.record.kind === "insertParagraph";
+          const removed = removedByReject(q.record);
           landed ||= removed;
           return removed;
         }

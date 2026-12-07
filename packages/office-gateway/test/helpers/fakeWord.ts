@@ -64,7 +64,7 @@ export type FakeWordInit = {
   /**
    * `false`: rejecting a tracked change removes it but leaves the text as it is, as on the web (probe). Default
    * `true`: rejecting a change a write made here undoes its text. A change from `paragraphs` has no position, so
-   * rejecting it never changes text.
+   * rejecting it never changes text. Rejecting an inserted paragraph's insertion removes the paragraph either way.
    */
   rejectRestoresText?: boolean;
 };

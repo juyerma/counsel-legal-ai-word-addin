@@ -838,6 +838,7 @@ test("highlighting does nothing without the highlight capability", async () => {
 
 const CLAUSE = "The Supplier shall keep the Customer's data confidential.";
 const NOTICE = "The Supplier shall notify the Customer of any breach within 72 hours.";
+const AUDIT = "The Customer may audit the Supplier once a year.";
 type InsertTarget = Extract<ApplyTarget, { kind: "insertParagraph" }>;
 type DeleteTarget = Extract<ApplyTarget, { kind: "deleteParagraph" }>;
 const insert = (over: Partial<InsertTarget> = {}): ApplyTarget => ({
@@ -940,6 +941,26 @@ test("an inserted paragraph leaves a list it inherited from the next paragraph",
   ]);
 });
 
+test("an insert before a list item takes the anchor's list, and none from the paragraph before", async () => {
+  // The new paragraph is made from the anchor, so it starts in the anchor's list and leaves it before rejoining it.
+  const listed = createFakeWord({ paragraphs: [payment(), clause({ list: { id: 7, level: 1, listString: "2.1" } })] });
+  const added = applied((await editorFor(listed).apply([insert({ position: "before" })]))[0]).record.pid;
+  expect(listed.paragraph(added).list).toMatchObject({ id: 7, level: 1 });
+  expect(listed.log.paragraphCalls).toEqual([
+    "a.insertParagraph(Before)",
+    `${added}.styleBuiltIn = Normal`,
+    `${added}.detachFromList()`,
+    `${added}.attachToList(7, 1)`,
+  ]);
+
+  const plain = createFakeWord({
+    paragraphs: [{ pid: "l", text: "First.", list: { level: 0, listString: "1." } }, clause()],
+  });
+  const plainId = applied((await editorFor(plain).apply([insert({ position: "before" })]))[0]).record.pid;
+  expect(plain.paragraph(plainId).list).toBeUndefined();
+  expect(plain.log.paragraphCalls).toEqual(["a.insertParagraph(Before)", `${plainId}.styleBuiltIn = Normal`]);
+});
+
 test("inserting after the last paragraph is not placed", async () => {
   const fake = createFakeWord({ paragraphs: [payment(), clause()] });
   expect(await editorFor(fake).apply([insert()])).toEqual([
@@ -962,21 +983,74 @@ test.each([
 });
 
 test("an insert whose text already follows the anchor is a conflict", async () => {
-  // The earlier Apply landed but its status was lost: applying again never writes a second copy.
-  const after = createFakeWord({ paragraphs: [clause(), { pid: "x", text: NOTICE }, payment()] });
+  // The earlier Apply landed but its status was lost: applying again never writes a second copy, even once another
+  // paragraph went in between.
+  const after = createFakeWord({ paragraphs: [clause(), payment("p0"), { pid: "x", text: NOTICE }, payment()] });
   expect(await editorFor(after).apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
   expect(after.log.writes).toBe(0);
-  const before = createFakeWord({ paragraphs: [payment(), { pid: "x", text: NOTICE }, clause()] });
+  const before = createFakeWord({ paragraphs: [payment(), { pid: "x", text: NOTICE }, payment("p2"), clause()] });
   expect(await editorFor(before).apply([insert({ position: "before" })])).toEqual([
     { suggestionId: "i1", status: "conflict" },
   ]);
   expect(before.log.writes).toBe(0);
 });
 
-test("an insert whose anchor changed is a conflict", async () => {
-  const fake = createFakeWord({ paragraphs: [clause({ text: `${CLAUSE} At all times.` }), payment()] });
-  expect(await editorFor(fake).apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
-  expect(fake.log.writes).toBe(0);
+test.each(["after", "before"] as const)(
+  "two inserts %s one anchor keep their order in one call; applying them again is two conflicts",
+  async (position) => {
+    const fake = createFakeWord({ paragraphs: position === "after" ? [clause(), payment()] : [payment(), clause()] });
+    const editor = editorFor(fake);
+    const targets = [insert({ position }), insert({ suggestionId: "i2", position, text: AUDIT })];
+    const results = await editor.apply(targets);
+    expect(results.map((r) => [r.status, applied(r).verified])).toEqual([
+      ["applied", true],
+      ["applied", true],
+    ]);
+    const ids = results.map((r) => applied(r).record.pid);
+    expect(fake.pids()).toEqual(position === "after" ? ["a", ...ids, "p1"] : ["p1", ...ids, "a"]);
+    // Their statuses were lost: applying them again writes no second copy.
+    const writes = fake.log.writes;
+    expect(await editor.apply(targets)).toEqual([
+      { suggestionId: "i1", status: "conflict" },
+      { suggestionId: "i2", status: "conflict" },
+    ]);
+    expect(fake.log.writes).toBe(writes);
+  },
+);
+
+test("an insert next to an anchor found by its id goes in even after the anchor changed", async () => {
+  // An insert writes over nobody's text, so an edit or a delete of its anchor earlier in the call doesn't stop it.
+  const next = { pid: "p1", baseText: PAYMENT };
+  for (const first of [edit(), remove()]) {
+    const fake = createFakeWord({ paragraphs: [payment(), clause()] });
+    const [anchor, inserted] = await editorFor(fake).apply([first, insert(next)]);
+    expect([anchor?.status, inserted?.status]).toEqual(["applied", "applied"]);
+    expect(applied(inserted).verified).toBe(true);
+    expect(fake.pids()).toEqual(["p1", applied(inserted).record.pid, "a"]);
+  }
+});
+
+test("an insert whose anchor was found again by its text is a conflict once that text changed", async () => {
+  // The anchor's id is gone; the edit earlier in the call changes the clause the insert found by its text.
+  const fake = createFakeWord({ paragraphs: [payment("p1~r1"), clause()] });
+  const results = await editorFor(fake).apply([edit(), insert({ pid: "p1", baseText: PAYMENT })]);
+  expect(results.map((r) => [r.suggestionId, r.status])).toEqual([
+    ["s1", "applied"],
+    ["i1", "conflict"],
+  ]);
+  expect(fake.pids()).toEqual(["p1~r1", "a"]);
+});
+
+test("paragraph targets whose ids are gone are found by their text", async () => {
+  const fake = createFakeWord({ paragraphs: [clause({ pid: "a~r1" }), payment("p1~r1")] });
+  const [inserted, deleted] = await editorFor(fake).apply([insert({ ordinal: 0 }), remove({ ordinal: 1 })]);
+  expect(inserted).toMatchObject({ status: "applied", verified: true });
+  expect(fake.pids()).toEqual(["a~r1", applied(inserted).record.pid, "p1~r1"]);
+  expect(deleted).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { kind: "deleteParagraph", pid: "p1~r1" },
+  });
 });
 
 const LINE_BREAKS = ["\n", "\r", "\v", "\u2028", "\u2029"];
@@ -1148,6 +1222,24 @@ test("reject this run removes an inserted paragraph and restores a deleted one",
     ["apply", true],
     ["reject", true],
   ]);
+});
+
+test("reject this run leaves an inserted paragraph alone when the lawyer replied to its comment", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+  const editor = editorFor(fake);
+  const record = applied((await editor.apply([insert({ comment: "Counsel: Notify." })]))[0]).record;
+  fake.reply("c1", "Lawyer: agreed.");
+  const writes = fake.log.writes;
+  // Rejecting the insertion would remove the paragraph, and the comment and its reply with it.
+  expect(await editor.rejectRun([record])).toEqual({
+    restored: [],
+    leftAlone: ["i1"],
+    unverified: [],
+    commentsKept: ["i1"],
+  });
+  expect(fake.log.writes).toBe(writes);
+  expect(fake.pids()).toEqual(["a", record.pid, "p1"]);
+  expect(fake.comments()).toMatchObject([{ id: "c1", replies: ["Lawyer: agreed."] }]);
 });
 
 test("on the web a rejected delete that doesn't restore its text is unverified", async () => {

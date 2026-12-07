@@ -88,9 +88,10 @@ export type ApplyResult =
  * - `leftAlone`: nothing of it was touched, because its paragraph is gone (its id is gone and its text doesn't find
  *   it alone) or locked, or because one of its changes can't be told apart from someone else's: a change is gone, or
  *   the paragraph holds more or fewer changes with the same type and text than right after the apply or than this
- *   call's records claim.
- * - `commentsKept`: restored or unverified, but a comment the lawyer replied to was kept (deleting a comment deletes
- *   its replies).
+ *   call's records claim. An inserted paragraph whose comment the lawyer replied to is left alone too: rejecting it
+ *   would remove the paragraph with the comment and its replies.
+ * - `commentsKept`: a comment the lawyer replied to was kept (deleting a comment deletes its replies): restored or
+ *   unverified with that comment left in place, or an inserted paragraph left alone for it.
  */
 export type RejectReport = { restored: string[]; leftAlone: string[]; unverified: string[]; commentsKept: string[] };
 
@@ -273,7 +274,7 @@ export type RejectOutcome = "restored" | "unverified" | "leftAlone";
 
 /**
  * Sorts each record's suggestion id into the report under its outcome (`outcomes[i]` for `records[i]`), and into
- * `commentsKept` when `kept[i]` and it wasn't left alone.
+ * `commentsKept` when `kept[i]`.
  */
 export function toRejectReport(
   records: AppliedRecord[],
@@ -284,7 +285,7 @@ export function toRejectReport(
   records.forEach((record, i) => {
     const outcome = outcomes[i] ?? "leftAlone";
     report[outcome].push(record.suggestionId);
-    if (kept[i] === true && outcome !== "leftAlone") report.commentsKept.push(record.suggestionId);
+    if (kept[i] === true) report.commentsKept.push(record.suggestionId);
   });
   return report;
 }
