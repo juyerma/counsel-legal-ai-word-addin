@@ -71,8 +71,11 @@ type GroupState = { results: (ApplyResult | undefined)[]; userMode?: TrackingMod
 /** What the groups of one `apply` call share. */
 type ApplyCall = {
   targets: ApplyTarget[];
-  /** A target's pid → the id its paragraph was found again under by its text, so later groups find it by id. */
-  moved: Map<string, string>;
+  /**
+   * Each target pid's paragraph id (its own, or the one it was found again under by its text), set by the first
+   * group to locate the call. A pid it lacks is a conflict: not found, or not told apart from another paragraph.
+   */
+  resolved?: Map<string, string>;
 };
 
 const NBSP = "\u00a0";
@@ -87,7 +90,7 @@ export function createOfficeWordEditor(deps: OfficeWordEditorDeps): WordEditorPo
     queue.read(label, () => runWord(label, fn, runDeps));
   return {
     async apply(targets) {
-      const call: ApplyCall = { targets, moved: new Map() };
+      const call: ApplyCall = { targets };
       const results = await Promise.all(
         groupTargets(targets).map((group) =>
           queue.write({ label: "apply", priority: "user", run: () => applyGroup(group, call, caps, runDeps) }),
@@ -162,25 +165,20 @@ async function applyBatch(
   caps: Capabilities,
   state: GroupState,
 ): Promise<void> {
-  // 1. Locate the paragraphs (by id, else by their text, counting the call's other targets) and read their text,
-  // lock, tracked changes and comments, and the user's tracking mode. A paragraph not found, or not told apart from
-  // another, is a conflict.
-  const { moved } = call;
-  const wantOf = (t: ApplyTarget) => ({ pid: moved.get(t.pid) ?? t.pid, text: t.baseText, ordinal: t.ordinal });
-  const others = call.targets.filter((t) => !group.includes(t)).map(wantOf);
-  const found = await locateParagraphsOrText(ctx, sync, caps, group.map(wantOf), "uniqueLocalId", { others });
+  // 1. Locate the paragraphs and read their text, lock, tracked changes and comments, and the user's tracking mode.
+  // A paragraph not found, or not told apart from another, is a conflict.
+  const found = await locateGroup(ctx, sync, group, call, caps);
   const doc = ctx.document;
   doc.load("changeTrackingMode");
   // A group writes each paragraph once (`groupTargets`); a second target reaching one is a conflict.
   const claimed = new Set<string>();
   const reads = group.map((target) => {
-    const located = found.get(wantOf(target).pid);
-    if (located === undefined || located === "ambiguous") return undefined;
+    const located = found.get(target.pid);
+    if (located === undefined) return undefined;
     const { paragraph } = located;
     const pid = paragraph.uniqueLocalId;
     if (claimed.has(pid)) return undefined;
     claimed.add(pid);
-    if (located.refound) moved.set(target.pid, pid);
     return {
       paragraph,
       pid,
@@ -267,6 +265,37 @@ async function applyBatch(
     const fingerprints = newChanges(w.before, changes);
     state.results[w.index] = appliedResult(w, verified, postText, { fingerprints, commentIds, changes });
   });
+}
+
+/**
+ * The group's paragraphs, by target pid. The first group to run locates every target of the call, by id or else by
+ * its text (`locateParagraphsOrText`), once and before any of the call's writes, and records each pid's paragraph
+ * id; later groups find those ids only. A target absent from the result is a conflict.
+ */
+async function locateGroup(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  group: ApplyTarget[],
+  call: ApplyCall,
+  caps: Capabilities,
+): Promise<Map<string, LocatedParagraph>> {
+  if (call.resolved === undefined) {
+    const wants = call.targets.map(({ pid, baseText, ordinal }) => ({ pid, text: baseText, ordinal }));
+    const found = await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId");
+    const located = new Map([...found].flatMap(([pid, l]) => (l === "ambiguous" ? [] : [[pid, l] as const])));
+    call.resolved = new Map([...located].map(([pid, l]) => [pid, l.paragraph.uniqueLocalId]));
+    return located;
+  }
+  const { resolved } = call;
+  const ids = new Set(group.flatMap((t) => resolved.get(t.pid) ?? []));
+  const byId = await locateParagraphs(ctx, sync, ids, "uniqueLocalId");
+  return new Map(
+    group.flatMap((t) => {
+      const id = resolved.get(t.pid);
+      const located = id === undefined ? undefined : byId.get(id);
+      return located ? [[t.pid, located] as const] : [];
+    }),
+  );
 }
 
 /** Searches the paragraph for a planned range, loading Word's matches up to it. */

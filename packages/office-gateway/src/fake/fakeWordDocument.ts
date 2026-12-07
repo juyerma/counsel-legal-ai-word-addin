@@ -134,9 +134,8 @@ export function createFakeWordDocument(doc: FakeDocument, opts: { latencyMs?: nu
   };
   const selectedParagraphs = () => paragraphs.filter((p) => selection.has(p.pid));
   /**
-   * Each wanted paragraph by its pid, else by its text, as Word's editor locates them (`refindMissing`): a paragraph
-   * another want names by its id is never re-found for it, and one several wants re-find is `"ambiguous"`; one found
-   * nowhere is absent. For a pid wanted more than once, its first want counts.
+   * Each wanted paragraph by its pid, else by its text, as Word's editor locates them: a paragraph another want
+   * names is `"ambiguous"`; one found nowhere is absent. For a pid wanted more than once, its first want counts.
    */
   const locate = (wants: ParagraphWant[]): Map<string, FakeParagraph | "ambiguous"> => {
     const byPid = new Map<string, ParagraphWant>();

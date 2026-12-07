@@ -176,6 +176,43 @@ test("a gone id never re-finds the paragraph a later group's target names, as in
   });
 });
 
+// q and r read the same clause; a gone id's stored ordinal (0) points at q.
+const DUPLICATE_CLAUSE = [
+  { pid: "q", text: PAYMENT },
+  { pid: "mid", text: "Other." },
+  { pid: "r", text: PAYMENT },
+];
+
+test("a gone id whose ordinal points at a paragraph another target names is a conflict, as in the fake", async () => {
+  const { word, office, fake } = await applyInBoth(DUPLICATE_CLAUSE, [
+    edit({ suggestionId: "A", ordinal: 0 }),
+    edit({ suggestionId: "B", pid: "q", ordinal: 0, ops: receipt("delivery") }),
+  ]);
+  expect(office).toEqual([
+    ["A", "conflict"],
+    ["B", "applied"],
+  ]);
+  expect(fake).toEqual(office);
+  expect(word.paragraph("r")).toEqual({ pid: "r", text: PAYMENT });
+});
+
+test("the whole call is located before anything is written, as in the fake", async () => {
+  // Groups [B] and [B2, A]. B rewrites q before A's group runs; A's ordinal still points at q, not at r.
+  const { word, office, fake } = await applyInBoth(DUPLICATE_CLAUSE, [
+    edit({ suggestionId: "B", pid: "q", ordinal: 0, ops: receipt("delivery") }),
+    edit({ suggestionId: "B2", pid: "q", ordinal: 0 }),
+    edit({ suggestionId: "A", ordinal: 0 }),
+  ]);
+  expect(office).toEqual([
+    ["B", "applied"],
+    ["B2", "applied"],
+    ["A", "conflict"],
+  ]);
+  expect(fake).toEqual(office);
+  expect(word.paragraph("q").canonical).toBe(PAYMENT_45.replace("receipt", "delivery"));
+  expect(word.paragraph("r")).toEqual({ pid: "r", text: PAYMENT });
+});
+
 test("two gone ids that re-find one paragraph are conflicts even in different groups, as in the fake", async () => {
   // Groups [A] and [A2, C]. A's and C's paragraphs were different ones reading the same text; only x reads it now.
   const { word, office, fake } = await applyInBoth(
