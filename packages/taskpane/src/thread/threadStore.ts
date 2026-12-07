@@ -269,8 +269,17 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
   let session: Session | undefined;
   let runCount = 0;
   let docKey: Promise<string> | undefined;
-  /** The document's key, found or made on the first run and kept for every later one. */
-  const documentKey = () => (docKey ??= ensureDocKey({ settings: host.settings, documentUrl: host.documentUrl }));
+  /** The document's key, found or made on the first run and kept for every later one; a lookup that failed isn't. */
+  const documentKey = (): Promise<string> => {
+    if (docKey === undefined) {
+      const lookup = ensureDocKey({ settings: host.settings, documentUrl: host.documentUrl });
+      docKey = lookup;
+      lookup.catch(() => {
+        if (docKey === lookup) docKey = undefined;
+      });
+    }
+    return docKey;
+  };
   /** See `ThreadState.knownDocKey`. */
   const knownDocKey = async (): Promise<string | undefined> => {
     const found = await docKey?.catch(() => undefined);

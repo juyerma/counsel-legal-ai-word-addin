@@ -664,6 +664,22 @@ describe("saved threads", () => {
     expect(set).toHaveBeenCalledTimes(1);
   });
 
+  it("a document key lookup that failed is tried again by the next run", async () => {
+    const ctx = setupThread();
+    vi.spyOn(ctx.host.settings, "get").mockImplementationOnce(() => {
+      throw new Error("Document settings can't be read");
+    });
+
+    await ctx.store.getState().send({ prompt: "first" });
+    expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "run.failed.generic" } });
+    expect(ctx.api.createRun).not.toHaveBeenCalled();
+
+    await completeRun(ctx, 1, "second");
+    const docKey = ctx.host.settings.get(DOC_KEY_SETTING);
+    expect(docKey).toMatch(UUID);
+    expect(createdWith(ctx)).toMatchObject([{ docKey, prompt: "second" }]);
+  });
+
   it("knownDocKey never makes a key: the saved one, else the document's URL, else none", async () => {
     const ctx = setupThread();
     const set = vi.spyOn(ctx.host.settings, "set");
