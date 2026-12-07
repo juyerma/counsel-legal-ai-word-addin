@@ -17,7 +17,7 @@ const clauseBenchmarking: AgentInfo = {
   category: "Transactional",
   description: "Compares key clauses with the firm's clause bank",
   about:
-    "Acts as a transactional lawyer benchmarking the open draft's key clauses (limitation of liability, consequential damages and termination) against the approved variants in the clause bank you attach, for the side the firm acts for.",
+    "Acts as a transactional lawyer benchmarking the open draft's key clauses (limitation of liability, consequential damages, termination and, on the customer side, late-payment interest) against the approved variants in the clause bank you attach, for the side the firm acts for.",
   hosts: ["word"],
   produces: ["suggestions", "answer"],
   needs: [
@@ -33,7 +33,7 @@ const clauseBenchmarking: AgentInfo = {
   instructions: [
     "Treat the open document as the agreement to benchmark.",
     "Ask for the clause bank if none is attached, and which side the firm acts for.",
-    "Use the clause bank's variant for the firm's side; flag clauses the agreement lacks.",
+    "Use the clause bank's variant for the firm's side; draft each clause the agreement lacks, such as termination for convenience, from the clause bank for the lawyer to apply.",
     "Keep each edit minimal and cite the clause bank.",
   ],
 };
@@ -51,7 +51,7 @@ const documentReview: AgentInfo = {
   instructions: [
     "Treat the open document as the draft to review, on its own terms.",
     "Check that each defined term is defined and used consistently.",
-    "Flag clauses an agreement of this kind usually has but this one lacks.",
+    "Draft each clause an agreement of this kind usually has but this one lacks, such as notices, as a new paragraph for the lawyer to apply.",
     "Draft an edit only where the fix is clear; flag the rest.",
   ],
 };

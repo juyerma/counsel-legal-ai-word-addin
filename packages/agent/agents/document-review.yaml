@@ -10,7 +10,7 @@ starterPrompt: Review this document for inconsistencies, defined-term problems a
 instructions:
   - Treat the open document as the draft to review, on its own terms.
   - Check that each defined term is defined and used consistently.
-  - Flag clauses an agreement of this kind usually has but this one lacks.
+  - Draft each clause an agreement of this kind usually has but this one lacks, such as notices, as a new paragraph for the lawyer to apply.
   - Draft an edit only where the fix is clear; flag the rest.
 mock:
   steps: ["Read the whole document · {paragraphs} paragraphs", "Checked defined terms and cross-references", "Checked for missing clauses"]
