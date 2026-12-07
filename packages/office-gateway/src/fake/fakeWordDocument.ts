@@ -6,12 +6,13 @@ import {
   holdsLineBreak,
   isParagraphTarget,
   keyCountsOf,
+  ordinalFor,
   planHighlight,
   planTarget,
-  textAfterRecords,
   textBeforeRecords,
   toRejectReport,
   unambiguousRecords,
+  wantForRecords,
   type AppliedRecord,
   type ApplyResult,
   type ChangeFingerprint,
@@ -28,7 +29,7 @@ import {
 } from "../word/editor/paragraphEdits";
 import type { RangeOp } from "../word/editor/rangePlan";
 import { headingLevel } from "../word/outline";
-import { refindMissing, type ParagraphWant } from "../word/refind";
+import { canRefind, refindMissing, type ParagraphWant } from "../word/refind";
 
 export type FakeParagraph = {
   pid: string;
@@ -69,8 +70,9 @@ export type FakeState = {
  * paragraphs this document has inserted; a deleted one stays, reading `""`. `rejectRun` decides which records it may
  * touch and keeps comments with replies as Word's editor does, removes an inserted paragraph, and always restores
  * the text (as on Mac); `highlight` records the texts it would highlight. Like Word's editor, `apply`, `rejectRun`
- * and `highlight` find a paragraph whose pid is gone by its text. Every change to the document, its comments or its
- * settings is reported to `onChange` with the new `state()`.
+ * and `highlight` find a paragraph whose pid is gone by its text, and `rejectRun` a paragraph it deleted by its
+ * `Deleted` changes' text. Every change to the document, its comments or its settings is reported to `onChange` with
+ * the new `state()`.
  */
 export interface FakeWordDocument extends WordDocumentPort, WordEditorPort {
   /** The last citation `selectCitation` showed: `quote` is null when it selected the whole paragraph. */
@@ -197,21 +199,36 @@ export function createFakeWordDocument(
   };
   const selectedParagraphs = () => paragraphs.filter((p) => selection.has(p.pid));
   /**
-   * Each wanted paragraph by its pid, else by its text, as Word's editor locates them: a paragraph another want
-   * names is `"ambiguous"`; one found nowhere is absent. For a pid wanted more than once, its first want counts.
+   * The text a paragraph reading `""` reads with the text marked as deleted: its `Deleted` changes' texts, in order
+   * (deleting a whole paragraph keeps its old text as one).
+   */
+  const deletedTextOf = (pid: string): string =>
+    (changes.get(pid) ?? [])
+      .filter((c) => c.type === "Deleted")
+      .map((c) => c.text)
+      .join("");
+  /**
+   * Each wanted paragraph by its pid, else by its text or, for one Counsel deleted, by its deleted text, as Word's
+   * editor locates them: a paragraph another want names is `"ambiguous"`; one found nowhere is absent. For a pid
+   * wanted more than once, its first want counts.
    */
   const locate = (wants: ParagraphWant[]): Map<string, FakeParagraph | "ambiguous"> => {
     const byPid = new Map<string, ParagraphWant>();
     for (const want of wants) if (!byPid.has(want.pid)) byPid.set(want.pid, want);
     const located = new Map<string, FakeParagraph | "ambiguous">();
-    const missing: (ParagraphWant & { text: string })[] = [];
-    for (const { pid, text, ordinal } of byPid.values()) {
-      const p = find(pid);
-      if (p) located.set(pid, p);
-      else if (text !== undefined) missing.push({ pid, text, ordinal });
+    const missing: ParagraphWant[] = [];
+    for (const want of byPid.values()) {
+      const p = find(want.pid);
+      if (p) located.set(want.pid, p);
+      else if (canRefind(want)) missing.push(want);
     }
     if (missing.length === 0) return located;
-    const listed = paragraphs.map((p, ordinal) => ({ key: p.pid, text: p.text, ordinal }));
+    const listed = paragraphs.map((p, ordinal) => ({
+      key: p.pid,
+      text: p.text,
+      ordinal,
+      ...(p.text === "" ? { deletedText: deletedTextOf(p.pid) } : {}),
+    }));
     for (const [pid, r] of refindMissing(listed, missing, new Set(located.keys()))) {
       located.set(pid, r.kind === "found" ? existing(r.key) : "ambiguous");
     }
@@ -411,7 +428,9 @@ export function createFakeWordDocument(
         const kept = records.map(() => false);
         const pids = [...new Set(records.map((r) => r.pid))];
         const recordsOf = (pid: string) => records.filter((r) => r.pid === pid);
-        const located = locate(pids.map((pid) => ({ pid, text: textAfterRecords(recordsOf(pid)) })));
+        const located = locate(
+          pids.map((pid) => ({ pid, ...wantForRecords(recordsOf(pid)), ...ordinalFor(recordsOf(pid)) })),
+        );
         for (const wanted of pids) {
           const p = located.get(wanted);
           if (p === undefined || p === "ambiguous" || p.lockedControl === true) continue;

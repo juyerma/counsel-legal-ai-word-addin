@@ -321,8 +321,9 @@ export function createSuggestionActions(deps: SuggestionActionsDeps): Suggestion
 
     async rejectRun(runLocalId) {
       if (rejecting.has(runLocalId)) return;
-      const records = (runOf(runLocalId)?.suggestions ?? []).flatMap((item) =>
-        item.status === "applied" && item.record !== undefined ? [item.record] : [],
+      // Each with its suggestion's ordinal: once ids change, the nearest paragraph reading what the record left counts.
+      const records = (runOf(runLocalId)?.suggestions ?? []).flatMap(({ status, record, suggestion }) =>
+        status === "applied" && record !== undefined ? [{ ...record, ordinal: suggestion.ordinal }] : [],
       );
       if (records.length === 0) return;
       rejecting.add(runLocalId);

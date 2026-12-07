@@ -29,11 +29,34 @@ const TERMINATION =
 /** Threads an agent starts are named after it. */
 const CONFORMER = "Term Sheet Conformer";
 const DOCUMENT_REVIEW = "Document Review";
+const CLAUSE_BENCHMARKING = "Clause Benchmarking";
 
 const DOCUMENT_REVIEW_TITLES = [/Define “Parties”/, /“Confidential information” isn't defined/, /Add a notices clause/];
 
 function rowsWithStatus(page: Page, status: SavedSuggestionStatus) {
   return page.locator(`[data-testid="suggestion"][data-status="${status}"]`);
+}
+
+/** Runs Clause Benchmarking against the clause bank for the customer, and waits for its 4 suggestions. */
+async function benchmarkForCustomer(page: Page): Promise<void> {
+  await runAgent(page, "clause", CLAUSE_BENCHMARKING);
+  const card = page.getByTestId("question-card");
+  await card.getByRole("option", { name: "Clause bank (2026)", exact: true }).click();
+  await expect(card).toContainText("2 of 2");
+  await card.getByRole("option", { name: "The customer (buyer)", exact: true }).click();
+
+  await expect(page.getByTestId("suggestion")).toHaveText([
+    /Cap liability at 12 months' fees \(variant A\)/,
+    /Carve confidentiality and indemnity out of the exclusion/,
+    /Add termination for convenience/,
+    /Remove late-payment interest/,
+  ]);
+}
+
+/** Every paragraph's text, without its id, and how many tracked changes and comments the document holds. */
+async function documentContent(page: Page) {
+  const { texts, ...counts } = await documentState(page);
+  return { texts: texts.map(([, text]) => text), ...counts };
 }
 
 /** The paragraph right after `pid`, if any. */
@@ -78,18 +101,7 @@ test("Clause Benchmarking for the customer deletes the late-payment clause and i
 }) => {
   await openPane(page);
   const before = await documentState(page);
-  await runAgent(page, "clause", "Clause Benchmarking");
-  const card = page.getByTestId("question-card");
-  await card.getByRole("option", { name: "Clause bank (2026)", exact: true }).click();
-  await expect(card).toContainText("2 of 2");
-  await card.getByRole("option", { name: "The customer (buyer)", exact: true }).click();
-
-  await expect(page.getByTestId("suggestion")).toHaveText([
-    /Cap liability at 12 months' fees \(variant A\)/,
-    /Carve confidentiality and indemnity out of the exclusion/,
-    /Add termination for convenience/,
-    /Remove late-payment interest/,
-  ]);
+  await benchmarkForCustomer(page);
   await page.getByRole("button", { name: "Apply all (4)" }).click();
 
   await expect(rowsWithStatus(page, "applied")).toHaveCount(4);
@@ -157,6 +169,32 @@ test("after the ids change, Apply finds the clause by its text", async ({ page }
     type: "Added",
     text: "forty-five",
   });
+});
+
+test("after a reopen that changes the ids, Reject this run restores the whole run, the deleted clause too", async ({
+  page,
+}) => {
+  await openPane(page);
+  const before = await documentContent(page);
+  await benchmarkForCustomer(page);
+  await page.getByRole("button", { name: "Apply all (4)" }).click();
+  await expect(rowsWithStatus(page, "applied")).toHaveCount(4);
+  await waitForSaved(page, CLAUSE_BENCHMARKING, ["applied", "applied", "applied", "applied"]);
+
+  // Reopened with every paragraph's id changed: the deleted late-payment clause is now nw-18~r1, reading "".
+  await fake(page, (f) => f.renumber());
+  await page.reload();
+  expect(await fake(page, (f) => f.paragraphText("nw-18~r1"))).toBe("");
+  await openHistory(page);
+  await openThreadFromHistory(page, CLAUSE_BENCHMARKING);
+  await expect(rowsWithStatus(page, "applied")).toHaveCount(4);
+  await rejectThisRun(page);
+
+  await expect(rowsWithStatus(page, "rejected")).toHaveCount(4);
+  await expect(page.getByText(/Counsel left the changes of/)).toHaveCount(0);
+  expect(await fake(page, (f) => f.paragraphText("nw-18~r1"))).toBe(LATE_PAYMENT);
+  expect(await fake(page, (f) => f.trackedChanges("nw-18~r1"))).toEqual([]);
+  expect(await documentContent(page)).toEqual(before);
 });
 
 test("deleting a thread removes it from History and leaves the document", async ({ page }) => {

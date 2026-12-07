@@ -1,7 +1,7 @@
 import type { Capabilities } from "../capabilities";
 import { CounselError } from "../errors";
-import { queueCanonicalText } from "./canonicalText";
-import { refindMissing, type ParagraphWant, type RefindParagraph } from "./refind";
+import { queueCanonicalText, queueTextWithDeletions } from "./canonicalText";
+import { canRefind, refindMissing, type ParagraphWant, type RefindParagraph } from "./refind";
 
 /** Paragraphs per page when paging `body.paragraphs`. */
 export const PAGE_SIZE = 400;
@@ -84,9 +84,11 @@ export type RelocatedParagraph = LocatedParagraph & { refound: boolean };
 
 /**
  * Locates each wanted paragraph by its pid (`locateParagraphs`), keyed by that pid. Only when some pids are missing
- * and have text does it page `body.paragraphs` once more, reading every paragraph's canonical text, to find them
- * by it (`refindMissing`: a paragraph another want names, by id or by text, is `"ambiguous"`). A missing pid
- * without text, or whose text is nowhere, is absent. For a pid wanted more than once, its first want counts.
+ * and have text to find them by (`RefindBy`) does it page `body.paragraphs` once more, reading every paragraph's
+ * canonical text (and, for a want's `deletedText`, its text with the text marked as deleted), to find them by it
+ * (`refindMissing`: a paragraph another want names, by id or by text, is `"ambiguous"`). A missing pid without text,
+ * or whose text is nowhere, is absent; so is one wanted by `deletedText` below WordApi 1.7, which can't read it. For a
+ * pid wanted more than once, its first want counts.
  */
 export async function locateParagraphsOrText(
   ctx: Word.RequestContext,
@@ -102,13 +104,15 @@ export async function locateParagraphsOrText(
   const located = new Map<string, RelocatedParagraph | "ambiguous">(
     [...found].map(([pid, l]) => [pid, { ...l, refound: false }]),
   );
-  const missing = [...byPid.values()].flatMap(({ pid, text, ordinal }) =>
-    found.has(pid) || text === undefined || text === "" ? [] : [{ pid, text, ordinal }],
+  const readsDeleted = caps.word?.getTextOptions === true;
+  const missing = [...byPid.values()].filter(
+    (want) => !found.has(want.pid) && canRefind(want) && (want.deletedText === undefined || readsDeleted),
   );
   if (missing.length === 0) return located;
 
   // Only the paragraphs reading a wanted text matter, so only those are kept.
-  const texts = new Set(missing.map((w) => w.text));
+  const texts = new Set(missing.flatMap((w) => (w.deletedText === undefined && w.text !== undefined ? [w.text] : [])));
+  const deletedTexts = new Set(missing.flatMap((w) => (w.deletedText === undefined ? [] : [w.deletedText])));
   const candidates = new Map<string, RefindParagraph & LocatedParagraph>();
   await pageParagraphs(ctx, sync, withField(select, "uniqueLocalId"), pageSize, async (items, skip) => {
     const pending = items.map((paragraph, i) => ({
@@ -116,13 +120,18 @@ export async function locateParagraphsOrText(
       ordinal: skip + i,
       check: queueIdentityCheck({ paragraph, ordinal: skip + i }),
       text: queueCanonicalText(paragraph, caps),
+      withDeletions: deletedTexts.size > 0 ? queueTextWithDeletions(paragraph, caps) : undefined,
     }));
     if (pending.length > 0) await sync();
-    for (const { paragraph, ordinal, check, text } of pending) {
+    for (const { paragraph, ordinal, check, text, withDeletions } of pending) {
       check();
       const key = paragraph.uniqueLocalId;
       const read = text();
+      const deletedText = read === "" ? withDeletions?.() : undefined;
       if (texts.has(read)) candidates.set(key, { key, text: read, ordinal, paragraph });
+      else if (deletedText !== undefined && deletedTexts.has(deletedText)) {
+        candidates.set(key, { key, text: read, deletedText, ordinal, paragraph });
+      }
     }
     return true;
   });

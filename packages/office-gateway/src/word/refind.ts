@@ -1,21 +1,39 @@
-/** A paragraph as re-finding sees it: `key` names it, `text` is its canonical text, `ordinal` its position. */
-export type RefindParagraph = { key: string; text: string; ordinal: number };
+/**
+ * A paragraph as re-finding sees it: `key` names it, `text` is its canonical text, `ordinal` its position.
+ * `deletedText` is the text it reads with the text marked as deleted, read only where a want needs it (a paragraph
+ * whose canonical text is `""` may be one Counsel deleted as a tracked change).
+ */
+export type RefindParagraph = { key: string; text: string; ordinal: number; deletedText?: string };
 
 export type Refound = { kind: "found"; key: string } | { kind: "none" } | { kind: "ambiguous" };
 
 /**
- * A paragraph to locate by its `pid`, or, once that id is gone, by its exact canonical `text` (the one nearest
- * `ordinal` when several paragraphs read it).
+ * What a paragraph whose id is gone is found again by: its exact canonical `text`; or, for a paragraph Counsel
+ * deleted as a tracked change (which reads `""`), `deletedText`, the text it reads marked as deleted. Of several
+ * matches, the one nearest `ordinal` counts.
  */
-export type ParagraphWant = { pid: string; text?: string; ordinal?: number };
+export type RefindBy = { text?: string; deletedText?: string; ordinal?: number };
+
+/** A paragraph to locate by its `pid`, or, once that id is gone, by its text (`RefindBy`). */
+export type ParagraphWant = RefindBy & { pid: string };
+
+/** Whether `want` can find anything: empty text is never found. */
+export function canRefind(want: RefindBy): boolean {
+  return want.deletedText !== undefined ? want.deletedText !== "" : want.text !== undefined && want.text !== "";
+}
 
 /**
- * Finds a paragraph whose id is gone by its exact text. One match is found; of several, the one strictly nearest
- * to `want.ordinal`, else they are ambiguous (and always without an ordinal). Empty text is never found.
+ * Finds a paragraph whose id is gone by its exact text (`RefindBy`; `deletedText`, when given, is matched among the
+ * paragraphs reading `""`). One match is found; of several, the one strictly nearest to `want.ordinal`, else they are
+ * ambiguous (and always without an ordinal). Empty text is never found.
  */
-export function refindByText(paragraphs: RefindParagraph[], want: { text: string; ordinal?: number }): Refound {
-  if (want.text === "") return { kind: "none" };
-  const matches = paragraphs.filter((p) => p.text === want.text);
+export function refindByText(paragraphs: RefindParagraph[], want: RefindBy): Refound {
+  if (!canRefind(want)) return { kind: "none" };
+  const { deletedText } = want;
+  const matches =
+    deletedText !== undefined
+      ? paragraphs.filter((p) => p.text === "" && p.deletedText === deletedText)
+      : paragraphs.filter((p) => p.text === want.text);
   const [only] = matches;
   if (only === undefined) return { kind: "none" };
   if (matches.length === 1) return { kind: "found", key: only.key };
@@ -36,7 +54,7 @@ export function refindByText(paragraphs: RefindParagraph[], want: { text: string
  */
 export function refindMissing(
   paragraphs: RefindParagraph[],
-  wants: (ParagraphWant & { text: string })[],
+  wants: ParagraphWant[],
   taken: ReadonlySet<string>,
 ): Map<string, Exclude<Refound, { kind: "none" }>> {
   const refound = wants.map((want) => [want.pid, refindByText(paragraphs, want)] as const);

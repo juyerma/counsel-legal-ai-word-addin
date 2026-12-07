@@ -29,12 +29,31 @@ test("empty text is never found", () => {
   expect(refindByText(listed(["", 0]), { text: "", ordinal: 0 })).toEqual({ kind: "none" });
 });
 
+test("a paragraph deleted as a tracked change is found by the text it reads marked as deleted", () => {
+  const paragraphs = [
+    { key: "k0", text: "Net 45.", ordinal: 0 },
+    { key: "k1", text: "", deletedText: "Net 45.", ordinal: 1 },
+    { key: "k2", text: "", ordinal: 2 },
+    { key: "k3", text: "", deletedText: "Net 60.", ordinal: 3 },
+  ];
+  expect(refindByText(paragraphs, { deletedText: "Net 45." })).toEqual({ kind: "found", key: "k1" });
+  expect(refindByText(paragraphs, { text: "Net 45." })).toEqual({ kind: "found", key: "k0" });
+  expect(refindByText(paragraphs, { deletedText: "Net 30." })).toEqual({ kind: "none" });
+  expect(refindByText(paragraphs, { deletedText: "" })).toEqual({ kind: "none" });
+
+  // Several, as for text: the one strictly nearest the ordinal, else ambiguous.
+  const twice = [...paragraphs, { key: "k5", text: "", deletedText: "Net 45.", ordinal: 5 }];
+  expect(refindByText(twice, { deletedText: "Net 45.", ordinal: 2 })).toEqual({ kind: "found", key: "k1" });
+  expect(refindByText(twice, { deletedText: "Net 45.", ordinal: 3 })).toEqual({ kind: "ambiguous" });
+  expect(refindByText(twice, { deletedText: "Net 45." })).toEqual({ kind: "ambiguous" });
+});
+
 const para = (pid: string, text: string): FakeParagraph => ({ pid, text });
 
-async function locate(init: FakeWordInit, wants: ParagraphWant[], pageSize?: number) {
+async function locate(init: FakeWordInit, wants: ParagraphWant[], pageSize?: number, caps = wordCaps()) {
   const fake = createFakeWord(init);
   const found = await fake.run(async (ctx) => {
-    const located = await locateParagraphsOrText(ctx, () => ctx.sync(), wordCaps(), wants, "uniqueLocalId", pageSize);
+    const located = await locateParagraphsOrText(ctx, () => ctx.sync(), caps, wants, "uniqueLocalId", pageSize);
     return new Map(
       [...located].map(([pid, l]) => [
         pid,
@@ -75,6 +94,22 @@ test("a missing id without text never pages again", async () => {
   ]);
   expect(found).toEqual(new Map());
   expect(log.syncs).toBe(1);
+});
+
+test("a missing id Counsel deleted is found again by the text it reads marked as deleted", async () => {
+  // b2 is deleted as a tracked change: Paragraph.text keeps its text, its canonical text is "".
+  const paragraphs = [para("a", "Net 45."), { pid: "b2", text: "Net 45.", canonical: "" }, para("c", "")];
+  const { found, log } = await locate({ paragraphs }, [{ pid: "b", deletedText: "Net 45." }]);
+  expect(found).toEqual(new Map([["b", { id: "b2", ordinal: 1, refound: true }]]));
+  expect(log.getTextCalls).toContainEqual({ includeHiddenText: false, includeTextMarkedAsDeleted: true });
+  // One page by id, then one page to load and one to read every paragraph's text, with and without deletions.
+  expect(log.syncs).toBe(3);
+
+  // Below WordApi 1.7 a paragraph's text can't be read without its deletions: a deleted paragraph isn't found.
+  const legacyCaps = wordCaps({ getTextOptions: false });
+  const legacy = await locate({ paragraphs }, [{ pid: "b", deletedText: "Net 45." }], undefined, legacyCaps);
+  expect(legacy.found).toEqual(new Map());
+  expect(legacy.log.syncs).toBe(1);
 });
 
 test("a paragraph another want names is ambiguous, even when it is the nearest", async () => {

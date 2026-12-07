@@ -23,10 +23,11 @@ import {
   keyCountsOf,
   planHighlight,
   planTarget,
-  textAfterRecords,
+  ordinalFor,
   textBeforeRecords,
   toRejectReport,
   unambiguousRecords,
+  wantForRecords,
   type AppliedRecord,
   type ApplyResult,
   type ApplyTarget,
@@ -34,6 +35,7 @@ import {
   type HighlightTarget,
   type ParagraphTarget,
   type RejectOutcome,
+  type RejectRecord,
   type RejectReport,
   type SearchRange,
   type TextTarget,
@@ -448,7 +450,7 @@ type RejectState = {
 
 /** Rejects in one `Word.run`; if the write sync fails, re-reads what landed. */
 async function rejectRecords(
-  records: AppliedRecord[],
+  records: RejectRecord[],
   caps: Capabilities,
   runDeps: RunWordDeps,
 ): Promise<RejectReport> {
@@ -492,14 +494,18 @@ function queueRejectReads(found: Map<string, LocatedParagraph>, commented: Set<s
 async function rejectBatch(
   ctx: Word.RequestContext,
   sync: Sync,
-  records: AppliedRecord[],
+  records: RejectRecord[],
   caps: Capabilities,
   state: RejectState,
 ): Promise<void> {
-  // 1. Locate the paragraphs (by id, else by the text the records left) and read their text, lock, tracked changes
-  // and comments. A paragraph not found, or not told apart from another, is left alone.
+  // 1. Locate the paragraphs (by id, else by the text the records left, or for a paragraph Counsel deleted by its
+  // deleted text) and read their text, lock, tracked changes and comments. A paragraph not found, or not told apart
+  // from another, is left alone.
   const pids = [...new Set(records.map((r) => r.pid))];
-  const wants = pids.map((pid) => ({ pid, text: textAfterRecords(records.filter((r) => r.pid === pid)) }));
+  const wants = pids.map((pid) => {
+    const mine = records.filter((r) => r.pid === pid);
+    return { pid, ...wantForRecords(mine), ...ordinalFor(mine) };
+  });
   const found = new Map(
     [...(await locateParagraphsOrText(ctx, sync, caps, wants, "uniqueLocalId"))].flatMap(([pid, located]) =>
       located === "ambiguous" ? [] : [[pid, located] as const],

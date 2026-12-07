@@ -717,21 +717,41 @@ test("reject this run leaves an inserted paragraph alone when someone else comme
   expect(reopened.comments("a+1").map((c) => c.text)).toEqual(["Counsel: Notify.", "Lawyer: why?"]);
 });
 
-test("reject this run finds an inserted paragraph whose id changed by its post-apply text", async () => {
+test("reject this run finds inserted and deleted paragraphs whose ids changed by their text", async () => {
   const doc = createFakeWordDocument({ paragraphs: [clause(), payment()] });
   const records = (await doc.apply([insert({ comment: "Counsel: Notify." }), remove()])).map(recordOf);
   doc.renumber();
-  // As in Word's editor, a paragraph is never found again by empty text: the deleted one, reading "", is left alone.
+  // As in Word's editor: the inserted paragraph by its text, the deleted one (reading "") by its deleted text.
   expect(await doc.rejectRun(records)).toEqual({
-    restored: ["i1"],
-    leftAlone: ["d1"],
+    restored: ["i1", "d1"],
+    leftAlone: [],
     unverified: [],
     commentsKept: [],
   });
   expect(await textsOf(doc)).toEqual([
     ["a~r1", CLAUSE],
-    ["p1~r1", ""],
+    ["p1~r1", PAYMENT],
   ]);
+  expect(doc.trackedChanges("p1~r1")).toEqual([]);
+});
+
+test("after renumber, two paragraphs deleted with the same text are told apart only by the ordinal", async () => {
+  const doc = createFakeWordDocument({
+    paragraphs: [clause(), payment(), clause({ pid: "b" }), payment({ pid: "p2" })],
+  });
+  const [first, second] = (await doc.apply([remove(), remove({ suggestionId: "d2", pid: "p2" })])).map(recordOf);
+  if (first === undefined || second === undefined) throw new Error("expected two records");
+  doc.renumber();
+
+  expect(await doc.rejectRun([first])).toEqual({ restored: [], leftAlone: ["d1"], unverified: [], commentsKept: [] });
+  expect(await doc.rejectRun([{ ...second, ordinal: 3 }])).toEqual({
+    restored: ["d2"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(doc.paragraphText("p2~r1")).toBe(PAYMENT);
+  expect(doc.paragraphText("p1~r1")).toBe("");
 });
 
 test("parseFakeState reads back a saved state with every field set, and rejects anything else", () => {

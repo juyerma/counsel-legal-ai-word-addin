@@ -69,6 +69,12 @@ export function holdsLineBreak(text: string): boolean {
 export type { AppliedRecord, ChangeFingerprint } from "@counsel/shared";
 
 /**
+ * A record for Reject this run, with its suggestion's `ordinal` (where Counsel read its paragraph): of several
+ * paragraphs that read what its paragraph should once its id is gone, the one nearest it is found.
+ */
+export type RejectRecord = AppliedRecord & { ordinal?: number };
+
+/**
  * `appliedOps` are the ops written (after rebase or re-anchor). `verified` is false when the text read back isn't
  * `applyOps(preText, appliedOps)`, a comment can't be confirmed, or the write failed partway and the record holds
  * only what landed. `record.pid` is the paragraph's id when written: not the target's when it was found by its text.
@@ -107,13 +113,14 @@ export interface WordEditorPort {
   /** One result per target, in input order. */
   apply(targets: ApplyTarget[]): Promise<ApplyResult[]>;
   /**
-   * In each record's paragraph (by its id, or once that is gone by the text its records left), rejects the tracked
-   * changes matching its fingerprints and deletes its comments that have no replies; a record whose changes can't be
-   * told apart from someone else's is left alone (see `RejectReport`). Never touches other tracked changes (the
+   * In each record's paragraph (by its id, or once that is gone by the text its records left, `wantForRecords`,
+   * nearest its suggestion's ordinal), rejects the tracked changes matching its fingerprints and deletes its comments
+   * that have no replies; a record whose changes can't be told apart from someone else's is left alone (see
+   * `RejectReport`). Never touches other tracked changes (the
    * lawyer's or a co-author's) or the tracking mode. Rejects with a `CounselError` when Word fails before anything
    * was rejected, or when the write failed and Word can't be re-read to tell what landed.
    */
-  rejectRun(records: AppliedRecord[]): Promise<RejectReport>;
+  rejectRun(records: RejectRecord[]): Promise<RejectReport>;
   /**
    * Temporarily highlights each target whose paragraph text still equals its `baseText`; skips the rest. Does
    * nothing where `Range.highlight()` isn't available.
@@ -270,6 +277,24 @@ export function textAfterRecords(records: AppliedRecord[]): string | undefined {
   return ends.size === 1 ? [...ends][0] : undefined;
 }
 
+/**
+ * How to find again, once its id is gone, the paragraph `records` (all for one paragraph) were applied to: by the text
+ * they left it reading (`textAfterRecords`); or, when one of them deleted it as a tracked change (so it reads `""`), by
+ * the text it reads marked as deleted, which is what it read when it was deleted. Empty when neither can be told.
+ */
+export function wantForRecords(records: AppliedRecord[]): { text?: string; deletedText?: string } {
+  const text = textAfterRecords(records);
+  const deleted = records.find((r) => r.kind === "deleteParagraph");
+  if (text === "" && deleted !== undefined) return { deletedText: deleted.preText };
+  return text === undefined ? {} : { text };
+}
+
+/** The ordinal the first of `records` that has one carries, for a want. */
+export function ordinalFor(records: RejectRecord[]): { ordinal?: number } {
+  const ordinal = records.find((r) => r.ordinal !== undefined)?.ordinal;
+  return ordinal === undefined ? {} : { ordinal };
+}
+
 export type RejectOutcome = "restored" | "unverified" | "leftAlone";
 
 /**
@@ -277,7 +302,7 @@ export type RejectOutcome = "restored" | "unverified" | "leftAlone";
  * `commentsKept` when `kept[i]`.
  */
 export function toRejectReport(
-  records: AppliedRecord[],
+  records: RejectRecord[],
   outcomes: RejectOutcome[],
   kept: boolean[] = [],
 ): RejectReport {

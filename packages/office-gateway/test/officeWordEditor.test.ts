@@ -1271,6 +1271,55 @@ test.each([
   },
 );
 
+test("rejectRun finds a paragraph Counsel deleted by its deleted text once its id changed", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()] });
+  const editor = editorFor(fake);
+  const records = (await editor.apply([remove({ comment: "Counsel: Schedule 2 sets payment." })])).map(
+    (r) => applied(r).record,
+  );
+  // The document is reopened and Word hands the paragraph a new id.
+  fake.paragraph("p1").pid = "p1~r1";
+
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1~r1")).toMatchObject({ text: PAYMENT, canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.comments()).toEqual([]);
+});
+
+test("two paragraphs Counsel deleted with the same text are told apart by the suggestion's ordinal", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment("p1"), clause({ pid: "b" }), payment("p2")] });
+  const editor = editorFor(fake);
+  const [first, second] = (await editor.apply([remove(), remove({ suggestionId: "d2", pid: "p2" })])).map(
+    (r) => applied(r).record,
+  );
+  if (first === undefined || second === undefined) throw new Error("expected two records");
+  fake.paragraph("p1").pid = "p1~r1";
+  fake.paragraph("p2").pid = "p2~r1";
+
+  // Without an ordinal, both deleted paragraphs read its text: neither is touched.
+  const writes = fake.log.writes;
+  expect(await editor.rejectRun([first])).toEqual({
+    restored: [],
+    leftAlone: ["d1"],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.log.writes).toBe(writes);
+
+  expect(await editor.rejectRun([{ ...second, ordinal: 3 }])).toEqual({
+    restored: ["d2"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p2~r1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+  expect(fake.paragraph("p1~r1").canonical).toBe("");
+});
+
 test("on the web a rejected delete that doesn't restore its text is unverified", async () => {
   const fake = createFakeWord({ paragraphs: [clause(), payment()], rejectRestoresText: false });
   const editor = editorFor(fake);

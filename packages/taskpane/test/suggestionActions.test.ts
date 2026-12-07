@@ -473,6 +473,23 @@ describe("paragraph suggestions", () => {
     expect(fake.lastSelected).toEqual({ pid: written, quote: "forty-five" });
   });
 
+  it("Reject this run finds a paragraph Counsel deleted after the ids changed, near its suggestion's ordinal", async () => {
+    const { actions, id, fake, status } = await setup({ suggestions: [lateInterestDelete, paymentSuggestion] });
+    await actions.applyAll(id);
+    fake.renumber();
+    const rejectSpy = vi.spyOn(fake, "rejectRun");
+
+    await actions.rejectRun(id);
+
+    expect(rejectSpy.mock.calls[0]?.[0].map((r) => [r.suggestionId, r.ordinal])).toEqual([
+      ["p-s2", 17],
+      ["r-s1", 16],
+    ]);
+    expect([status("p-s2"), status("r-s1")]).toEqual(["rejected", "rejected"]);
+    expect(fake.paragraphText("nw-18~r1")).toBe(LATE_INTEREST);
+    expect(fake.trackedChanges("nw-18~r1")).toEqual([]);
+  });
+
   it("copy copies the new paragraph's text, or the deleted paragraph's", async () => {
     const { actions, id, copySpy } = await setup({ suggestions: [noticesInsert, lateInterestDelete] });
 

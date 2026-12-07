@@ -727,10 +727,12 @@ class FakeParagraphProxy {
     this.ctx.queue(() => this.ctx.world.deleteParagraph(this.model), true);
   }
 
-  getText(options?: unknown): FakeClientResult<string> {
+  /** The canonical text; with `includeTextMarkedAsDeleted`, `Paragraph.text` (hidden text isn't modelled). */
+  getText(options?: { includeHiddenText?: boolean; includeTextMarkedAsDeleted?: boolean }): FakeClientResult<string> {
     this.ctx.world.log.getTextCalls.push(options);
     const result = new FakeClientResult<string>();
-    this.ctx.queue(() => result.resolve(canonicalOf(this.model)));
+    const withDeletions = options?.includeTextMarkedAsDeleted === true;
+    this.ctx.queue(() => result.resolve(withDeletions ? this.model.text : canonicalOf(this.model)));
     return result;
   }
 

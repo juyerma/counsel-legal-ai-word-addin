@@ -17,7 +17,7 @@ export {
   type LocatedParagraph,
   type RelocatedParagraph,
 } from "./word/locate";
-export { refindByText, type ParagraphWant, type Refound } from "./word/refind";
+export { refindByText, type ParagraphWant, type RefindBy, type Refound } from "./word/refind";
 export { findMatches } from "./word/snippet";
 export { planRangeOps, type RangeOp } from "./word/editor/rangePlan";
 export { decideFlag, decideOps, type ApplyMode } from "./word/editor/decide";
@@ -27,6 +27,7 @@ export type {
   ApplyTarget,
   ChangeFingerprint,
   HighlightTarget,
+  RejectRecord,
   RejectReport,
   WordEditorPort,
 } from "./word/editor/editorPort";
