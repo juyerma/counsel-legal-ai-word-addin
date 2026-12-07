@@ -164,7 +164,7 @@ type ThreadsTabProps = {
   /** History shows in its place: the thread, its banner, question card and composer keep their state, hidden. */
   hidden: boolean;
   onReconnect: (() => Promise<void>) | undefined;
-  /** A Retry found the service again. */
+  /** A Retry found the service again: the thread can ask, and its statuses are sent, again. */
   onReconnected: () => void;
 };
 
@@ -241,7 +241,6 @@ function ThreadsTab({ thread, stores, host, composer, shown, hidden, onReconnect
     }
     // Retry goes away with the banner: focus moves on to the prompt, where the lawyer can send again.
     if (document.activeElement === retryButton.current) composer.current?.focus();
-    store.getState().serviceRestored();
     onReconnected();
   };
 
@@ -294,6 +293,8 @@ type AgentsPanelProps = {
   onOpenThread: (thread: SavedThread) => void;
   /** The open thread's row in an agent's Activity was chosen: Threads is to show it. */
   onShowThread: () => void;
+  /** Loads a fresh service config, for Activity's Retry once a load found the service gone. */
+  onReconnect: () => Promise<void>;
 };
 
 /** The Agents tab: the list, or in its place the details of the agent opened from it, until Back. */
@@ -306,6 +307,7 @@ function AgentsPanel({
   onRun,
   onOpenThread,
   onShowThread,
+  onReconnect,
 }: AgentsPanelProps) {
   const agents = useStore(stores.agents, catalog);
   const prefs = useStore(stores.agents, agentPrefs);
@@ -338,6 +340,7 @@ function AgentsPanel({
           onRun={onRun}
           onOpenThread={onOpenThread}
           onShowThread={onShowThread}
+          onReconnect={onReconnect}
         />
       )}
     </>
@@ -462,6 +465,17 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
     [thread],
   );
 
+  // The service is back (a Retry found it): the thread can ask, and send the statuses it couldn't, again.
+  const reconnected = useCallback(() => {
+    thread.store.getState().serviceRestored();
+    onReconnected();
+  }, [thread, onReconnected]);
+  // History's and Activity's Retry, once a load found the service gone, reconnect as the thread's Retry does.
+  const reconnect = useCallback(async () => {
+    await onReconnect?.();
+    reconnected();
+  }, [onReconnect, reconnected]);
+
   const startNewThread = useCallback(() => {
     thread.store.getState().newThread();
     closeHistory();
@@ -500,7 +514,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
             shown={threadShown}
             hidden={history !== undefined}
             onReconnect={onReconnect}
-            onReconnected={onReconnected}
+            onReconnected={reconnected}
           />
           {history !== undefined && (
             <HistoryPanel
@@ -511,6 +525,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
               onOpen={openThread}
               onDeleted={threadDeleted}
               onClose={closeFromHistory}
+              onReconnect={reconnect}
             />
           )}
         </TabPanel>
@@ -524,6 +539,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
             onRun={runAgent}
             onOpenThread={openFromActivity}
             onShowThread={showThread}
+            onReconnect={reconnect}
           />
         </TabPanel>
         <TabPanel tab="library" selected={tab}>

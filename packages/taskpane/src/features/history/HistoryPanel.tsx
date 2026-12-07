@@ -117,6 +117,11 @@ export type HistoryPanelProps = {
   /** A saved thread was deleted (or was already gone). */
   onDeleted: (id: string) => void;
   onClose: () => void;
+  /**
+   * Loads a fresh service config, as the thread's Retry does; rejects while the service is still unavailable. Retry
+   * calls it first when the last load found the service gone.
+   */
+  onReconnect?: () => Promise<void>;
   /** The current time, for when each thread last changed. */
   now?: () => Date;
 };
@@ -136,6 +141,7 @@ export function HistoryPanel({
   onOpen,
   onDeleted,
   onClose,
+  onReconnect,
   now = currentTime,
 }: HistoryPanelProps) {
   const styles = useStyles();
@@ -147,7 +153,7 @@ export function HistoryPanel({
   const listAll = useCallback(() => api.listThreads(), [api]);
   // After a Retry, focus moves on to the title.
   const focusTitle = useCallback(() => title.current?.focus(), []);
-  const { threads, loading, failed, reload, remove, retryButton } = useSavedThreads(listAll, focusTitle);
+  const { threads, loading, failed, retry, remove, retryButton } = useSavedThreads(listAll, focusTitle, onReconnect);
   /** What the last open or delete couldn't do; the next one clears it. */
   const [notice, setNotice] = useState<StringKey>();
   const [confirming, setConfirming] = useState<ThreadSummary>();
@@ -259,7 +265,7 @@ export function HistoryPanel({
           message={t("history.failed")}
           retryButton={retryButton}
           retrying={loading}
-          onRetry={reload}
+          onRetry={retry}
         />
       )}
       {threads !== undefined && threads.length === 0 && <p className={styles.notice}>{t("history.empty")}</p>}

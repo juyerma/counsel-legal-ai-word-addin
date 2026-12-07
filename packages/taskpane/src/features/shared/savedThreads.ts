@@ -1,13 +1,18 @@
 import type { Thread, ThreadsResponse, ThreadSummary } from "@counsel/shared";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import type { ApiClient } from "../../api/apiClient";
+import { isServiceLost, type ApiClient } from "../../api/apiClient";
 
 /** The last load of saved threads; a failure leaves none. */
 type LoadState = { threads?: ThreadSummary[]; loading: boolean; failed: boolean };
 
 export type SavedThreads = LoadState & {
-  /** Loads again: Retry, say. */
+  /** Loads again. */
   reload: () => void;
+  /**
+   * Retry: loads again, after a fresh service config (`reconnect`) when the last load found the service gone; while
+   * that is still unavailable, the failure stays.
+   */
+  retry: () => void;
   /** Takes a thread off the list: it was deleted. */
   remove: (id: string) => void;
   /** Retry's button, which goes away with the failure once a load lands. */
@@ -15,15 +20,24 @@ export type SavedThreads = LoadState & {
 };
 
 /**
- * Saved threads from `load`: loaded at mount, again whenever `load` changes and on `reload`. Only the latest load
- * counts: an earlier one's late answer, or failure, is dropped. When Retry has focus as its load lands, it goes away
- * with the failure: once what loaded shows, `onRetried` moves focus on rather than letting it fall to the page.
+ * Saved threads from `load`: loaded at mount, again whenever `load` changes, on `reload` and on `retry`. Only the
+ * latest load counts: an earlier one's late answer, or failure, is dropped. A load that found the service gone
+ * (`isServiceLost`: unreachable, or it restarted with a new token) can only succeed with a fresh service config, so
+ * `retry` first calls `reconnect` (the path the thread's Retry takes), when given. When Retry has focus as its load
+ * lands, it goes away with the failure: once what loaded shows, `onRetried` moves focus on rather than letting it fall
+ * to the page.
  */
-export function useSavedThreads(load: () => Promise<ThreadsResponse>, onRetried: () => void): SavedThreads {
+export function useSavedThreads(
+  load: () => Promise<ThreadsResponse>,
+  onRetried: () => void,
+  reconnect?: () => Promise<void>,
+): SavedThreads {
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<LoadState>({ loading: true, failed: false });
   const retryButton = useRef<HTMLButtonElement>(null);
   const loads = useRef(0);
+  /** The last load failed because the service is gone. */
+  const lost = useRef(false);
   /** Retry had focus when its load landed. */
   const refocus = useRef(false);
 
@@ -33,11 +47,14 @@ export function useSavedThreads(load: () => Promise<ThreadsResponse>, onRetried:
     void load().then(
       ({ threads }) => {
         if (request !== loads.current) return;
+        lost.current = false;
         refocus.current = retryButton.current !== null && document.activeElement === retryButton.current;
         setState({ threads, loading: false, failed: false });
       },
-      () => {
-        if (request === loads.current) setState({ loading: false, failed: true });
+      (error: unknown) => {
+        if (request !== loads.current) return;
+        lost.current = isServiceLost(error);
+        setState({ loading: false, failed: true });
       },
     );
   }, [load, attempt]);
@@ -49,10 +66,26 @@ export function useSavedThreads(load: () => Promise<ThreadsResponse>, onRetried:
   }, [state, onRetried]);
 
   const reload = useCallback(() => setAttempt((n) => n + 1), []);
+  const retry = useCallback(() => {
+    if (!lost.current || reconnect === undefined) {
+      reload();
+      return;
+    }
+    const request = ++loads.current;
+    setState((current) => ({ ...current, loading: true }));
+    reconnect().then(
+      () => {
+        if (request === loads.current) reload();
+      },
+      () => {
+        if (request === loads.current) setState({ loading: false, failed: true });
+      },
+    );
+  }, [reconnect, reload]);
   const remove = useCallback((id: string) => {
     setState((current) => ({ ...current, threads: current.threads?.filter((thread) => thread.id !== id) }));
   }, []);
-  return { ...state, reload, remove, retryButton };
+  return { ...state, reload, retry, remove, retryButton };
 }
 
 export type OpenSavedThreadOptions = {

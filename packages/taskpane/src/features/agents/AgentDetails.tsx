@@ -103,6 +103,8 @@ export type AgentDetailsProps = {
   onOpenThread: (thread: Thread) => void;
   /** The open thread's row in Activity was chosen: Threads is to show it. */
   onShowThread: () => void;
+  /** Loads a fresh service config, for Activity's Retry once a load found the service gone. */
+  onReconnect?: () => Promise<void>;
   /** The current time, for Last used and Activity. */
   now?: () => Date;
 };
@@ -126,6 +128,7 @@ export function AgentDetails({
   onRun,
   onOpenThread,
   onShowThread,
+  onReconnect,
   now = currentTime,
 }: AgentDetailsProps) {
   const styles = useStyles();
@@ -221,6 +224,7 @@ export function AgentDetails({
             shown={shown}
             onOpenThread={onOpenThread}
             onShowThread={onShowThread}
+            onReconnect={onReconnect}
             now={now}
           />
         ) : (

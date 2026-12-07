@@ -106,8 +106,9 @@ export type ThreadState = {
   /** The thread's title: the saved thread's, or computed like the service's (`threadTitle`) from its first run. */
   title?: string;
   /**
-   * A run failed because the Counsel service is gone (unreachable, or it rejects the pane's token since it
-   * restarted): asking again needs a fresh service config. The thread and its suggestions stay usable meanwhile.
+   * A run, or saving a suggestion's status, found the Counsel service gone (unreachable, or it rejects the pane's token
+   * since it restarted): asking again needs a fresh service config. The thread and its suggestions stay usable
+   * meanwhile.
    */
   serviceLost: boolean;
   /** The last run is starting or streaming. */
@@ -148,6 +149,11 @@ export type ThreadState = {
   knownDocKey(): Promise<string | undefined>;
   /** The pane has a fresh service config: asking works again. */
   serviceRestored(): void;
+  /**
+   * Something other than a run found the Counsel service gone (saving a suggestion's status, say): as when a run
+   * finds it gone, asking needs a fresh service config.
+   */
+  serviceLostDetected(): void;
   /** Stops consuming the active run's events (on unmount). The thread is left as it was. */
   dispose(): void;
   patchSuggestion(runLocalId: string, id: string, patch: Partial<SuggestionItem>): void;
@@ -536,6 +542,10 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
 
       serviceRestored() {
         set({ serviceLost: false });
+      },
+
+      serviceLostDetected() {
+        if (!get().serviceLost) set({ serviceLost: true });
       },
 
       dispose() {

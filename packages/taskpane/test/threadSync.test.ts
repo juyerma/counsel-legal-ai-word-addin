@@ -37,6 +37,17 @@ const serverError = () =>
     debug: { status: 500, code: "server_error", correlationId: "corr-500" },
   });
 
+/** The service restarted with a new token, so it refuses the pane's. */
+const unauthenticated = () =>
+  new CounselError({
+    kind: "api",
+    userMessageKey: "run.failed.unauthenticated",
+    message: "Counsel service error unauthenticated (401)",
+    debug: { status: 401, code: "unauthenticated", correlationId: "corr-401" },
+  });
+
+const unreachable = () => new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+
 /** A thread store with its suggestion actions and the status sync; the sync's waits are recorded, not waited. */
 function setupSync() {
   const ctx = setupThread();
@@ -254,6 +265,170 @@ describe("thread sync", () => {
       [THREAD_ID, "r-s1", { status: "discarded" }],
       [THREAD_ID, "r-s1", { status: "pending" }],
     ]);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("a failure other than a 404 while the view changed sends the latest view at once", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion]);
+    const first = deferred();
+    ctx.api.updateSuggestion.mockImplementationOnce(() => first.promise);
+
+    ctx.actions.discard(run, "r-s1");
+    await settle();
+    ctx.actions.undoDiscard(run, "r-s1");
+    first.reject(serverError());
+    await settle();
+
+    expect(ctx.posts()).toEqual([
+      [THREAD_ID, "r-s1", { status: "discarded" }],
+      [THREAD_ID, "r-s1", { status: "pending" }],
+    ]);
+    expect(ctx.waits).toEqual([]);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it.each([
+    ["the restarted service refuses the pane's token", unauthenticated],
+    ["the service can't be reached", unreachable],
+  ])("a post that finds the service gone marks it lost: %s", async (_, error) => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion]);
+    ctx.api.updateSuggestion.mockRejectedValueOnce(error());
+
+    ctx.actions.discard(run, "r-s1");
+    await settle();
+
+    expect(ctx.posts()).toHaveLength(1);
+    expect(ctx.waits).toEqual([]);
+    expect(ctx.store.getState().serviceLost).toBe(true);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("once the service is back, each view it didn't take is sent, the latest only", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion, renewalFlag, liabilitySuggestion]);
+    ctx.api.updateSuggestion.mockRejectedValue(unauthenticated());
+
+    await ctx.actions.apply(run, ["r-s1"]);
+    await settle();
+    ctx.actions.discard(run, "r-s3");
+    await settle();
+    ctx.actions.undoDiscard(run, "r-s3");
+    ctx.actions.discard(run, "r-s3");
+    await settle();
+    expect(ctx.store.getState().serviceLost).toBe(true);
+    const { record, appliedOps } = itemOf(ctx, "r-s1");
+
+    ctx.api.updateSuggestion.mockReset();
+    ctx.api.updateSuggestion.mockResolvedValue(undefined);
+    ctx.store.getState().serviceRestored();
+    await settle();
+
+    expect(ctx.posts()).toEqual([
+      [THREAD_ID, "r-s1", { status: "applied", verified: true, record, appliedOps }],
+      [THREAD_ID, "r-s3", { status: "discarded" }],
+    ]);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("a view the service didn't take survives New thread and opening another thread, and is sent once it's back", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion, renewalFlag]);
+    ctx.api.updateSuggestion.mockRejectedValue(unauthenticated());
+    await ctx.actions.apply(run, ["r-s1"]);
+    await settle();
+    const { record, appliedOps } = itemOf(ctx, "r-s1");
+
+    ctx.store.getState().newThread();
+    await settle();
+    // Another thread, whose run and suggestion ids are the same as this one's.
+    const other = savedThread([savedRun({ suggestions: [{ suggestion: paymentSuggestion, status: "pending" }] })], {
+      id: OTHER_THREAD,
+    });
+    ctx.store.getState().open(other, [conformer]);
+    await settle();
+
+    ctx.api.updateSuggestion.mockReset();
+    ctx.api.updateSuggestion.mockResolvedValue(undefined);
+    ctx.store.getState().serviceRestored();
+    await settle();
+
+    expect(ctx.posts()).toEqual([[THREAD_ID, "r-s1", { status: "applied", verified: true, record, appliedOps }]]);
+    expect(itemOf(ctx, "r-s1").status).toBe("pending");
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("a thread opened again shows, and sends, the view its service didn't take", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion]);
+    ctx.api.updateSuggestion.mockRejectedValue(unreachable());
+    await ctx.actions.apply(run, ["r-s1"]);
+    await settle();
+    const { record, appliedOps } = itemOf(ctx, "r-s1");
+    ctx.store.getState().newThread();
+
+    // The network is back; the service still has the suggestion pending.
+    ctx.api.updateSuggestion.mockReset();
+    ctx.api.updateSuggestion.mockResolvedValue(undefined);
+    const stale = savedThread([savedRun({ suggestions: [{ suggestion: paymentSuggestion, status: "pending" }] })]);
+    ctx.store.getState().open(stale, [conformer]);
+    await settle();
+
+    expect(itemOf(ctx, "r-s1")).toMatchObject({ status: "applied", verified: true, record, appliedOps });
+    expect(ctx.posts()).toEqual([[THREAD_ID, "r-s1", { status: "applied", verified: true, record, appliedOps }]]);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("a request in flight when its run leaves the store completes; one that fails is sent once the service is back", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion, renewalFlag]);
+    const first = deferred();
+    const second = deferred();
+    ctx.api.updateSuggestion.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+    ctx.actions.discard(run, "r-s1");
+    ctx.actions.discard(run, "r-s2");
+    await settle();
+
+    ctx.store.getState().newThread();
+    first.resolve();
+    second.reject(unreachable());
+    await settle();
+    expect(ctx.store.getState().serviceLost).toBe(true);
+
+    ctx.api.updateSuggestion.mockClear();
+    ctx.store.getState().serviceRestored();
+    await settle();
+    expect(ctx.posts()).toEqual([[THREAD_ID, "r-s2", { status: "discarded" }]]);
+
+    // Sent: nothing is left to send.
+    ctx.store.getState().serviceLostDetected();
+    ctx.store.getState().serviceRestored();
+    await settle();
+    expect(ctx.posts()).toHaveLength(1);
+    ctx.actions.dispose();
+    ctx.sync.dispose();
+  });
+
+  it("a status the service never finds isn't sent again once the service is back", async () => {
+    const ctx = setupSync();
+    const run = await runWith(ctx, [paymentSuggestion]);
+    ctx.api.updateSuggestion.mockRejectedValue(notFound());
+    ctx.actions.discard(run, "r-s1");
+    await settle();
+    expect(ctx.posts()).toHaveLength(NOT_FOUND_RETRIES + 1);
+
+    ctx.store.getState().serviceLostDetected();
+    ctx.store.getState().serviceRestored();
+    await settle();
+
+    expect(ctx.posts()).toHaveLength(NOT_FOUND_RETRIES + 1);
     ctx.actions.dispose();
     ctx.sync.dispose();
   });

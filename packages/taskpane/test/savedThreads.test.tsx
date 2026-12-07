@@ -1,3 +1,4 @@
+import { CounselError } from "@counsel/office-gateway";
 import type { Thread, ThreadsResponse, ThreadSummary } from "@counsel/shared";
 import { act, renderHook } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
@@ -48,6 +49,48 @@ describe("saved threads", () => {
     expect(load).toHaveBeenCalledTimes(2);
     expect(result.current).toMatchObject({ loading: false, failed: false });
     expect(result.current.threads?.map((thread) => thread.title)).toEqual(["The latest"]);
+  });
+
+  test("Retry after a load found the service gone reconnects first; after any other failure it just loads", async () => {
+    const load = vi.fn<() => Promise<ThreadsResponse>>();
+    load
+      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }))
+      .mockResolvedValueOnce({ threads: [summary(OTHER_ID, "Found")] })
+      .mockRejectedValueOnce(new Error("Server error"))
+      .mockResolvedValueOnce({ threads: [] });
+    const reconnect = vi.fn<() => Promise<void>>();
+    reconnect.mockRejectedValueOnce(new Error("still down")).mockResolvedValueOnce(undefined);
+    const { result } = renderHook(() => useSavedThreads(load, vi.fn(), reconnect));
+    await act(settle);
+    expect(result.current).toMatchObject({ loading: false, failed: true });
+
+    // The service is still gone: the failure stays, for another Retry.
+    await act(async () => {
+      result.current.retry();
+      await settle();
+    });
+    expect(reconnect).toHaveBeenCalledTimes(1);
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(result.current).toMatchObject({ loading: false, failed: true });
+
+    await act(async () => {
+      result.current.retry();
+      await settle();
+    });
+    expect(reconnect).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(result.current.threads?.map((thread) => thread.title)).toEqual(["Found"]);
+
+    act(() => result.current.reload());
+    await act(settle);
+    expect(result.current).toMatchObject({ loading: false, failed: true });
+    await act(async () => {
+      result.current.retry();
+      await settle();
+    });
+    expect(reconnect).toHaveBeenCalledTimes(2);
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(result.current).toMatchObject({ loading: false, failed: false, threads: [] });
   });
 
   test("a thread opens one at a time; the open one isn't loaded again; busy opens nothing", async () => {

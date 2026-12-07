@@ -56,6 +56,11 @@ export type AgentActivityProps = {
   onOpenThread: (thread: Thread) => void;
   /** The open thread's row was chosen: Threads is to show it. */
   onShowThread: () => void;
+  /**
+   * Loads a fresh service config, as the thread's Retry does; rejects while the service is still unavailable. Retry
+   * calls it first when the last load found the service gone.
+   */
+  onReconnect?: () => Promise<void>;
   /** The current time, for when the agent last ran in each thread. */
   now?: () => Date;
 };
@@ -75,6 +80,7 @@ export function AgentActivity({
   shown,
   onOpenThread,
   onShowThread,
+  onReconnect,
   now = currentTime,
 }: AgentActivityProps) {
   const styles = useStyles();
@@ -86,7 +92,7 @@ export function AgentActivity({
     () => (root.current?.querySelector<HTMLElement>("[data-thread-open]") ?? empty.current)?.focus(),
     [],
   );
-  const { threads, loading, failed, reload, retryButton } = useSavedThreads(listMine, focusLoaded);
+  const { threads, loading, failed, reload, retry, retryButton } = useSavedThreads(listMine, focusLoaded, onReconnect);
   // Shown again after the Agents tab was away: it loads again.
   const [wasShown, setWasShown] = useState(shown);
   if (shown !== wasShown) {
@@ -123,7 +129,7 @@ export function AgentActivity({
           message={t("agent.activityFailed")}
           retryButton={retryButton}
           retrying={loading}
-          onRetry={reload}
+          onRetry={retry}
         />
       )}
       {threads !== undefined && entries.length === 0 && (

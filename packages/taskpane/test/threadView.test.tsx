@@ -693,4 +693,38 @@ describe("service lost", () => {
     expect(api.createRun).toHaveBeenCalledTimes(3);
     expect(runBlocks()).toHaveLength(3);
   });
+
+  it("a status the restarted service refuses shows the banner; Retry sends it", async () => {
+    const onReconnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const { api, feed } = renderApp({ document: createFakeWordDocument(northwindMsa), onReconnect });
+    await settle();
+    await ask("Conform this document.");
+    await settle(() => feed("run-1").push([1, suggestionEvent(paymentSuggestion)], [2, completed]));
+    api.updateSuggestion.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.unauthenticated",
+        debug: { status: 401, code: "unauthenticated" },
+      }),
+    );
+
+    await settle(() =>
+      fireEvent.click(within(suggestionRow(paymentSuggestion.title)).getByRole("button", { name: "Apply" })),
+    );
+    expect(statusOf(paymentSuggestion.title)).toBe("applied");
+    expect(api.updateSuggestion).toHaveBeenCalledTimes(1);
+    expect(banner()).toBeTruthy();
+    expect(sendButton().disabled).toBe(true);
+
+    await settle(() => fireEvent.click(retry()));
+
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(banner()).toBeNull();
+    expect(api.updateSuggestion).toHaveBeenCalledTimes(2);
+    expect(api.updateSuggestion).toHaveBeenLastCalledWith(
+      THREAD_ID,
+      "r-s1",
+      expect.objectContaining({ status: "applied", verified: true }),
+    );
+  });
 });

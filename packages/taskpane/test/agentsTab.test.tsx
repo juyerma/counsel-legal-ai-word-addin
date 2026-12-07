@@ -1,5 +1,5 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
-import { createFakeWordDocument, northwindMsa } from "@counsel/office-gateway";
+import { CounselError, createFakeWordDocument, northwindMsa } from "@counsel/office-gateway";
 import type { AgentInfo, ThreadsResponse, ThreadSummary } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
@@ -771,6 +771,23 @@ describe("Activity", () => {
     expect(screen.queryByText("Counsel couldn't load this agent's activity.")).toBeNull();
     // Retry goes away with the notice: focus moves on to what loaded rather than falling to the page.
     expect(document.activeElement).toBe(within(activity()).getByText("No runs yet."));
+  });
+
+  test("Activity's Retry after a load found the service gone reconnects first", async () => {
+    const { api } = fakeService(CATALOG);
+    api.listThreads
+      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }))
+      .mockResolvedValueOnce({ threads: [] });
+    const onReconnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    renderDetails({ api, onReconnect });
+    await settle(() => fireEvent.click(tab("Activity")));
+    expect(within(activity()).getByText("Counsel couldn't load this agent's activity.")).toBeTruthy();
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Retry" })));
+
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(api.listThreads).toHaveBeenCalledTimes(2);
+    expect(within(activity()).getByText("No runs yet.")).toBeTruthy();
   });
 
   test("opening a thread from Activity shows it in Threads", async () => {

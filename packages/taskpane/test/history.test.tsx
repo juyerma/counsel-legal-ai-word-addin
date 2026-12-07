@@ -92,12 +92,15 @@ async function renderPanel(threads: ThreadSummary[], props: Partial<HistoryPanel
 }
 
 /** The pane on a fake service and the Northwind MSA, whose settings hold `settings`. */
-async function renderApp(settings: Record<string, string> = { [DOC_KEY_SETTING]: DOC_KEY }) {
+async function renderApp(
+  settings: Record<string, string> = { [DOC_KEY_SETTING]: DOC_KEY },
+  onReconnect?: () => Promise<void>,
+) {
   const { api, feed } = fakeService();
   const host = { ...fakeHost(createFakeWordDocument(northwindMsa)), settings: createMemoryDocumentSettings(settings) };
   render(
     <FluentProvider theme={webLightTheme}>
-      <App host={host} api={api} storage={memoryStore()} />
+      <App host={host} api={api} storage={memoryStore()} onReconnect={onReconnect} />
     </FluentProvider>,
   );
   await settle();
@@ -376,6 +379,27 @@ describe("History", () => {
     expect(api.listThreads).toHaveBeenCalledTimes(2);
     expect(screen.queryByText(t("history.failed"))).toBeNull();
     expect(screen.getByText(t("history.empty"))).toBeTruthy();
+  });
+
+  test("Retry after a load found the service gone reconnects first, as the thread's Retry does", async () => {
+    const onReconnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
+    const { api } = await renderApp(undefined, onReconnect);
+    const lost = new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+    api.listThreads.mockRejectedValue(lost);
+    await settle(() => fireEvent.click(historyButton()));
+    expect(screen.getByText(t("history.failed"))).toBeTruthy();
+    expect(api.getAgents).toHaveBeenCalledTimes(1);
+
+    api.listThreads.mockResolvedValue({
+      threads: [summary(threadId(1), { title: "Term Sheet Conformer", updatedAt: "2026-12-06T11:00:00.000Z" })],
+    });
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: t("boot.retry") })));
+
+    expect(onReconnect).toHaveBeenCalledTimes(1);
+    expect(screen.queryByText(t("history.failed"))).toBeNull();
+    expect(rows("This document")).toHaveLength(1);
+    // As after the thread's Retry, the pane loads its catalogs again.
+    expect(api.getAgents).toHaveBeenCalledTimes(2);
   });
 
   test("Esc closes History without stopping a run", async () => {
