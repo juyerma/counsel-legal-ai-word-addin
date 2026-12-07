@@ -2,7 +2,6 @@ import {
   Button,
   makeStyles,
   MessageBar,
-  MessageBarActions,
   MessageBarBody,
   Spinner,
   tokens,
@@ -11,10 +10,12 @@ import {
 } from "@fluentui/react-components";
 import { ArrowLeft20Regular, Delete20Regular } from "@fluentui/react-icons";
 import type { Thread, ThreadSummary } from "@counsel/shared";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { isNotFound, type ApiClient } from "../../api/apiClient";
 import { t, type StringKey } from "../../strings/t";
 import { DisabledReason } from "../shared/DisabledReason";
+import { LoadFailedNotice } from "../shared/LoadFailedNotice";
+import { useOpenSavedThread, useSavedThreads } from "../shared/savedThreads";
 import { ThreadRow } from "../shared/ThreadRow";
 import { timeAgo } from "../shared/timeAgo";
 import { DeleteThreadDialog } from "./DeleteThreadDialog";
@@ -56,9 +57,6 @@ const useStyles = makeStyles({
 const RECENT_MAX = 20;
 
 const byNewest = (a: ThreadSummary, b: ThreadSummary) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt);
-
-/** The last load of the threads; a failure leaves none. */
-type LoadState = { threads?: ThreadSummary[]; loading: boolean; failed: boolean };
 
 type HistoryRowProps = {
   thread: ThreadSummary;
@@ -146,15 +144,15 @@ export function HistoryPanel({
   const recentId = useId();
   const root = useRef<HTMLElement>(null);
   const title = useRef<HTMLHeadingElement>(null);
-  const retryButton = useRef<HTMLButtonElement>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [load, setLoad] = useState<LoadState>({ loading: true, failed: false });
+  const listAll = useCallback(() => api.listThreads(), [api]);
+  // After a Retry, focus moves on to the title.
+  const focusTitle = useCallback(() => title.current?.focus(), []);
+  const { threads, loading, failed, reload, remove, retryButton } = useSavedThreads(listAll, focusTitle);
   /** What the last open or delete couldn't do; the next one clears it. */
   const [notice, setNotice] = useState<StringKey>();
   const [confirming, setConfirming] = useState<ThreadSummary>();
   const [deleting, setDeleting] = useState(false);
-  const opening = useRef(false);
-  /** Cleared on unmount: a thread that loads after History closed isn't opened. */
+  /** Cleared on unmount: a delete that lands after History closed changes nothing here. */
   const mounted = useRef(false);
 
   useEffect(() => {
@@ -165,46 +163,15 @@ export function HistoryPanel({
     };
   }, []);
 
-  // Only the latest load counts.
-  const loads = useRef(0);
-  useEffect(() => {
-    const request = ++loads.current;
-    setLoad((current) => (current.loading ? current : { ...current, loading: true }));
-    void api.listThreads().then(
-      ({ threads }) => {
-        if (request !== loads.current) return;
-        // Retry goes away with the notice: focus moves on to the title rather than falling to the page.
-        if (retryButton.current !== null && document.activeElement === retryButton.current) title.current?.focus();
-        setLoad({ threads, loading: false, failed: false });
-      },
-      () => {
-        if (request === loads.current) setLoad({ loading: false, failed: true });
-      },
-    );
-  }, [api, attempt]);
-
-  const open = (thread: ThreadSummary) => {
-    if (thread.id === currentThreadId) {
-      onClose();
-      return;
-    }
-    if (!canOpen || opening.current) return;
-    opening.current = true;
-    setNotice(undefined);
-    void api
-      .getThread(thread.id)
-      .then(
-        (saved) => {
-          if (mounted.current) onOpen(saved);
-        },
-        () => {
-          if (mounted.current) setNotice("history.openFailed");
-        },
-      )
-      .finally(() => {
-        opening.current = false;
-      });
-  };
+  const open = useOpenSavedThread({
+    api,
+    currentThreadId,
+    canOpen,
+    onOpen,
+    onCurrent: onClose,
+    onStart: () => setNotice(undefined),
+    onFailed: () => setNotice("history.openFailed"),
+  });
 
   const isDeleteBusy = (thread: ThreadSummary) => thread.id === currentThreadId && !canOpen;
   const askDelete = (thread: ThreadSummary) => {
@@ -239,7 +206,7 @@ export function HistoryPanel({
     if (!mounted.current) return;
     // Out of the dialog before it closes, so it doesn't hand focus back to the row that goes.
     focusPast(thread.id);
-    setLoad((current) => ({ ...current, threads: current.threads?.filter(({ id }) => id !== thread.id) }));
+    remove(thread.id);
     setDeleting(false);
     setConfirming(undefined);
   };
@@ -251,7 +218,6 @@ export function HistoryPanel({
     onClose();
   };
 
-  const { threads, loading, failed } = load;
   const sorted = [...(threads ?? [])].sort(byNewest);
   const mine = docKey === undefined ? [] : sorted.filter((thread) => thread.docKey === docKey);
   const recent = sorted.filter((thread) => docKey === undefined || thread.docKey !== docKey).slice(0, RECENT_MAX);
@@ -265,7 +231,7 @@ export function HistoryPanel({
           now={time}
           openBusy={!canOpen && thread.id !== currentThreadId}
           deleteBusy={isDeleteBusy(thread)}
-          onOpen={open}
+          onOpen={({ id }) => open(id)}
           onDelete={askDelete}
         />
       ))}
@@ -289,14 +255,12 @@ export function HistoryPanel({
       )}
       {loading && <Spinner className={styles.status} size="tiny" label={t("history.loading")} />}
       {failed && (
-        <MessageBar intent="error" layout="multiline">
-          <MessageBarBody>{t("history.failed")}</MessageBarBody>
-          <MessageBarActions>
-            <Button ref={retryButton} disabledFocusable={loading} onClick={() => setAttempt((n) => n + 1)}>
-              {t("boot.retry")}
-            </Button>
-          </MessageBarActions>
-        </MessageBar>
+        <LoadFailedNotice
+          message={t("history.failed")}
+          retryButton={retryButton}
+          retrying={loading}
+          onRetry={reload}
+        />
       )}
       {threads !== undefined && threads.length === 0 && <p className={styles.notice}>{t("history.empty")}</p>}
       {mine.length > 0 && (

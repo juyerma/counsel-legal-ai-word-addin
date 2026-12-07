@@ -1,6 +1,6 @@
 import { FluentProvider, webLightTheme } from "@fluentui/react-components";
 import { createFakeWordDocument, northwindMsa } from "@counsel/office-gateway";
-import type { AgentInfo, ThreadSummary } from "@counsel/shared";
+import type { AgentInfo, ThreadsResponse, ThreadSummary } from "@counsel/shared";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { useStore } from "zustand";
@@ -10,6 +10,7 @@ import { AgentDetails, type AgentDetailsProps } from "../src/features/agents/Age
 import { AgentsTab } from "../src/features/agents/AgentsTab";
 import {
   completed,
+  deferred,
   delta,
   fakeHost,
   fakeService,
@@ -237,6 +238,7 @@ function renderDetails(props: Partial<AgentDetailsProps> = {}) {
     canRun: true,
     api: fakeService(CATALOG).api,
     currentThreadId: undefined,
+    shown: true,
     onBack: vi.fn(),
     onToggleStar: vi.fn(),
     onRun: vi.fn(),
@@ -820,6 +822,33 @@ describe("Activity", () => {
     expect(isSelected("Threads")).toBe(true);
     expect(api.getThread).toHaveBeenCalledTimes(2);
     expect(document.activeElement).toBe(prompt());
+  });
+
+  test("Activity loads again when Agents shows again, listing a run made meanwhile", async () => {
+    const { api, feed } = await renderApp();
+    const reloaded = deferred<ThreadsResponse>();
+    api.listThreads.mockResolvedValueOnce({ threads: [] }).mockReturnValueOnce(reloaded.promise);
+    await settle(() => fireEvent.click(tab("Agents")));
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Key Terms Summary" })));
+    await settle(() => fireEvent.click(tab("Activity")));
+    expect(within(activity()).getByText("No runs yet.")).toBeTruthy();
+
+    await settle(() => fireEvent.click(screen.getByRole("button", { name: "Run agent" })));
+    await settle(() => fireEvent.keyDown(prompt(), { key: "Enter" }));
+    await settle(() => feed().push([1, delta("The term is two years.")], [2, completed]));
+    expect(api.listThreads).toHaveBeenCalledTimes(1);
+
+    await settle(() => fireEvent.click(tab("Agents")));
+    expect(api.listThreads).toHaveBeenCalledTimes(2);
+    expect(api.listThreads).toHaveBeenLastCalledWith({ agentId: "key-terms-summary" });
+    // Until it lands, what was listed stays, without a spinner.
+    expect(within(activity()).getByText("No runs yet.")).toBeTruthy();
+    expect(within(activity()).queryByRole("progressbar")).toBeNull();
+
+    await settle(() =>
+      reloaded.resolve({ threads: [summary(THREAD_ID, "Key Terms Summary", [[keyTerms, new Date()]])] }),
+    );
+    expect(activityRows()).toEqual(["Key Terms SummaryNow"]);
   });
 
   test("while a run is active, other threads say why; the open one shows it", async () => {

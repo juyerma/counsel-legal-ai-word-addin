@@ -285,6 +285,8 @@ type AgentsPanelProps = {
   api: ApiClient;
   /** The thread shown in Threads. */
   currentThreadId: string | undefined;
+  /** The Agents tab shows. */
+  shown: boolean;
   /** False while a run is active or an apply or reject is in flight. */
   canRun: boolean;
   onRun: (agent: AgentInfo) => void;
@@ -295,7 +297,16 @@ type AgentsPanelProps = {
 };
 
 /** The Agents tab: the list, or in its place the details of the agent opened from it, until Back. */
-function AgentsPanel({ stores, api, currentThreadId, canRun, onRun, onOpenThread, onShowThread }: AgentsPanelProps) {
+function AgentsPanel({
+  stores,
+  api,
+  currentThreadId,
+  shown,
+  canRun,
+  onRun,
+  onOpenThread,
+  onShowThread,
+}: AgentsPanelProps) {
   const agents = useStore(stores.agents, catalog);
   const prefs = useStore(stores.agents, agentPrefs);
   const [openId, setOpenId] = useState<string>();
@@ -321,6 +332,7 @@ function AgentsPanel({ stores, api, currentThreadId, canRun, onRun, onOpenThread
           canRun={canRun}
           api={api}
           currentThreadId={currentThreadId}
+          shown={shown}
           onBack={back}
           onToggleStar={toggleStar}
           onRun={onRun}
@@ -507,6 +519,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
             stores={stores}
             api={api}
             currentThreadId={currentThreadId}
+            shown={tab === "agents"}
             canRun={canStartNew}
             onRun={runAgent}
             onOpenThread={openFromActivity}

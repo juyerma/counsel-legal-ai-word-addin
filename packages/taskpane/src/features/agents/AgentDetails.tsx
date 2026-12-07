@@ -94,6 +94,8 @@ export type AgentDetailsProps = {
   api: Pick<ApiClient, "listThreads" | "getThread">;
   /** The thread shown in Threads: its row in Activity shows it there rather than opening it again. */
   currentThreadId: string | undefined;
+  /** The Agents tab shows: Activity loads again each time it shows again. */
+  shown: boolean;
   onBack: () => void;
   onToggleStar: (id: string) => void;
   onRun: (agent: AgentInfo) => void;
@@ -118,6 +120,7 @@ export function AgentDetails({
   canRun,
   api,
   currentThreadId,
+  shown,
   onBack,
   onToggleStar,
   onRun,
@@ -215,6 +218,7 @@ export function AgentDetails({
             agentId={agent.id}
             currentThreadId={currentThreadId}
             canOpen={canRun}
+            shown={shown}
             onOpenThread={onOpenThread}
             onShowThread={onShowThread}
             now={now}

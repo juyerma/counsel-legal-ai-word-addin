@@ -1,15 +1,10 @@
-import {
-  Button,
-  makeStyles,
-  MessageBar,
-  MessageBarActions,
-  MessageBarBody,
-  Spinner,
-} from "@fluentui/react-components";
+import { makeStyles, MessageBar, MessageBarBody, Spinner } from "@fluentui/react-components";
 import type { Thread, ThreadSummary } from "@counsel/shared";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import type { ApiClient } from "../../api/apiClient";
 import { t } from "../../strings/t";
+import { LoadFailedNotice } from "../shared/LoadFailedNotice";
+import { useOpenSavedThread, useSavedThreads } from "../shared/savedThreads";
 import { ThreadRow } from "../shared/ThreadRow";
 import { timeAgoLabel } from "../shared/timeAgo";
 
@@ -45,9 +40,6 @@ function entriesFor(threads: readonly ThreadSummary[], agentId: string): Entry[]
     .slice(0, ACTIVITY_MAX);
 }
 
-/** The last load of the agent's threads; a failure leaves none. */
-type LoadState = { threads?: ThreadSummary[]; loading: boolean; failed: boolean };
-
 export type AgentActivityProps = {
   api: Pick<ApiClient, "listThreads" | "getThread">;
   agentId: string;
@@ -55,6 +47,11 @@ export type AgentActivityProps = {
   currentThreadId: string | undefined;
   /** False while a run is active or an apply or reject is in flight: other threads can't be opened, and say why. */
   canOpen: boolean;
+  /**
+   * The Agents tab shows. Each time it shows again, Activity loads again (the agent may have run, or a thread been
+   * deleted, meanwhile); a thread that loads while it doesn't show isn't opened.
+   */
+  shown: boolean;
   /** A thread was loaded to be opened in Threads. */
   onOpenThread: (thread: Thread) => void;
   /** The open thread's row was chosen: Threads is to show it. */
@@ -66,14 +63,16 @@ export type AgentActivityProps = {
 const currentTime = () => new Date();
 
 /**
- * The saved threads the agent ran in, loaded each time it shows: at most 10, each with when the agent last ran there,
- * newest first. A thread opens in Threads.
+ * The saved threads the agent ran in, loaded each time Activity is chosen and each time the Agents tab shows again:
+ * at most 10, each with when the agent last ran there, newest first. A thread opens in Threads. A load once the list
+ * shows leaves it in place until it lands.
  */
 export function AgentActivity({
   api,
   agentId,
   currentThreadId,
   canOpen,
+  shown,
   onOpenThread,
   onShowThread,
   now = currentTime,
@@ -81,72 +80,32 @@ export function AgentActivity({
   const styles = useStyles();
   const root = useRef<HTMLDivElement>(null);
   const empty = useRef<HTMLParagraphElement>(null);
-  const retryButton = useRef<HTMLButtonElement>(null);
-  const [attempt, setAttempt] = useState(0);
-  const [load, setLoad] = useState<LoadState>({ loading: true, failed: false });
+  const listMine = useCallback(() => api.listThreads({ agentId }), [api, agentId]);
+  // After a Retry, focus moves on to the first thread, or to "No runs yet.".
+  const focusLoaded = useCallback(
+    () => (root.current?.querySelector<HTMLElement>("[data-thread-open]") ?? empty.current)?.focus(),
+    [],
+  );
+  const { threads, loading, failed, reload, retryButton } = useSavedThreads(listMine, focusLoaded);
+  // Shown again after the Agents tab was away: it loads again.
+  const [wasShown, setWasShown] = useState(shown);
+  if (shown !== wasShown) {
+    setWasShown(shown);
+    if (shown) reload();
+  }
   /** The last open couldn't load the thread; the next one clears it. */
   const [openFailed, setOpenFailed] = useState(false);
-  const opening = useRef(false);
-  /** Cleared on unmount: a thread that loads after Activity closed isn't opened. */
-  const mounted = useRef(false);
+  const open = useOpenSavedThread({
+    api,
+    currentThreadId,
+    canOpen,
+    shown,
+    onOpen: onOpenThread,
+    onCurrent: onShowThread,
+    onStart: () => setOpenFailed(false),
+    onFailed: () => setOpenFailed(true),
+  });
 
-  useEffect(() => {
-    mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
-  }, []);
-
-  // Only the latest load counts.
-  const loads = useRef(0);
-  /** Retry had focus when its load landed: focus moves on once what loaded shows. */
-  const refocus = useRef(false);
-  useEffect(() => {
-    const request = ++loads.current;
-    setLoad((current) => (current.loading ? current : { ...current, loading: true }));
-    void api.listThreads({ agentId }).then(
-      ({ threads }) => {
-        if (request !== loads.current) return;
-        refocus.current = retryButton.current !== null && document.activeElement === retryButton.current;
-        setLoad({ threads, loading: false, failed: false });
-      },
-      () => {
-        if (request === loads.current) setLoad({ loading: false, failed: true });
-      },
-    );
-  }, [api, agentId, attempt]);
-
-  // Retry goes away with the notice: focus moves on to the first thread, or to "No runs yet.", rather than to the page.
-  useEffect(() => {
-    if (!refocus.current) return;
-    refocus.current = false;
-    (root.current?.querySelector<HTMLElement>("[data-thread-open]") ?? empty.current)?.focus();
-  }, [load]);
-
-  const open = (thread: ThreadSummary) => {
-    if (thread.id === currentThreadId) {
-      onShowThread();
-      return;
-    }
-    if (!canOpen || opening.current) return;
-    opening.current = true;
-    setOpenFailed(false);
-    void api
-      .getThread(thread.id)
-      .then(
-        (saved) => {
-          if (mounted.current) onOpenThread(saved);
-        },
-        () => {
-          if (mounted.current) setOpenFailed(true);
-        },
-      )
-      .finally(() => {
-        opening.current = false;
-      });
-  };
-
-  const { threads, loading, failed } = load;
   const entries = entriesFor(threads ?? [], agentId);
   const time = now();
   return (
@@ -156,16 +115,16 @@ export function AgentActivity({
           <MessageBarBody>{t("agent.activityOpenFailed")}</MessageBarBody>
         </MessageBar>
       )}
-      {loading && <Spinner className={styles.status} size="tiny" label={t("agent.activityLoading")} />}
+      {loading && threads === undefined && (
+        <Spinner className={styles.status} size="tiny" label={t("agent.activityLoading")} />
+      )}
       {failed && (
-        <MessageBar intent="error" layout="multiline">
-          <MessageBarBody>{t("agent.activityFailed")}</MessageBarBody>
-          <MessageBarActions>
-            <Button ref={retryButton} disabledFocusable={loading} onClick={() => setAttempt((n) => n + 1)}>
-              {t("boot.retry")}
-            </Button>
-          </MessageBarActions>
-        </MessageBar>
+        <LoadFailedNotice
+          message={t("agent.activityFailed")}
+          retryButton={retryButton}
+          retrying={loading}
+          onRetry={reload}
+        />
       )}
       {threads !== undefined && entries.length === 0 && (
         <p ref={empty} className={styles.notice} tabIndex={-1}>
@@ -182,7 +141,7 @@ export function AgentActivity({
               meta={timeAgoLabel(new Date(lastRun), time)}
               openBusy={!canOpen && thread.id !== currentThreadId}
               busyReason={t("agent.runBusy")}
-              onOpen={() => open(thread)}
+              onOpen={() => open(thread.id)}
             />
           ))}
         </ul>
