@@ -1,7 +1,8 @@
 /**
  * Inserting and deleting whole paragraphs as tracked changes in Word: each paragraph target runs alone in its own
- * `Word.run` (located with the rest of its apply call), is read back, and is re-read after a failed sync. Also what
- * Reject this run does differently for an inserted paragraph, which rejecting its insertion removes.
+ * `Word.run` (located with the rest of its apply call), is read back, and is re-read after a failed sync (but for an
+ * inserted paragraph's list and style, which are best effort). Also what Reject this run does differently for an
+ * inserted paragraph, which rejecting its insertion removes.
  */
 import type { Capabilities } from "../../capabilities";
 import { toCounselError } from "../../errors";
@@ -50,7 +51,10 @@ type ParagraphWrite = {
 
 type ParagraphState = { result?: ApplyResult; userMode?: TrackingMode; write?: ParagraphWrite };
 
-/** Applies a paragraph target in its own `Word.run`; if a sync fails once writing has started, re-reads what landed. */
+/**
+ * Applies a paragraph target in its own `Word.run`; if a sync fails once writing has started, re-reads what landed.
+ * A failed sync giving an inserted paragraph its list and style is no such failure: the insert is read back as usual.
+ */
 export async function applyParagraph(
   target: ParagraphTarget,
   call: ApplyCall,
@@ -101,10 +105,11 @@ function queueScan(
  * Inserts a tracked paragraph next to the anchor: "after" it as the paragraph before the next one, because on Mac
  * `insertParagraph(…, "After")` hands the anchor's id to the new paragraph (probe). A later insert after the same
  * anchor in one call goes after the one before it, and one before the anchor goes right before it, so suggestions
- * keep their order. It takes the anchor's style and list. Not placed after the last paragraph or next to a table.
- * A conflict when any of the `INSERT_SCAN` paragraphs on its side already reads its text (an earlier apply
- * landed), or when the anchor was found again by its text and no longer reads it; an anchor found by its id may
- * have changed, as an insert writes over nobody's text.
+ * keep their order. Not placed after the last paragraph or next to a table. A conflict when any of the
+ * `INSERT_SCAN` paragraphs on its side already reads its text (an earlier apply landed), or when the anchor was
+ * found again by its text and no longer reads it; an anchor found by its id may have changed, as an insert writes
+ * over nobody's text. The insert is its own sync; the anchor's list, level and style follow in later ones
+ * (`layOut`), so a failure there leaves it applied, unverified, and its record.
  */
 async function insertBatch(
   ctx: Word.RequestContext,
@@ -141,7 +146,7 @@ async function insertBatch(
   const listItem = anchor.listItemOrNullObject.load("level");
   const control = anchor.parentContentControlOrNullObject.load("cannotEdit");
   const neighbour = after ? reference.getNextOrNullObject() : anchor.getPreviousOrNullObject();
-  neighbour.load("tableNestingLevel,isListItem");
+  neighbour.load("tableNestingLevel");
   const scan = queueScan(ctx, located.ordinal, after);
   await sync();
   for (const check of checks) check();
@@ -182,22 +187,24 @@ async function insertBatch(
   }
 
   // 4. Insert as a tracked change, restore the user's mode in the same batch, then comment on the new paragraph.
+  // Read the style and list it took on from the paragraph it went before.
   doc.changeTrackingMode = "TrackAll";
   const created = (after ? neighbour : anchor).insertParagraph(target.text, "Before");
-  if (anchor.styleBuiltIn === "Other") created.style = anchor.style;
-  else created.styleBuiltIn = anchor.styleBuiltIn;
-  // It takes on the list of the paragraph it went before, and attachToList fails on a list item.
-  if (after ? neighbour.isListItem : anchor.isListItem) created.detachFromList();
-  if (anchor.isListItem) created.attachToList(list.id, listItem.level);
   doc.changeTrackingMode = userMode;
   const comment =
     target.comment === undefined ? undefined : created.getRange("Whole").insertComment(target.comment).load("id");
-  created.load("uniqueLocalId");
+  created.load("uniqueLocalId,style,styleBuiltIn,isListItem");
+  const createdList = created.listOrNullObject.load("id");
+  const createdItem = created.listItemOrNullObject.load("level");
   state.write = { target, pid: (after ? reference : anchor).uniqueLocalId, before: [] };
   await sync();
   const commentId = comment?.id;
 
-  // 5. Read back the new paragraph and the anchor.
+  // 5. Give it the anchor's list, level and style.
+  const from = listPlace(created.isListItem, createdList, createdItem);
+  const laidOut = await layOut(sync, created, from, listPlace(anchor.isListItem, list, listItem), anchor);
+
+  // 6. Read back the new paragraph and the anchor.
   const text = queueCanonicalText(created, caps);
   const changes = created.getTrackedChanges().load("type,text");
   const anchorAfter = queueCanonicalText(anchor, caps);
@@ -205,13 +212,65 @@ async function insertBatch(
   // The paragraph is new: every tracked change in it is Counsel's.
   const landed = fingerprintsOf(changes);
   const verified =
-    text() === target.text && anchorAfter() === live && (target.comment === undefined || commentId !== undefined);
+    laidOut &&
+    text() === target.text &&
+    anchorAfter() === live &&
+    (target.comment === undefined || commentId !== undefined);
   const commentIds = commentId === undefined ? [] : [commentId];
   state.result = paragraphApplied(target, verified, created.uniqueLocalId, {
     fingerprints: landed,
     commentIds,
     changes: landed,
   });
+}
+
+/** The list a paragraph is in and its level there; `undefined` when it isn't a list item. */
+type ListPlace = { id: number; level: number } | undefined;
+
+function listPlace(isListItem: boolean, list: Word.List, item: Word.ListItem): ListPlace {
+  return isListItem ? { id: list.id, level: item.level } : undefined;
+}
+
+/**
+ * Moves the paragraph just inserted (`created`, now in the list `from`, with the style it took on) to the anchor's
+ * list and level (`to`), then gives it the anchor's style, in syncs after the insert's and in the user's tracking
+ * mode (the paragraph is a tracked insertion already). `false` when a sync failed; nothing is retried. Word for
+ * Mac (16.120) fails `detachFromList` on a paragraph inserted in the same sync, and `attachToList` resets the style
+ * to "List Paragraph" (probes): leaving a list gets a sync of its own, and the style is set last, after any list
+ * change, else only when it differs.
+ */
+async function layOut(
+  sync: Sync,
+  created: Word.Paragraph,
+  from: ListPlace,
+  to: ListPlace,
+  anchor: Word.Paragraph,
+): Promise<boolean> {
+  try {
+    let listChanged = false;
+    if (from !== undefined && from.id !== to?.id) {
+      created.detachFromList();
+      await sync();
+      listChanged = true;
+    }
+    if (to !== undefined && from?.id !== to.id) {
+      created.attachToList(to.id, to.level);
+      listChanged = true;
+    } else if (to !== undefined && from !== undefined && from.level !== to.level) {
+      created.listItemOrNullObject.level = to.level;
+      listChanged = true;
+    }
+    const custom = anchor.styleBuiltIn === "Other";
+    const styled = custom ? created.style === anchor.style : created.styleBuiltIn === anchor.styleBuiltIn;
+    if (listChanged || !styled) {
+      if (custom) created.style = anchor.style;
+      else created.styleBuiltIn = anchor.styleBuiltIn;
+      await sync();
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

@@ -892,7 +892,7 @@ test("inserts after the anchor as a tracked paragraph before the next one", asyn
 });
 
 test("an inserted paragraph copies the anchor's style and list", async () => {
-  // The next paragraph is in the list too, at level 0: the new paragraph takes that on, so it leaves it first.
+  // The next paragraph is in the list too, at level 0: the new paragraph takes that on, so it moves to level 1.
   const fake = createFakeWord({
     paragraphs: [
       clause({ styleBuiltIn: "ListParagraph", style: "List Paragraph", list: { id: 7, level: 1, listString: "2.1" } }),
@@ -914,9 +914,8 @@ test("an inserted paragraph copies the anchor's style and list", async () => {
   });
   expect(fake.log.paragraphCalls).toEqual([
     "h.insertParagraph(Before)",
+    `${added}.listItem.level = 1`,
     `${added}.styleBuiltIn = ListParagraph`,
-    `${added}.detachFromList()`,
-    `${added}.attachToList(7, 1)`,
   ]);
 });
 
@@ -936,29 +935,24 @@ test("an inserted paragraph leaves a list it inherited from the next paragraph",
   expect(fake.paragraph("l").list).toEqual({ level: 0, listString: "1." });
   expect(fake.log.paragraphCalls).toEqual([
     "l.insertParagraph(Before)",
-    `${added}.styleBuiltIn = Normal`,
     `${added}.detachFromList()`,
+    `${added}.styleBuiltIn = Normal`,
   ]);
 });
 
 test("an insert before a list item takes the anchor's list, and none from the paragraph before", async () => {
-  // The new paragraph is made from the anchor, so it starts in the anchor's list and leaves it before rejoining it.
+  // The new paragraph is made from the anchor, so it is in the anchor's list at its level, in its style, already.
   const listed = createFakeWord({ paragraphs: [payment(), clause({ list: { id: 7, level: 1, listString: "2.1" } })] });
   const added = applied((await editorFor(listed).apply([insert({ position: "before" })]))[0]).record.pid;
   expect(listed.paragraph(added).list).toMatchObject({ id: 7, level: 1 });
-  expect(listed.log.paragraphCalls).toEqual([
-    "a.insertParagraph(Before)",
-    `${added}.styleBuiltIn = Normal`,
-    `${added}.detachFromList()`,
-    `${added}.attachToList(7, 1)`,
-  ]);
+  expect(listed.log.paragraphCalls).toEqual(["a.insertParagraph(Before)"]);
 
   const plain = createFakeWord({
     paragraphs: [{ pid: "l", text: "First.", list: { level: 0, listString: "1." } }, clause()],
   });
   const plainId = applied((await editorFor(plain).apply([insert({ position: "before" })]))[0]).record.pid;
   expect(plain.paragraph(plainId).list).toBeUndefined();
-  expect(plain.log.paragraphCalls).toEqual(["a.insertParagraph(Before)", `${plainId}.styleBuiltIn = Normal`]);
+  expect(plain.log.paragraphCalls).toEqual(["a.insertParagraph(Before)"]);
 });
 
 test("inserting after the last paragraph is not placed", async () => {
@@ -1173,7 +1167,8 @@ test("a failed sync after an insert landed finds the new paragraph next to its a
     verified: false,
     record: { kind: "insertParagraph", preText: "", postText: NOTICE, fingerprints: [{ type: "Added", text: NOTICE }] },
   });
-  expect(landed.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly"]);
+  // Restored in the write's batch, then again by the re-read's first command.
+  expect(landed.log.trackingModes).toEqual(["TrackAll", "TrackMineOnly", "TrackMineOnly"]);
 
   const lost = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 4, keepWrites: 0 });
   expect(await editorFor(lost).apply([insert()])).toEqual([
@@ -1353,8 +1348,11 @@ test("a failed reject after an inserted paragraph was removed reports it restore
   ]);
 });
 
-/** Word for Mac (16.120): `getText` ends every paragraph's text with its paragraph mark (probe). */
-const MAC = { paragraphMark: "\r" } as const;
+/**
+ * Word for Mac (16.120), probes: `getText` ends every paragraph's text with its paragraph mark; `detachFromList` fails
+ * on a paragraph inserted in the same sync; `attachToList` resets the style to "List Paragraph".
+ */
+const MAC = { paragraphMark: "\r", macLists: true } as const;
 
 test("on Mac an inserted paragraph is verified, and applying it again is a conflict, not a second copy", async () => {
   const fake = createFakeWord({ paragraphs: [clause(), payment()], ...MAC });
@@ -1372,12 +1370,16 @@ test("on Mac an inserted paragraph is verified, and applying it again is a confl
   expect(fake.pids()).toEqual(["a", applied(r).record.pid, "p1"]);
 });
 
-test("on Mac an insert that landed before its sync failed is applied with a record Reject this run removes", async () => {
+test("on Mac an insert that landed before its sync failed is applied, with a record Reject removes", async () => {
   // Syncs: 1 locate, 2 read, 3 the next paragraph's text, 4 write: keeps the insert, then fails.
   const fake = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 4, keepWrites: 1, ...MAC });
   const editor = editorFor(fake);
   const [r] = await editor.apply([insert()]);
-  expect(r).toMatchObject({ status: "applied", verified: false, record: { kind: "insertParagraph", postText: NOTICE } });
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { kind: "insertParagraph", postText: NOTICE },
+  });
   expect(await editor.rejectRun([applied(r).record])).toEqual({
     restored: ["i1"],
     leftAlone: [],
@@ -1413,4 +1415,60 @@ test("on Mac a text edit is verified, and Reject this run restores it", async ()
     commentsKept: [],
   });
   expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+});
+
+test.each([
+  // The probe's document: the next paragraph is in the anchor's list, a level up.
+  ["in the anchor's list at another level", { id: 7, level: 0, listString: "3." }, ["listItem.level = 1"]],
+  ["in another list", { id: 9, level: 0, listString: "a." }, ["detachFromList()", "attachToList(7, 1)"]],
+  ["in no list", undefined, ["attachToList(7, 1)"]],
+] as const)("on Mac an insert after a list item takes its list, level and style: the next paragraph is %s", async (
+  _,
+  list,
+  listCalls,
+) => {
+  const next: FakeParagraph = { pid: "n", text: "Next.", styleBuiltIn: "ListParagraph", style: "List Paragraph" };
+  const fake = createFakeWord({
+    paragraphs: [clause({ list: { id: 7, level: 1, listString: "2.1" } }), { ...next, ...(list ? { list } : {}) }],
+    ...MAC,
+  });
+  const [r] = await editorFor(fake).apply([insert()]);
+  expect(r).toMatchObject({ status: "applied", verified: true });
+  const added = applied(r).record.pid;
+  expect(fake.paragraph(added)).toMatchObject({ styleBuiltIn: "Normal", style: "Normal", list: { id: 7, level: 1 } });
+  // Never detachFromList in the insert's own sync; the style last, as attachToList resets it.
+  expect(fake.log.paragraphCalls).toEqual([
+    "n.insertParagraph(Before)",
+    ...[...listCalls, "styleBuiltIn = Normal"].map((call) => `${added}.${call}`),
+  ]);
+});
+
+test("an insert whose list Word won't change stays applied, unverified, with its comment; Reject removes it", async () => {
+  // The new paragraph takes on the next paragraph's list, which the anchor isn't in, and Word refuses to detach it.
+  const fake = createFakeWord({
+    paragraphs: [clause(), { pid: "l", text: "First.", list: { level: 0, listString: "1." } }],
+    failDetachFromList: true,
+  });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const [r] = await editor.apply([insert({ comment: "Counsel: Notify." })]);
+  const added = applied(r).record.pid;
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { kind: "insertParagraph", postText: NOTICE, commentIds: ["c1"] },
+  });
+  expect(fake.pids()).toEqual(["a", added, "l"]);
+  expect(fake.log.trackingModes).toEqual(["TrackAll", "Off"]);
+  // Nothing is retried: the insert's own Word.run reads it back.
+  expect(metrics.map((m) => [m.label, m.ok])).toEqual([["apply", true]]);
+
+  expect(await editor.rejectRun([applied(r).record])).toEqual({
+    restored: ["i1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.pids()).toEqual(["a", "l"]);
+  expect(fake.comments()).toEqual([]);
 });

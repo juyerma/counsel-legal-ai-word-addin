@@ -6,7 +6,8 @@
  * tracking mode other than `Off` a write records `Deleted` and `Added` tracked changes and `Paragraph.text` keeps
  * the deleted text; rejecting such a change undoes it. Paragraphs can be inserted (only `"Before"` another) and
  * deleted: a tracked insertion is an `Added` change whose rejection removes the paragraph, and a tracked deletion
- * leaves the paragraph in place with its text marked deleted. `office-addin-mock` can't model collection paging
+ * leaves the paragraph in place with its text marked deleted. Options model what Word for Mac does differently
+ * (`paragraphMark`, `macLists`). `office-addin-mock` can't model collection paging
  * (`load({ select, top, skip })`), collection items, `ClientResult`s or search results, so it isn't used here.
  */
 
@@ -73,6 +74,14 @@ export type FakeWordInit = {
    * change whose text ends with it. `Paragraph.text` never has it. Default: no mark, as on the web.
    */
   paragraphMark?: "\r" | "\n";
+  /**
+   * Lists as on Word for Mac (16.120, probes): `detachFromList()` on a paragraph inserted earlier in the same sync
+   * fails it with a `GeneralException` (the commands before it ran), and `attachToList` sets the paragraph's style
+   * to "List Paragraph".
+   */
+  macLists?: boolean;
+  /** Every `detachFromList()` fails its sync with a `GeneralException`; the commands before it ran. */
+  failDetachFromList?: boolean;
 };
 
 export type TrackingMode = "Off" | "TrackAll" | "TrackMineOnly";
@@ -103,7 +112,8 @@ export type FakeWordLog = {
   trackingModes: string[];
   /**
    * The paragraph writes that reached the document, in order, as `pid.insertParagraph(Before)`, `pid.delete()`,
-   * `pid.style = …`, `pid.styleBuiltIn = …`, `pid.attachToList(listId, level)` and `pid.detachFromList()`.
+   * `pid.style = …`, `pid.styleBuiltIn = …`, `pid.attachToList(listId, level)`, `pid.detachFromList()` and
+   * `pid.listItem.level = …`.
    */
   paragraphCalls: string[];
   /**
@@ -325,12 +335,26 @@ class World {
     // As Word documents: it fails on a paragraph that is already a list item.
     if (p.list) throw officeError("InvalidArgument", "fake Word: attachToList on a list item");
     p.list = { id: listId, level, listString: "" };
+    if (this.init.macLists === true) {
+      p.style = "List Paragraph";
+      p.styleBuiltIn = "ListParagraph";
+    }
     this.#paragraphWrite(`${p.pid}.attachToList(${listId}, ${level})`);
   }
 
-  detachFromList(p: FakeParagraph): void {
+  /** `insertedThisSync`: whether `p` was inserted earlier in the sync running this. */
+  detachFromList(p: FakeParagraph, insertedThisSync: boolean): void {
+    if (this.init.failDetachFromList === true || (this.init.macLists === true && insertedThisSync)) {
+      throw officeError("GeneralException", "fake Word: detachFromList failed");
+    }
     delete p.list;
     this.#paragraphWrite(`${p.pid}.detachFromList()`);
+  }
+
+  setListLevel(p: FakeParagraph, level: number): void {
+    if (!p.list) throw officeError("InvalidArgument", "fake Word: setting the level of a paragraph not in a list");
+    p.list = { ...p.list, level };
+    this.#paragraphWrite(`${p.pid}.listItem.level = ${level}`);
   }
 
   #paragraphWrite(call: string): void {
@@ -439,6 +463,8 @@ type Command = { run: () => void; write: boolean };
 class Ctx {
   readonly pending: Command[] = [];
   readonly document: FakeDocument;
+  /** The paragraphs inserted so far in the sync running now. */
+  insertedThisSync = new Set<FakeParagraph>();
 
   constructor(readonly world: World) {
     this.document = new FakeDocument(this);
@@ -453,6 +479,7 @@ class Ctx {
     log.syncs++;
     const failing = log.syncs === init.failOnSync;
     const injected = () => officeError("GeneralException", "fake Word: injected failure");
+    this.insertedThisSync = new Set();
     // The executor turns a throw into a rejected sync; the commands that ran before it are kept.
     return new Promise<void>((resolve) => {
       let writes = 0;
@@ -600,6 +627,10 @@ class FakeListItem {
     return this.#loaded.get("level");
   }
 
+  set level(value: number) {
+    this.ctx.queue(() => this.ctx.world.setListLevel(this.paragraph(), value), true);
+  }
+
   get listString(): string {
     return this.#loaded.get("listString");
   }
@@ -703,7 +734,7 @@ class FakeParagraphProxy {
   }
 
   detachFromList(): void {
-    this.ctx.queue(() => this.ctx.world.detachFromList(this.model), true);
+    this.ctx.queue(() => this.ctx.world.detachFromList(this.model, this.ctx.insertedThisSync.has(this.model)), true);
   }
 
   getNextOrNullObject(): FakeParagraphProxy {
@@ -727,7 +758,11 @@ class FakeParagraphProxy {
   insertParagraph(text: string, location: string): FakeParagraphProxy {
     if (location !== "Before") throw new Error(`fake Word: insertParagraph "${location}" is not modelled`);
     const created = new FakeParagraphProxy(this.ctx);
-    this.ctx.queue(() => created.resolve(this.ctx.world.insertParagraph(this.model, text)), true);
+    this.ctx.queue(() => {
+      const p = this.ctx.world.insertParagraph(this.model, text);
+      this.ctx.insertedThisSync.add(p);
+      created.resolve(p);
+    }, true);
     return created;
   }
 
