@@ -32,6 +32,8 @@ export interface SystemPromptInput {
    * `title` is document text, so the prompt never includes it outside the markers.
    */
   section?: { index: number; total: number; title: string };
+  /** Set when `paragraphs` is the document's outline (`outlineOf`), for the pass that looks for missing clauses. */
+  coverage?: boolean;
 }
 
 /** Reads `legal-core.md` from `dir` (by default `packages/agent/prompts`); the service reads it once at boot. */
@@ -56,11 +58,11 @@ function cut(text: string, max: number): string {
 /**
  * The system prompt for one run (or one section of it): the legal core; the agent's instructions; the document, the
  * sources and the thread's earlier runs, each between markers that carry the run's boundary; and, for a section,
- * which section it is, by its first paragraph's id. The document lists one paragraph per line as `[pid] text`, after
- * a heading's `#` marks or a list paragraph's number.
+ * which section it is, by its first paragraph's id, or, for the outline, what to look for in it. The document lists
+ * one paragraph per line as `[pid] text`, after a heading's `#` marks or a list paragraph's number.
  */
 export function buildSystemPrompt(input: SystemPromptInput): string {
-  const { legalCore, agent, paragraphs, sources, history, boundary, section } = input;
+  const { legalCore, agent, paragraphs, sources, history, boundary, section, coverage } = input;
   if (!BOUNDARY.test(boundary)) throw new Error("The boundary must be 16 hex characters.");
   // Text holding this run's boundary could close a marker early, so the boundary is struck from everything embedded.
   const forged = new RegExp(boundary, "gi");
@@ -117,6 +119,14 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
     parts.push(
       `You are reviewing section ${index} of ${total}, starting at paragraph [${oneLine(first.pid)}]. ` +
         "Other sections are reviewed separately.",
+    );
+  }
+
+  if (coverage === true) {
+    parts.push(
+      "The document is shown as an outline: each heading whole, and the first words of every other paragraph. " +
+        "Its sections were reviewed separately. Look only for clauses the document is missing: propose each as a new " +
+        "paragraph with `propose_paragraph`, next to where it belongs, and support what you say with `cite`.",
     );
   }
 

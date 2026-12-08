@@ -51,6 +51,8 @@ const runners = createRunnerRegistry({
     tmpParent: copilotTmpParent,
     defaultModel: config.providers.copilot.model,
     timeoutMs: config.providers.copilot.timeoutMs,
+    sectionTokens: config.providers.copilot.sectionTokens,
+    models: copilotModels,
   }),
 });
 // A malformed agent or library file throws here, naming the file, before anything listens.

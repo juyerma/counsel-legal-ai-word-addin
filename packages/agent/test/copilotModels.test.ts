@@ -132,6 +132,29 @@ describe("the Copilot model catalog", () => {
     expect(fake.starts).toHaveLength(1);
   });
 
+  test("a model's prompt limit comes from the list kept or under way; asking never starts a listing", async () => {
+    const fake = fakeCopilotSdk({ models: MODELS, hang: "list" });
+    const { catalog } = catalogOn(fake);
+
+    expect(await catalog.promptLimit("gpt-5")).toBeUndefined();
+    expect(fake.calls).toEqual([]);
+
+    const listing = catalog.list();
+    await until(() => fake.calls.includes("listModels"));
+    const limit = catalog.promptLimit("gpt-5");
+    fake.release();
+    expect(await limit).toBe(128_000);
+    expect(await listing).toEqual(LISTED);
+
+    expect(await catalog.promptLimit("gpt-5")).toBe(128_000);
+    expect(await catalog.promptLimit("claude-sonnet-4.5")).toBeUndefined();
+    expect(await catalog.promptLimit("o3-unknown")).toBeUndefined();
+    expect(fake.starts).toHaveLength(1);
+
+    const signedOut = catalogOn(fakeCopilotSdk({ models: MODELS }), { auth: signIn(undefined) }).catalog;
+    expect(await signedOut.promptLimit("gpt-5")).toBeUndefined();
+  });
+
   test("signed out, the list is empty and no runtime starts", async () => {
     const fake = fakeCopilotSdk({ models: MODELS });
     const { catalog, logs } = catalogOn(fake, { auth: signIn(undefined), defaultModel: "o3-firm" });

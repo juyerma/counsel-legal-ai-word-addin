@@ -7,22 +7,34 @@ import type { LibraryDocument } from "../../library/library";
 import { contextOf, gatherSources, missingSourceAnswer, type SourceStep } from "../sources";
 import type { AgentRunner, RunContext } from "../types";
 import { createRunRoot, sessionOptions } from "./lockdown";
-import { buildSystemPrompt, newBoundary } from "./prompt";
+import type { PromptLimits } from "./models";
+import { buildSystemPrompt, newBoundary, type SystemPromptInput } from "./prompt";
 import { CopilotRuntime, race, type Raced } from "./runtime";
 import { toSdkTools, type CopilotSdk, type CopilotSessionPort } from "./sdk";
-import { createCounselTools, type ToolState } from "./tools";
+import { estimateTokens, needsSections, outlineOf, planSections, sectionLimit, type Section } from "./sections";
+import {
+  createCounselTools,
+  type CounselTool,
+  type CounselToolName,
+  type CounselToolOptions,
+  type ToolState,
+} from "./tools";
 
 export interface CopilotRunnerDeps {
   sdk: CopilotSdk;
   auth: GitHubAuth;
   /** `legal-core.md`, as `loadLegalCore` read it. */
   legalCore: string;
-  /** Where each run makes its root, the runtime's home for that run: `os.tmpdir()` in the service. */
+  /** Where each session of a run makes its root, its runtime's home: `os.tmpdir()` in the service. */
   tmpParent: string;
   /** For runs that name no model; with neither, the runtime picks its own default. */
   defaultModel?: string;
-  /** A run whose Copilot session is still going after this long is stopped and fails with `budget_exceeded`. */
+  /** A run still going after this long, in one session or several, is stopped and fails with `budget_exceeded`. */
   timeoutMs: number;
+  /** `COUNSEL_SECTION_TOKENS`: a run whose system prompt would be longer reviews the document in sections. */
+  sectionTokens?: number;
+  /** The models' prompt limits; without one for the run's model, sections start past 64,000 tokens. */
+  models?: PromptLimits;
 }
 
 type Failure = { code: ApiErrorCode; message: string };
@@ -39,10 +51,28 @@ type TurnEnd =
   | { kind: "broken"; errorType: string }
   | { kind: "halted" };
 
-/** Why a session was halted: the run ended (Stop, a pane disconnect, shutdown) or ran out of time. */
-type HaltReason = "run_ended" | "timeout";
+/**
+ * Why a session was halted: the run ended (Stop, a pane disconnect, shutdown), ran out of time, or failed when
+ * another of its sessions did.
+ */
+type HaltReason = "run_ended" | "timeout" | "failed";
 
-/** What a run holds while Copilot works, for teardown to release. */
+/** What one session of a run is given, and where its answer goes. */
+interface SessionSpec {
+  systemPrompt: string;
+  tools: CounselTool[];
+  /** Called once the session is up, just before the lawyer's prompt is sent: the session's steps start here. */
+  onSent(): void;
+  /** Each piece of the session's answer; a new assistant message starts with a paragraph break. */
+  onText(text: string): void;
+}
+
+/** The suggestions and citations of a run of several sessions: numbered across them, each suggestion kept once. */
+type Shared = Required<Pick<CounselToolOptions, "ids" | "kept">>;
+
+type SystemPromptFor = (input: Pick<SystemPromptInput, "paragraphs" | "section" | "coverage">) => string;
+
+/** What a session holds while Copilot works, for teardown to release. */
 interface Live {
   runtime: CopilotRuntime;
   session?: CopilotSessionPort;
@@ -79,9 +109,23 @@ const STARTUP_LIMIT_MS = 60_000;
 /** How long the session may take to abort, and then to disconnect, before teardown goes on without it. */
 const TEARDOWN_STEP_LIMIT_MS = 5_000;
 
+/** How many sections are reviewed at once, each in a runtime and session of its own. */
+const MAX_LIVE_SECTIONS = 3;
+/** The tools of the pass that looks for missing clauses. */
+const COVERAGE_TOOLS: readonly CounselToolName[] = ["propose_paragraph", "cite"];
+/** The line the answer of the pass that looks for missing clauses comes under. */
+const COVERAGE_TITLE = "Missing clauses";
+
 const MAX_LABEL_LENGTH = 120;
 const THINKING: Step = { stepId: "thinking", kind: "thinking", label: "Thinking" };
 const DRAFTING: Step = { stepId: "drafting", kind: "writing", label: "Drafting suggestions" };
+const COVERAGE: Step = { stepId: "coverage", kind: "thinking", label: "Checking for missing clauses" };
+
+const sectionStep = ({ index, total }: Section): Step => ({
+  stepId: `section-${index}`,
+  kind: "thinking",
+  label: `Reviewing section ${index} of ${total}`,
+});
 
 const readStep = (count: number): Step => ({
   stepId: "read",
@@ -112,15 +156,29 @@ function notStarted(raced: Raced<unknown>, errorType: string): TurnEnd {
 const errorTypeOf = ({ errorType }: SessionError): string =>
   /^[a-z][a-z0-9_]{0,39}$/i.test(errorType) ? errorType : "other";
 
-/** One run on Copilot: its own runtime, root and session, torn down when the run ends however it ends. */
+/**
+ * One run on Copilot. Each of its sessions has its own runtime and root, torn down when the session ends however it
+ * ends: one session for the whole document, or, for a document too long for one, one for each section and one more
+ * that looks for missing clauses.
+ */
 class CopilotRun {
-  private readonly state: ToolState = { suggestions: 0, citations: 0, toolCalls: 0, drafting: false };
+  /** Each session's tally, in the order the sessions' tools were made. */
+  private readonly tallies: ToolState[] = [];
   private readonly kinds = { edits: 0, findings: 0 };
   /** Steps started and not yet done, in the order they started. */
   private readonly open = new Map<string, Step>();
   private readonly startedAt = performance.now();
   private readonly model: string | undefined;
   private errorType: string | undefined;
+  /** How many sections the document was reviewed in; undefined when it was reviewed whole. */
+  private sections: number | undefined;
+  /** "Read the whole document" has been emitted, and "Drafting suggestions" started: each happens once in a run. */
+  private read = false;
+  private drafting = false;
+  /** Part of the answer has been written, so a section's title starts a new paragraph. */
+  private answered = false;
+  /** The run has emitted its terminal event: nothing may follow it. */
+  private ended = false;
 
   constructor(
     private readonly ctx: RunContext,
@@ -136,8 +194,9 @@ class CopilotRun {
       const details = {
         runId: this.ctx.runId,
         model: this.model ?? "default",
-        toolCalls: this.state.toolCalls,
-        suggestions: this.state.suggestions,
+        ...(this.sections === undefined ? {} : { sections: this.sections }),
+        toolCalls: this.total("toolCalls"),
+        suggestions: this.total("suggestions"),
         durationMs: Math.round(performance.now() - this.startedAt),
         ...(this.errorType === undefined ? {} : { errorType: this.errorType }),
       };
@@ -159,8 +218,8 @@ class CopilotRun {
     const gathered = await gatherSources(ctx, { step: (step) => this.instantStep(step) });
     if (gathered === undefined || ctx.signal.aborted) return;
     if ("missing" in gathered) {
-      ctx.emit({ type: "answer.delta", text: missingSourceAnswer(ctx, gathered.missing) });
-      ctx.emit({ type: "run.completed", stats: this.stats() });
+      this.emit({ type: "answer.delta", text: missingSourceAnswer(ctx, gathered.missing) });
+      this.complete();
       return;
     }
 
@@ -176,32 +235,207 @@ class CopilotRun {
       else this.fail(NOT_SIGNED_IN, "not_signed_in");
       return;
     }
-    await this.converse(signedIn.token, gathered.sources);
+    await this.review(signedIn.token, gathered.sources);
   }
 
-  /** Runs one turn in a fresh runtime and session under the run's root, then ends the run and tears it all down. */
-  private async converse(token: string, sources: LibraryDocument[]): Promise<void> {
+  /** Reviews the document in one session or, when its system prompt would be too long for one, in sections. */
+  private async review(token: string, sources: LibraryDocument[]): Promise<void> {
     const { ctx, deps } = this;
-    const root = await createRunRoot(deps.tmpParent);
-    const live: Live = { runtime: new CopilotRuntime({ root, log: ctx.log, runId: ctx.runId }) };
+    const boundary = newBoundary();
+    const { legalCore } = deps;
+    const systemPrompt: SystemPromptFor = (input) =>
+      buildSystemPrompt({ legalCore, agent: ctx.agent, sources, history: ctx.history, boundary, ...input });
+    const whole = systemPrompt({ paragraphs: ctx.snapshot.paragraphs });
+    const sections = await this.sectionsFor(whole);
+    if (ctx.signal.aborted) return;
+    await this.withinTime((halt) =>
+      sections === undefined
+        ? this.reviewWhole(halt.signal, token, sources, whole)
+        : this.reviewSections(halt, token, sources, sections, systemPrompt),
+    );
+  }
+
+  /** The document's sections when `prompt`, its whole system prompt, is too long for one session; else undefined. */
+  private async sectionsFor(prompt: string): Promise<Section[] | undefined> {
+    const { deps, model } = this;
+    const maxPromptTokens =
+      deps.sectionTokens === undefined && model !== undefined ? await deps.models?.promptLimit(model) : undefined;
+    if (!needsSections(estimateTokens(prompt), sectionLimit(deps.sectionTokens, maxPromptTokens))) return undefined;
+    const sections = planSections(this.ctx.snapshot.paragraphs);
+    return sections.length > 1 ? sections : undefined;
+  }
+
+  /** Runs `work` with a signal that aborts when the run ends or runs out of time, with that as its reason. */
+  private async withinTime(work: (halt: AbortController) => Promise<void>): Promise<void> {
+    const { ctx, deps } = this;
     const halt = new AbortController();
     const timer = setTimeout(() => halt.abort("timeout" satisfies HaltReason), deps.timeoutMs);
     const runEnded = (): void => halt.abort("run_ended" satisfies HaltReason);
     ctx.signal.addEventListener("abort", runEnded, { once: true });
     if (ctx.signal.aborted) runEnded();
     try {
-      const end = await this.turn(live, halt.signal, token, sources);
-      live.idle = end.kind === "idle";
-      this.end(end, halt.signal.reason as HaltReason | undefined);
+      await work(halt);
     } finally {
       clearTimeout(timer);
       ctx.signal.removeEventListener("abort", runEnded);
+    }
+  }
+
+  /** The whole document in one session, which may ask the lawyer questions; its answer streams as it comes. */
+  private async reviewWhole(
+    halt: AbortSignal,
+    token: string,
+    sources: LibraryDocument[],
+    systemPrompt: string,
+  ): Promise<void> {
+    const spec: SessionSpec = {
+      systemPrompt,
+      tools: this.tools(sources, { allowQuestions: true }),
+      onSent: () => {
+        this.markRead();
+        this.step(THINKING, "started");
+      },
+      onText: (text) => this.emit({ type: "answer.delta", text }),
+    };
+    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined));
+  }
+
+  /**
+   * Reviews each section in a session of its own, at most three at once, then looks for missing clauses. Suggestions
+   * and citations are numbered across the sessions, and a suggestion two of them make is emitted once. A section's
+   * answer is written whole once the section is done, under its title, in section order. A section that fails
+   * fails the run and halts the others.
+   */
+  private async reviewSections(
+    halt: AbortController,
+    token: string,
+    sources: LibraryDocument[],
+    sections: Section[],
+    systemPrompt: SystemPromptFor,
+  ): Promise<void> {
+    this.sections = sections.length;
+    const shared: Shared = { ids: { suggestions: 0, citations: 0 }, kept: new Map() };
+    const parts = sections.map((section) => ({ section, text: "", done: false }));
+    let written = 0;
+    const writeDone = (): void => {
+      for (let part = parts[written]; part?.done === true; part = parts[written]) {
+        this.answer(part.text, part.section.title);
+        written += 1;
+      }
+    };
+
+    const reviewSection = (part: (typeof parts)[number]): Promise<void> => {
+      const { section } = part;
+      const step = sectionStep(section);
+      const { index, total, title } = section;
+      const spec: SessionSpec = {
+        systemPrompt: systemPrompt({ paragraphs: section.paragraphs, section: { index, total, title } }),
+        tools: this.tools(sources, { allowQuestions: false, ...shared }),
+        onSent: () => {
+          this.markRead();
+          this.step(step, "started");
+        },
+        onText: (text) => {
+          part.text += text;
+        },
+      };
+      return this.converse(halt.signal, token, spec, (end) => {
+        if (end.kind === "idle") {
+          this.step(step, "done");
+          part.done = true;
+          writeDone();
+          return;
+        }
+        this.end(end, halt.signal.reason as HaltReason | undefined);
+        halt.abort("failed" satisfies HaltReason);
+      });
+    };
+
+    const queue = [...parts];
+    let thrown: { error: unknown } | undefined;
+    const worker = async (): Promise<void> => {
+      for (let part = queue.shift(); part !== undefined && !halt.signal.aborted; part = queue.shift()) {
+        try {
+          await reviewSection(part);
+        } catch (error) {
+          thrown ??= { error };
+          halt.abort("failed" satisfies HaltReason);
+        }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(MAX_LIVE_SECTIONS, parts.length) }, worker));
+    if (thrown !== undefined) throw thrown.error;
+    if (halt.signal.aborted) return;
+    await this.lookForMissingClauses(halt.signal, token, sources, shared, systemPrompt);
+  }
+
+  /**
+   * One more session, given the document's outline, that may only propose new paragraphs and cite: it looks for
+   * clauses the document is missing. Its answer streams as it comes, under a title of its own.
+   */
+  private async lookForMissingClauses(
+    halt: AbortSignal,
+    token: string,
+    sources: LibraryDocument[],
+    shared: Shared,
+    systemPrompt: SystemPromptFor,
+  ): Promise<void> {
+    let titled = false;
+    const spec: SessionSpec = {
+      systemPrompt: systemPrompt({ paragraphs: outlineOf(this.ctx.snapshot.paragraphs), coverage: true }),
+      tools: this.tools(sources, { allowQuestions: false, only: COVERAGE_TOOLS, insertOnly: true, ...shared }),
+      onSent: () => this.step(COVERAGE, "started"),
+      onText: (text) => {
+        this.answer(text, titled ? undefined : COVERAGE_TITLE);
+        titled = true;
+      },
+    };
+    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined));
+  }
+
+  /** A session's tools, with a tally of their own for the session's budget. */
+  private tools(
+    sources: LibraryDocument[],
+    opts: Omit<CounselToolOptions, "context" | "onFirstSuggestion">,
+  ): CounselTool[] {
+    const { ctx } = this;
+    const tally: ToolState = { suggestions: 0, citations: 0, toolCalls: 0, drafting: false };
+    this.tallies.push(tally);
+    return createCounselTools({ ...ctx, sources, emit: (event) => this.emit(event) }, tally, {
+      ...opts,
+      context: contextOf(ctx, sources),
+      onFirstSuggestion: () => {
+        if (this.drafting) return;
+        this.drafting = true;
+        this.step(DRAFTING, "started");
+      },
+    });
+  }
+
+  /**
+   * Runs one session in a runtime and root of its own. `ended` hears how its turn ended; then the session is aborted
+   * unless it went idle and disconnected, the runtime stopped and the root deleted.
+   */
+  private async converse(
+    halt: AbortSignal,
+    token: string,
+    spec: SessionSpec,
+    ended: (end: TurnEnd) => void,
+  ): Promise<void> {
+    const { ctx, deps } = this;
+    const root = await createRunRoot(deps.tmpParent);
+    const live: Live = { runtime: new CopilotRuntime({ root, log: ctx.log, runId: ctx.runId }) };
+    try {
+      const end = await this.turn(live, halt, token, spec);
+      live.idle = end.kind === "idle";
+      ended(end);
+    } finally {
       await this.teardown(live);
     }
   }
 
-  /** Starts the runtime and the session, sends the lawyer's prompt and streams the answer until the turn ends. */
-  private async turn(live: Live, halt: AbortSignal, token: string, sources: LibraryDocument[]): Promise<TurnEnd> {
+  /** Starts the runtime and the session, sends the lawyer's prompt and passes on the answer until the turn ends. */
+  private async turn(live: Live, halt: AbortSignal, token: string, spec: SessionSpec): Promise<TurnEnd> {
     const { ctx, deps } = this;
     let resolveEnded: (end: TurnEnd) => void = () => undefined;
     const ended = new Promise<TurnEnd>((resolve) => (resolveEnded = resolve));
@@ -224,7 +458,7 @@ class CopilotRun {
         // The model wrote again after a tool call: its new message starts a new paragraph.
         const text = lastMessageId === undefined || messageId === lastMessageId ? deltaContent : `\n\n${deltaContent}`;
         lastMessageId = messageId;
-        ctx.emit({ type: "answer.delta", text });
+        spec.onText(text);
       } else if (event.type === "session.idle" && sent) {
         finish({ kind: "idle" });
       } else if (event.type === "session.error") {
@@ -239,24 +473,11 @@ class CopilotRun {
     if (started.kind !== "done") return notStarted(started, "runtime_start");
     const client = started.value;
 
-    const tools = createCounselTools({ ...ctx, sources, emit: (event) => this.emit(event) }, this.state, {
-      context: contextOf(ctx, sources),
-      allowQuestions: true,
-      onFirstSuggestion: () => this.step(DRAFTING, "started"),
-    });
-    const systemPrompt = buildSystemPrompt({
-      legalCore: deps.legalCore,
-      agent: ctx.agent,
-      paragraphs: ctx.snapshot.paragraphs,
-      sources,
-      history: ctx.history,
-      boundary: newBoundary(),
-    });
     const options = sessionOptions({
       model: this.model,
       workingDirectory,
-      systemPrompt,
-      tools: toSdkTools(tools),
+      systemPrompt: spec.systemPrompt,
+      tools: toSdkTools(spec.tools),
       token,
       onEvent,
     });
@@ -264,10 +485,7 @@ class CopilotRun {
     if (created.kind !== "done") return notStarted(created, "session_start");
     live.session = created.value;
 
-    const read = readStep(ctx.snapshot.paragraphs.length);
-    this.step(read, "started");
-    this.step(read, "done");
-    this.step(THINKING, "started");
+    spec.onSent();
     sent = true;
     // Not awaited: a halt ends the turn even while the runtime is still taking the prompt.
     live.session.send(ctx.request.prompt).catch(() => finish({ kind: "broken", errorType: "send" }));
@@ -278,8 +496,7 @@ class CopilotRun {
   private end(end: TurnEnd, reason: HaltReason | undefined): void {
     switch (end.kind) {
       case "idle":
-        this.closeSteps("done");
-        this.ctx.emit({ type: "run.completed", stats: this.stats() });
+        this.complete();
         return;
       case "error":
         this.fail(failureOf(end.error), errorTypeOf(end.error));
@@ -313,14 +530,33 @@ class CopilotRun {
     if ((await race(call, TEARDOWN_STEP_LIMIT_MS)).kind !== "done") runtime.failed(step);
   }
 
+  private complete(): void {
+    this.closeSteps("done");
+    this.emit({ type: "run.completed", stats: this.stats() });
+    this.ended = true;
+  }
+
+  /** Fails the run, unless it has already ended: the first failure of a run of several sessions is the run's. */
   private fail(failure: Failure, errorType: string): void {
+    if (this.ended) return;
     this.errorType = errorType;
     if (this.ctx.signal.aborted) return;
     this.closeSteps("failed");
+    this.ended = true;
     this.ctx.fail(failure.code, failure.message);
   }
 
+  /** Writes part of the answer; `title`, on a line of its own, starts a new paragraph before `text`. */
+  private answer(text: string, title?: string): void {
+    if (text === "") return;
+    const heading = title === undefined ? "" : `${this.answered ? "\n\n" : ""}${title}\n`;
+    this.answered = true;
+    this.emit({ type: "answer.delta", text: `${heading}${text}` });
+  }
+
+  /** Emits `event`, unless the run has ended. */
   private emit(event: RunEvent): void {
+    if (this.ended || this.ctx.signal.aborted) return;
     if (event.type === "suggestion") {
       if (event.suggestion.kind === "flag") this.kinds.findings += 1;
       else this.kinds.edits += 1;
@@ -331,7 +567,16 @@ class CopilotRun {
   private step(step: Step, status: AgentStepEvent["status"]): void {
     if (status === "started") this.open.set(step.stepId, step);
     else this.open.delete(step.stepId);
-    this.ctx.emit({ type: "agent.step", ...step, label: clip(step.label), status });
+    this.emit({ type: "agent.step", ...step, label: clip(step.label), status });
+  }
+
+  /** "Read the whole document", done as soon as it starts, once in a run. */
+  private markRead(): void {
+    if (this.read) return;
+    this.read = true;
+    const read = readStep(this.ctx.snapshot.paragraphs.length);
+    this.step(read, "started");
+    this.step(read, "done");
   }
 
   private closeSteps(status: "done" | "failed"): void {
@@ -346,17 +591,21 @@ class CopilotRun {
     return Promise.resolve(true);
   }
 
+  private total(count: "toolCalls" | "suggestions" | "citations"): number {
+    return this.tallies.reduce((sum, tally) => sum + tally[count], 0);
+  }
+
   private stats(): Extract<RunEvent, { type: "run.completed" }>["stats"] {
-    const { toolCalls, citations } = this.state;
-    return { toolCalls, citations, ...this.kinds };
+    return { toolCalls: this.total("toolCalls"), citations: this.total("citations"), ...this.kinds };
   }
 }
 
 /**
- * Runs agents on GitHub Copilot, locked down (see `sessionOptions`): one runtime and one session per run, under a
- * root of the run's own that is deleted when the run ends. The run checks the sign-in, settles the agent's required
- * sources, then streams the model's answer while its tool calls emit suggestions and citations. Logs carry the run's
- * id, model, counts, duration and error type only.
+ * Runs agents on GitHub Copilot, locked down (see `sessionOptions`): each session in a runtime of its own, under a
+ * root of its own that is deleted when the session ends. The run checks the sign-in, settles the agent's required
+ * sources, then streams the model's answer while its tool calls emit suggestions and citations. A document whose
+ * system prompt would be too long for one session is reviewed in sections, then checked for missing clauses (see
+ * `reviewSections`). Logs carry the run's id, model, counts, duration and error type only.
  */
 export function createCopilotRunner(deps: CopilotRunnerDeps): AgentRunner {
   return { run: (ctx) => new CopilotRun(ctx, deps).run() };

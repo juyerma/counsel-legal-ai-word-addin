@@ -69,6 +69,14 @@ describe("loadConfig", () => {
     expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: " " }).providers.copilot.timeoutMs).toBe(600000);
   });
 
+  it("COUNSEL_SECTION_TOKENS sets the prompt length past which a Copilot run reviews the document in sections", () => {
+    expect(loadConfig({ COUNSEL_SECTION_TOKENS: "4000" }).providers.copilot).toStrictEqual({
+      timeoutMs: 600000,
+      sectionTokens: 4000,
+    });
+    expect(loadConfig({ COUNSEL_SECTION_TOKENS: " " }).providers.copilot).toStrictEqual({ timeoutMs: 600000 });
+  });
+
   it("GitHub sign-in settings come from the environment; GITHUB_TOKEN is kept apart from Copilot's settings", () => {
     const config = loadConfig({
       COUNSEL_GITHUB_CLIENT_ID: "Iv23-test",
@@ -95,6 +103,9 @@ describe("loadConfig", () => {
     ["COUNSEL_COPILOT_TIMEOUT_MS", "0"],
     ["COUNSEL_COPILOT_TIMEOUT_MS", "1.5"],
     ["COUNSEL_COPILOT_TIMEOUT_MS", "2147483648"],
+    ["COUNSEL_SECTION_TOKENS", "0"],
+    ["COUNSEL_SECTION_TOKENS", "4k"],
+    ["COUNSEL_SECTION_TOKENS", "-4000"],
   ])("rejects %s=%s", (name, value) => {
     expect(() => loadConfig({ [name]: value })).toThrow(name);
   });

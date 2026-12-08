@@ -35,12 +35,24 @@ export type CounselTool = {
 /** A session's tally: suggestions and citations emitted, calls made, and whether drafting has begun. */
 export type ToolState = { suggestions: number; citations: number; toolCalls: number; drafting: boolean };
 
+/** How many suggestions and citations a run has numbered, across all of its sessions. */
+export type ToolIds = { suggestions: number; citations: number };
+
 export interface CounselToolOptions {
   /** What the run was given (`contextOf`): it backs the numbers, dates and contacts of suggestions. */
   context: string;
   allowQuestions: boolean;
   /** Offers only these tools. */
   only?: readonly CounselToolName[];
+  /** `propose_paragraph` may only add paragraphs: the session doesn't see enough of each one to delete it. */
+  insertOnly?: boolean;
+  /** Numbers suggestions and citations on from the run's other sessions; by the session's own tally when left out. */
+  ids?: ToolIds;
+  /**
+   * The id of each suggestion the run's sessions have emitted, by `sameKey`. A suggestion the same as one of them
+   * isn't emitted again, nor counted, and the model is given the earlier one's id.
+   */
+  kept?: Map<string, string>;
   /** Called once, just before the first suggestion is emitted. */
   onFirstSuggestion(): void;
 }
@@ -67,6 +79,7 @@ const HINTS: Record<string, string> = {
   too_large: "Make a smaller change, or propose a new paragraph.",
   line_break: "Propose one paragraph per call, with no line breaks.",
   invalid_suggestion: "Counsel couldn't use this suggestion. Try another paragraph, or a shorter title or text.",
+  delete_unavailable: "Only propose new paragraphs here.",
   questions_unavailable: "Decide without asking, and say what you assumed.",
   too_many_questions: "Decide without asking, and say what you assumed.",
   cancelled: "The lawyer stopped this run. Make no more calls.",
@@ -149,6 +162,13 @@ const refused = (reason: string, hint = HINTS[reason] ?? DEFAULT_HINT): ToolRepl
 
 const cancelled = (): ToolReply => refused("cancelled");
 
+/**
+ * What makes two suggestions the same: their paragraph, kind and quote; for a new paragraph, whose quote is the
+ * paragraph it goes next to, also where it goes and its text.
+ */
+const sameKey = ({ pid, kind, quote, paragraph }: Suggestion): string =>
+  JSON.stringify([pid, kind, quote, paragraph?.position ?? null, paragraph?.text ?? null]);
+
 /** A line break the pane can't write into a paragraph: Word would split it. */
 const LINE_BREAK = new RegExp(LINE_BREAKS.source, "u");
 
@@ -229,11 +249,23 @@ function editInText(text: string, edit: Edit): Edit | Rejected {
  * a call that is refused emits nothing and tells the model why, in its reply rather than by throwing. Suggestions go
  * through the suggestion builders and the output guard; citations must quote their paragraph; questions are asked
  * one round at a time. A run builds at most one tool set with questions on: the limit of three questions, and the
- * chain that keeps rounds apart, belong to the set.
+ * chain that keeps rounds apart, belong to the set. A run of several sessions shares `ids` and `kept` between their
+ * tool sets, so ids stay unique in the run and a suggestion two sessions make is emitted once.
  */
 export function createCounselTools(ctx: RunContext, state: ToolState, opts: CounselToolOptions): CounselTool[] {
   let questionsAsked = 0;
   let lastRound: Promise<unknown> = Promise.resolve();
+
+  /** The number the next suggestion or citation of the run gets. */
+  const nextId = (kind: keyof ToolIds): number => (opts.ids ?? state)[kind] + 1;
+
+  /** Counts one more suggestion or citation in the session's tally and the run's numbering; returns its number. */
+  function count(kind: keyof ToolIds): number {
+    state[kind] += 1;
+    if (opts.ids === undefined) return state[kind];
+    opts.ids[kind] += 1;
+    return opts.ids[kind];
+  }
 
   /** Logs ids and codes only: arguments carry document text and model output. */
   const refuse = (tool: CounselToolName, reason: string, hint?: string): ToolReply => {
@@ -285,7 +317,7 @@ export function createCounselTools(ctx: RunContext, state: ToolState, opts: Coun
     citation: { source?: LibraryDocument; sourceQuote?: string } = {},
   ) => ({
     runId: ctx.runId,
-    index: state.suggestions + 1,
+    index: nextId("suggestions"),
     paragraph,
     title: args.title,
     rationale: args.rationale,
@@ -295,7 +327,11 @@ export function createCounselTools(ctx: RunContext, state: ToolState, opts: Coun
 
   function emitted(tool: CounselToolName, result: Suggestion | Rejected): ToolReply {
     if ("rejected" in result) return refuse(tool, result.rejected);
-    state.suggestions += 1;
+    const key = sameKey(result);
+    const earlier = opts.kept?.get(key);
+    if (earlier !== undefined) return { ok: true, id: earlier };
+    opts.kept?.set(key, result.id);
+    count("suggestions");
     if (!state.drafting) {
       state.drafting = true;
       opts.onFirstSuggestion();
@@ -347,6 +383,7 @@ export function createCounselTools(ctx: RunContext, state: ToolState, opts: Coun
       description: "Propose a new paragraph before or after a paragraph, or the deletion of a whole paragraph.",
       parameters: ProposeParagraph,
       run: ({ kind, pid, text, position, title, rationale, sourceId, sourceQuote }) => {
+        if (kind === "delete" && opts.insertOnly === true) return refuse("propose_paragraph", "delete_unavailable");
         const paragraph = ctx.snapshot.paragraph(pid);
         if (paragraph === undefined) return refuse("propose_paragraph", "unknown_pid");
         const citation = cited({ sourceId, sourceQuote });
@@ -385,8 +422,7 @@ export function createCounselTools(ctx: RunContext, state: ToolState, opts: Coun
           return refuse("cite", "quote_not_found");
         }
         if (found.length > MAX_CITATION_LENGTH) return refuse("cite", "quote_too_long");
-        state.citations += 1;
-        const citationId = `${ctx.runId}-c${state.citations}`;
+        const citationId = `${ctx.runId}-c${count("citations")}`;
         ctx.emit({ type: "citation", citationId, pid, quote: found });
         return { ok: true, id: citationId };
       },

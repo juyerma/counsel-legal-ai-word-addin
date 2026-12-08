@@ -26,8 +26,11 @@ export interface AgentConfig {
     secretStore: "keychain" | "memory";
   };
   providers: {
-    /** `timeoutMs`: a Copilot run still going after this long is stopped. */
-    copilot: { model?: string; timeoutMs: number };
+    /**
+     * `timeoutMs`: a Copilot run still going after this long is stopped. `sectionTokens`: a run whose system prompt
+     * would be longer than this many tokens reviews the document in sections; by default, a limit from the model.
+     */
+    copilot: { model?: string; timeoutMs: number; sectionTokens?: number };
     anthropic?: { apiKey: string; model: string };
     openai?: { apiKey: string; model: string };
   };
@@ -80,11 +83,26 @@ function readCopilotTimeoutMs(env: NodeJS.ProcessEnv): number {
   return ms;
 }
 
+function readSectionTokens(env: NodeJS.ProcessEnv): number | undefined {
+  const value = read(env, "COUNSEL_SECTION_TOKENS");
+  if (value === undefined) return undefined;
+  const tokens = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!(tokens > 0 && Number.isSafeInteger(tokens))) {
+    throw new Error("COUNSEL_SECTION_TOKENS must be a whole number of tokens, 1 or more.");
+  }
+  return tokens;
+}
+
 function readProviders(env: NodeJS.ProcessEnv): AgentConfig["providers"] {
   const copilotModel = read(env, "COUNSEL_COPILOT_MODEL");
   const timeoutMs = readCopilotTimeoutMs(env);
+  const sectionTokens = readSectionTokens(env);
   const providers: AgentConfig["providers"] = {
-    copilot: { ...(copilotModel === undefined ? {} : { model: copilotModel }), timeoutMs },
+    copilot: {
+      ...(copilotModel === undefined ? {} : { model: copilotModel }),
+      timeoutMs,
+      ...(sectionTokens === undefined ? {} : { sectionTokens }),
+    },
   };
 
   const anthropicKey = read(env, "ANTHROPIC_API_KEY");
