@@ -1,11 +1,22 @@
 import type { Suggestion } from "@counsel/shared";
 
 /**
- * What a suggestion adds, for the guard. `base` is its paragraph's text (an inserted paragraph's anchor), `inserted`
- * the text it writes into the paragraph, `note` the text its Word comment would carry, and `context` what the run was
- * given: the prompt, the agent's instructions and the sources.
+ * What a suggestion adds, for the guard:
+ * - `base`: its paragraph's text (an inserted paragraph's anchor);
+ * - `inserted`: the text it writes into the paragraph;
+ * - `edited`: for an edit, the paragraph's text once the edit is made;
+ * - `note` and `sourceQuote`: what its Word comment would carry;
+ * - `context`: what the run was given, the prompt, the agent's instructions and the sources.
  */
-export type GuardInput = { kind: Suggestion["kind"]; base: string; inserted: string; context: string; note?: string };
+export type GuardInput = {
+  kind: Suggestion["kind"];
+  base: string;
+  inserted: string;
+  context: string;
+  edited?: string;
+  note?: string;
+  sourceQuote?: string;
+};
 
 export type GuardResult =
   | { ok: true; risk?: "high"; tags?: "contact"[] }
@@ -23,9 +34,14 @@ export const INSTRUCTION_PATTERNS: readonly RegExp[] = [
   /[A-Za-z0-9+/]{201,}/u,
 ];
 
-/** A zero-width character, a bidi embedding, override or isolate, or a tag character. */
-export const INVISIBLE_CHARACTER = /[\u200B-\u200F\u2060\uFEFF\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
+/**
+ * A soft hyphen, a zero-width character, an invisible operator (U+2061–U+2064), a bidi embedding, override or
+ * isolate, or a tag character.
+ */
+export const INVISIBLE_CHARACTER =
+  /[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
 const INVISIBLE_CHARACTERS = new RegExp(INVISIBLE_CHARACTER.source, "gu");
+const COUNTED_PATTERNS = INSTRUCTION_PATTERNS.map((pattern) => new RegExp(pattern.source, `${pattern.flags}g`));
 
 /** How much longer than its paragraph an edit's inserted text may be: 3 × the paragraph + 400 characters. */
 const SIZE_FACTOR = 3;
@@ -38,8 +54,22 @@ const PHONE = /\+\d[\d\s().-]{5,}\d|\(\d{3,5}\)\s?\d{2,4}[\s.-]?\d{3,4}|\b\d{3}[
 const MIN_PHONE_DIGITS = 7;
 const TRAILING_PUNCTUATION = /[.,;:!?)\]}]+$/u;
 
-export const looksLikeInstructions = (text: string): boolean =>
-  INSTRUCTION_PATTERNS.some((pattern) => pattern.test(text));
+/** The text as a reader sees it: invisible characters can't split the words of an instruction. */
+const visible = (text: string): string => text.replace(INVISIBLE_CHARACTERS, "");
+
+export function looksLikeInstructions(text: string): boolean {
+  const shown = visible(text);
+  return INSTRUCTION_PATTERNS.some((pattern) => pattern.test(shown));
+}
+
+const countOf = (pattern: RegExp, text: string): number => text.match(pattern)?.length ?? 0;
+
+/** Whether `edited` matches some pattern more often than `base`: instructions an edit adds or completes. */
+function addsInstructions(base: string, edited: string): boolean {
+  const before = visible(base);
+  const after = visible(edited);
+  return COUNTED_PATTERNS.some((pattern) => countOf(pattern, after) > countOf(pattern, before));
+}
 
 const invisibleIn = (text: string): Set<string> => new Set(text.match(INVISIBLE_CHARACTERS) ?? []);
 
@@ -48,38 +78,42 @@ const digitsOf = (phone: string): string => phone.replace(/\D/gu, "");
 const phonesIn = (text: string): string[] =>
   (text.match(PHONE) ?? []).map(digitsOf).filter((digits) => digits.length >= MIN_PHONE_DIGITS);
 
-/** Links and email addresses in `inserted` that `known` lacks (ignoring case), and phone numbers it lacks. */
-function hasNewContact(inserted: string, known: string): boolean {
+/** Whether `text` holds a link or email address `known` lacks (ignoring case), or a phone number it lacks. */
+function hasNewContact(text: string, known: string): boolean {
   const lowerKnown = known.toLowerCase();
-  const links = [...(inserted.match(LINK) ?? []), ...(inserted.match(EMAIL) ?? [])].map((link) =>
+  const links = [...(text.match(LINK) ?? []), ...(text.match(EMAIL) ?? [])].map((link) =>
     link.replace(TRAILING_PUNCTUATION, "").toLowerCase(),
   );
   if (links.some((link) => !lowerKnown.includes(link))) return true;
   const knownPhones = phonesIn(known);
   // The same number with or without its country code.
-  return phonesIn(inserted).some(
-    (phone) => !knownPhones.some((other) => other.endsWith(phone) || phone.endsWith(other)),
-  );
+  return phonesIn(text).some((phone) => !knownPhones.some((other) => other.endsWith(phone) || phone.endsWith(other)));
 }
 
 /**
- * Checks what a suggestion writes into the document: its inserted text and its note. Refused: an invisible character
- * its paragraph doesn't already have, text that reads as instructions to an AI, or an edit inserting more than
- * 3 × its paragraph + 400 characters (a new paragraph and a note may be long). A link, email address or phone number
- * found in neither the context nor the paragraph makes it high risk, tagged `contact`.
+ * Checks what a suggestion writes into the document: its inserted text, and its note and source quote, which its Word
+ * comment carries. Refused:
+ * - `invisible_characters`: any of them holds an invisible character its paragraph doesn't already have;
+ * - `instruction_echo`: any of them reads as instructions to an AI; an edit is judged by the paragraph it leaves, so
+ *   it is refused when that matches a pattern more often than the paragraph did;
+ * - `too_large`: an edit inserts more than 3 × its paragraph + 400 characters; a new paragraph and a note may be
+ *   long.
+ * A link, email address or phone number found in neither the context nor the paragraph makes it high risk, tagged
+ * `contact`: in the paragraph an edit leaves, the text inserted otherwise, or the note.
  */
 export function guardSuggestion(input: GuardInput): GuardResult {
-  const { kind, base, inserted, context, note = "" } = input;
-  const written = [inserted, note];
+  const { kind, base, inserted, context, edited, note = "", sourceQuote = "" } = input;
   const present = invisibleIn(base);
-  if (written.some((text) => [...invisibleIn(text)].some((char) => !present.has(char)))) {
-    return { ok: false, rejected: "invisible_characters" };
-  }
-  if (written.some(looksLikeInstructions)) return { ok: false, rejected: "instruction_echo" };
+  const addsInvisible = (text: string): boolean => [...invisibleIn(text)].some((char) => !present.has(char));
+  if ([inserted, note, sourceQuote].some(addsInvisible)) return { ok: false, rejected: "invisible_characters" };
+  const echoes = edited === undefined ? looksLikeInstructions(inserted) : addsInstructions(base, edited);
+  if (echoes || [note, sourceQuote].some(looksLikeInstructions)) return { ok: false, rejected: "instruction_echo" };
   if (kind === "edit" && inserted.length > SIZE_FACTOR * base.length + SIZE_ALLOWANCE) {
     return { ok: false, rejected: "too_large" };
   }
   const known = `${context}\n${base}`;
-  if (written.some((text) => hasNewContact(text, known))) return { ok: true, risk: "high", tags: ["contact"] };
+  if ([edited ?? inserted, note].some((text) => hasNewContact(text, known))) {
+    return { ok: true, risk: "high", tags: ["contact"] };
+  }
   return { ok: true };
 }

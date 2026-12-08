@@ -1,4 +1,11 @@
-import { compileQuotedEdit, Suggestion, type EditRisk, type RiskTag, type SnapshotParagraph } from "@counsel/shared";
+import {
+  applyOps,
+  compileQuotedEdit,
+  Suggestion,
+  type EditRisk,
+  type RiskTag,
+  type SnapshotParagraph,
+} from "@counsel/shared";
 import type { LibraryDocument } from "../library/library";
 import { guardSuggestion, type GuardInput } from "./outputGuard";
 import { classifyRisk } from "./risk";
@@ -55,8 +62,8 @@ function checked(candidate: Suggestion): Suggestion | Rejected {
 
 /**
  * An edit that replaces `find` (its `occurrence`-th occurrence) with `replace` in the paragraph's text. Its risk is
- * judged against the source quote it cites, or against `context` when it cites none; the output guard checks the
- * words it inserts and its note against the paragraph and `context`.
+ * judged against the source quote it cites, or against `context` when it cites none. The output guard checks the
+ * words it inserts, the paragraph it leaves, and its note and source quote against the paragraph and `context`.
  */
 export function buildEditSuggestion(
   input: Common & { find: string; replace: string; occurrence?: number; rationale?: string; context: string },
@@ -68,10 +75,17 @@ export function buildEditSuggestion(
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
   // A number in a quote-backed edit must come from that quote: small numbers occur all over a term sheet.
   const backing = sourceQuote === undefined ? input.context : sourceQuote.quote;
-  // Only the words the edit changes: text `find` and `replace` share stays the paragraph's own.
-  const inserted = compiled.ops.map((op) => op.insert).join(" ");
   const assessed = guarded(
-    { kind: "edit", base: paragraph.text, inserted, context: input.context, note: noteOf(input) },
+    {
+      kind: "edit",
+      base: paragraph.text,
+      // Only the words the edit changes: text `find` and `replace` share stays the paragraph's own.
+      inserted: compiled.ops.map((op) => op.insert).join(" "),
+      edited: applyOps(paragraph.text, compiled.ops),
+      context: input.context,
+      note: noteOf(input),
+      sourceQuote: sourceQuote?.quote,
+    },
     classifyRisk({ base: paragraph.text, ops: compiled.ops, context: backing }),
   );
   if ("rejected" in assessed) return assessed;
@@ -95,7 +109,7 @@ export function buildEditSuggestion(
 
 /**
  * A finding about `quote` in the paragraph, with no change to its text: low risk unless the output guard raises it
- * for its note, which the flag's Word comment carries.
+ * for its note or source quote, which the flag's Word comment carries.
  */
 export function buildFlagSuggestion(
   input: Common & { quote: string; rationale: string; context: string },
@@ -105,7 +119,14 @@ export function buildFlagSuggestion(
   const sourceQuote = citation(input);
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
   const assessed = guarded(
-    { kind: "flag", base: paragraph.text, inserted: "", context: input.context, note: noteOf(input) },
+    {
+      kind: "flag",
+      base: paragraph.text,
+      inserted: "",
+      context: input.context,
+      note: noteOf(input),
+      sourceQuote: sourceQuote?.quote,
+    },
     { risk: "low", tags: [] },
   );
   if ("rejected" in assessed) return assessed;
@@ -159,7 +180,8 @@ function paragraphFields(input: Common & { rationale?: string }): ParagraphField
 /**
  * A new paragraph of `text`, `position` the paragraph (its anchor). Its risk is that of inserting `text` into an
  * empty paragraph, judged as an edit's is: against the source quote it cites, or against `context` when it cites none.
- * The output guard checks `text` and the note against the anchor and `context`, with no limit on their length.
+ * The output guard checks `text`, the note and the source quote against the anchor and `context`, with no limit on
+ * their length.
  */
 export function buildInsertParagraphSuggestion(
   input: Common & { text: string; position: "after" | "before"; rationale?: string; context: string },
@@ -175,6 +197,7 @@ export function buildInsertParagraphSuggestion(
       inserted: input.text,
       context: input.context,
       note: noteOf(input),
+      sourceQuote: sourceQuote?.quote,
     },
     classifyRisk({ base: "", ops, context: backing }),
   );
@@ -190,14 +213,24 @@ export function buildInsertParagraphSuggestion(
   });
 }
 
-/** Deletes the whole paragraph: always high risk, however short it is. The output guard checks its note. */
+/**
+ * Deletes the whole paragraph: always high risk, however short it is. The output guard checks its note and source
+ * quote.
+ */
 export function buildDeleteParagraphSuggestion(
   input: Common & { rationale?: string; context: string },
 ): Suggestion | Rejected {
   const sourceQuote = citation(input);
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
   const assessed = guarded(
-    { kind: "deleteParagraph", base: input.paragraph.text, inserted: "", context: input.context, note: noteOf(input) },
+    {
+      kind: "deleteParagraph",
+      base: input.paragraph.text,
+      inserted: "",
+      context: input.context,
+      note: noteOf(input),
+      sourceQuote: sourceQuote?.quote,
+    },
     { risk: "high", tags: ["deletion"] },
   );
   if ("rejected" in assessed) return assessed;
