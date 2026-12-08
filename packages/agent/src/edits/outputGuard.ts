@@ -2,9 +2,10 @@ import type { Suggestion } from "@counsel/shared";
 
 /**
  * What a suggestion adds, for the guard. `base` is its paragraph's text (an inserted paragraph's anchor), `inserted`
- * the text it writes, and `context` what the run was given: the prompt, the agent's instructions and the sources.
+ * the text it writes into the paragraph, `note` the text its Word comment would carry, and `context` what the run was
+ * given: the prompt, the agent's instructions and the sources.
  */
-export type GuardInput = { kind: Suggestion["kind"]; base: string; inserted: string; context: string };
+export type GuardInput = { kind: Suggestion["kind"]; base: string; inserted: string; context: string; note?: string };
 
 export type GuardResult =
   | { ok: true; risk?: "high"; tags?: "contact"[] }
@@ -62,21 +63,23 @@ function hasNewContact(inserted: string, known: string): boolean {
 }
 
 /**
- * Checks what a suggestion writes. Refused: an invisible character its paragraph doesn't already have, text that
- * reads as instructions to an AI, or an edit inserting more than 3 × its paragraph + 400 characters (a new paragraph
- * may be long). A link, email address or phone number found in neither the context nor the paragraph makes it high
- * risk, tagged `contact`.
+ * Checks what a suggestion writes into the document: its inserted text and its note. Refused: an invisible character
+ * its paragraph doesn't already have, text that reads as instructions to an AI, or an edit inserting more than
+ * 3 × its paragraph + 400 characters (a new paragraph and a note may be long). A link, email address or phone number
+ * found in neither the context nor the paragraph makes it high risk, tagged `contact`.
  */
 export function guardSuggestion(input: GuardInput): GuardResult {
-  const { kind, base, inserted, context } = input;
+  const { kind, base, inserted, context, note = "" } = input;
+  const written = [inserted, note];
   const present = invisibleIn(base);
-  if ([...invisibleIn(inserted)].some((char) => !present.has(char))) {
+  if (written.some((text) => [...invisibleIn(text)].some((char) => !present.has(char)))) {
     return { ok: false, rejected: "invisible_characters" };
   }
-  if (looksLikeInstructions(inserted)) return { ok: false, rejected: "instruction_echo" };
+  if (written.some(looksLikeInstructions)) return { ok: false, rejected: "instruction_echo" };
   if (kind === "edit" && inserted.length > SIZE_FACTOR * base.length + SIZE_ALLOWANCE) {
     return { ok: false, rejected: "too_large" };
   }
-  if (hasNewContact(inserted, `${context}\n${base}`)) return { ok: true, risk: "high", tags: ["contact"] };
+  const known = `${context}\n${base}`;
+  if (written.some((text) => hasNewContact(text, known))) return { ok: true, risk: "high", tags: ["contact"] };
   return { ok: true };
 }
