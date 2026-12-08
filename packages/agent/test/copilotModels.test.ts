@@ -161,6 +161,15 @@ describe("the Copilot model catalog", () => {
     }
   });
 
+  test("a root that can't be made gives an empty list, logged, and starts no runtime", async () => {
+    const fake = fakeCopilotSdk({ models: MODELS });
+    const { catalog, logs } = catalogOn(fake, { tmpParent: path.join(parent, "missing") });
+
+    expect(await catalog.list()).toEqual([]);
+    expect(fake.calls).toEqual([]);
+    expect(logs).toEqual([{ level: "warn", details: { errorType: "root" }, message: "Copilot models unavailable" }]);
+  });
+
   test("a listing still going after 20 seconds is given up as empty; its runtime is stopped once up", async () => {
     vi.useFakeTimers(FAKE_CLOCK);
     for (const hang of ["list", "start"] as const) {
@@ -183,8 +192,12 @@ describe("the Copilot model catalog", () => {
         expect(fake.calls).toEqual(["start", "listModels", "stop"]);
       } else {
         expect(fake.calls).toEqual(["start"]);
+        // The late runtime writes to its home, which was deleted when the listing gave up on it.
+        const home = fake.starts[0]?.baseDirectory ?? "";
+        await fs.mkdir(home);
+        await fs.writeFile(path.join(home, "session.json"), "{}");
         fake.release();
-        await until(() => fake.calls.includes("stop"));
+        await until(async () => fake.calls.includes("stop") && (await roots()).length === 0);
         expect(fake.calls).toEqual(["start", "stop"]);
       }
     }
@@ -200,7 +213,7 @@ describe("the Copilot model catalog", () => {
       ["stop", "forceStop"].map((step) => ({
         level: "warn",
         details: { step },
-        message: "Copilot model listing teardown step failed",
+        message: "Copilot teardown step failed",
       })),
     );
   });

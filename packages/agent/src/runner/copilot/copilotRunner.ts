@@ -1,4 +1,4 @@
-import { mkdir, rm } from "node:fs/promises";
+import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { AgentStepEvent, ApiErrorCode, RunEvent } from "@counsel/shared";
 import type { SessionEvent } from "@microsoft/copilot-sdk";
@@ -6,15 +6,10 @@ import type { GitHubAuth } from "../../auth/githubAuth";
 import type { LibraryDocument } from "../../library/library";
 import { contextOf, gatherSources, missingSourceAnswer, type SourceStep } from "../sources";
 import type { AgentRunner, RunContext } from "../types";
-import { createRunRoot, runtimeEnv, sessionOptions } from "./lockdown";
+import { createRunRoot, sessionOptions } from "./lockdown";
 import { buildSystemPrompt, newBoundary } from "./prompt";
-import {
-  toSdkTools,
-  type CopilotClientPort,
-  type CopilotSdk,
-  type CopilotSessionPort,
-  type StopOutcome,
-} from "./sdk";
+import { CopilotRuntime, race, type Raced } from "./runtime";
+import { toSdkTools, type CopilotSdk, type CopilotSessionPort } from "./sdk";
 import { createCounselTools, type ToolState } from "./tools";
 
 export interface CopilotRunnerDeps {
@@ -49,10 +44,7 @@ type HaltReason = "run_ended" | "timeout";
 
 /** What a run holds while Copilot works, for teardown to release. */
 interface Live {
-  root: string;
-  /** The runtime's start, which may still be going when the run gives up on it. */
-  starting?: Promise<CopilotClientPort>;
-  client?: CopilotClientPort;
+  runtime: CopilotRuntime;
   session?: CopilotSessionPort;
   /** The turn ended with the session idle, so there is nothing to abort. */
   idle?: boolean;
@@ -86,8 +78,6 @@ const GATEWAY_STATUSES = new Set([502, 503, 504]);
 const STARTUP_LIMIT_MS = 60_000;
 /** How long the session may take to abort, and then to disconnect, before teardown goes on without it. */
 const TEARDOWN_STEP_LIMIT_MS = 5_000;
-/** How long stopping the runtime may take, the kill that follows a stop that doesn't finish included. */
-const STOP_LIMIT_MS = 15_000;
 
 const MAX_LABEL_LENGTH = 120;
 const THINKING: Step = { stepId: "thinking", kind: "thinking", label: "Thinking" };
@@ -110,28 +100,6 @@ function failureOf({ errorType, errorCode, statusCode }: SessionError): Failure 
       ? NO_ANSWER_TYPES.has(errorType) || NETWORK_CODES.has(errorCode ?? "")
       : GATEWAY_STATUSES.has(statusCode);
   return unreachable ? UNREACHABLE : COULDNT_FINISH;
-}
-
-/** How a call settled, or why the run stopped waiting for it: out of time, or halted. */
-type Raced<T> = { kind: "done"; value: T } | { kind: "failed" } | { kind: "timeout" } | { kind: "halted" };
-
-/** Waits for `promise`, but no longer than `limitMs`, and not once `halt` aborts. Never rejects. */
-function race<T>(promise: Promise<T>, limitMs: number, halt?: AbortSignal): Promise<Raced<T>> {
-  return new Promise((resolve) => {
-    const done = (raced: Raced<T>): void => {
-      clearTimeout(timer);
-      halt?.removeEventListener("abort", halted);
-      resolve(raced);
-    };
-    const halted = (): void => done({ kind: "halted" });
-    const timer = setTimeout(() => done({ kind: "timeout" }), limitMs);
-    if (halt?.aborted) halted();
-    else halt?.addEventListener("abort", halted, { once: true });
-    promise.then(
-      (value) => done({ kind: "done", value }),
-      () => done({ kind: "failed" }),
-    );
-  });
 }
 
 /** A runtime or session that didn't come up: the run was halted, or it failed or took too long (`errorType`). */
@@ -214,7 +182,8 @@ class CopilotRun {
   /** Runs one turn in a fresh runtime and session under the run's root, then ends the run and tears it all down. */
   private async converse(token: string, sources: LibraryDocument[]): Promise<void> {
     const { ctx, deps } = this;
-    const live: Live = { root: await createRunRoot(deps.tmpParent) };
+    const root = await createRunRoot(deps.tmpParent);
+    const live: Live = { runtime: new CopilotRuntime({ root, log: ctx.log, runId: ctx.runId }) };
     const halt = new AbortController();
     const timer = setTimeout(() => halt.abort("timeout" satisfies HaltReason), deps.timeoutMs);
     const runEnded = (): void => halt.abort("run_ended" satisfies HaltReason);
@@ -263,13 +232,12 @@ class CopilotRun {
       }
     };
 
-    const workingDirectory = path.join(live.root, "work");
+    const workingDirectory = path.join(live.runtime.root, "work");
     await mkdir(workingDirectory);
     if (halt.aborted) return { kind: "halted" };
-    live.starting = deps.sdk.start({ token, baseDirectory: live.root, env: runtimeEnv(process.env) });
-    const started = await race(live.starting, STARTUP_LIMIT_MS, halt);
+    const started = await live.runtime.start(deps.sdk, token, STARTUP_LIMIT_MS, halt);
     if (started.kind !== "done") return notStarted(started, "runtime_start");
-    live.client = started.value;
+    const client = started.value;
 
     const tools = createCounselTools({ ...ctx, sources, emit: (event) => this.emit(event) }, this.state, {
       context: contextOf(ctx, sources),
@@ -292,7 +260,7 @@ class CopilotRun {
       token,
       onEvent,
     });
-    const created = await race(live.client.createSession(options), STARTUP_LIMIT_MS, halt);
+    const created = await race(client.createSession(options), STARTUP_LIMIT_MS, halt);
     if (created.kind !== "done") return notStarted(created, "session_start");
     live.session = created.value;
 
@@ -329,49 +297,20 @@ class CopilotRun {
    * is bounded in time and runs even if the one before it failed or hung; each failure is logged by step.
    */
   private async teardown(live: Live): Promise<void> {
-    const { root, starting, client, session } = live;
+    const { runtime, session } = live;
     if (session !== undefined) {
-      if (!live.idle) await this.teardownStep("abort", session.abort());
-      await this.teardownStep("disconnect", session.disconnect());
+      if (!live.idle) await this.teardownStep(runtime, "abort", session.abort());
+      await this.teardownStep(runtime, "disconnect", session.disconnect());
     }
-    if (client !== undefined) {
-      await this.stopRuntime(client);
-    } else if (starting !== undefined) {
-      // A runtime that comes up after the run gave up on it is stopped, then the root it may have written to removed.
-      void starting.then(
-        async (late) => {
-          await this.stopRuntime(late);
-          await this.removeRoot(root);
-        },
-        () => undefined,
-      );
-    }
-    await this.removeRoot(root);
+    await runtime.teardown();
   }
 
-  private async teardownStep(step: "abort" | "disconnect", call: Promise<void>): Promise<void> {
-    if ((await race(call, TEARDOWN_STEP_LIMIT_MS)).kind !== "done") this.teardownFailed(step);
-  }
-
-  private async stopRuntime(client: CopilotClientPort): Promise<void> {
-    const stopped = await race(client.stop(), STOP_LIMIT_MS);
-    const outcome: StopOutcome | undefined = stopped.kind === "done" ? stopped.value : undefined;
-    if (outcome === "stopped") return;
-    this.teardownFailed("stop");
-    if (outcome === "failed") this.teardownFailed("forceStop");
-  }
-
-  private async removeRoot(root: string): Promise<void> {
-    try {
-      await rm(root, { recursive: true, force: true });
-    } catch {
-      this.teardownFailed("remove_root");
-    }
-  }
-
-  /** Logs which step failed, never why: an error's message can quote the conversation. */
-  private teardownFailed(step: string): void {
-    this.ctx.log.warn({ runId: this.ctx.runId, step }, "Copilot teardown step failed");
+  private async teardownStep(
+    runtime: CopilotRuntime,
+    step: "abort" | "disconnect",
+    call: Promise<void>,
+  ): Promise<void> {
+    if ((await race(call, TEARDOWN_STEP_LIMIT_MS)).kind !== "done") runtime.failed(step);
   }
 
   private fail(failure: Failure, errorType: string): void {
