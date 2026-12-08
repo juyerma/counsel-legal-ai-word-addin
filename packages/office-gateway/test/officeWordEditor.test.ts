@@ -1430,7 +1430,8 @@ test("on Mac an insert after 4.2 is styled first, then numbered at 4.2's level",
     ...MAC,
   });
   const [r] = await editorFor(fake).apply([insert()]);
-  // Its style is "List Paragraph" only because it joined the list: still verified.
+  // Its style is "List Paragraph" only because it joined the list: still verified. Its list item reads as a null
+  // object through the object insertParagraph returned, so it is read back through one found by its id.
   expect(r).toMatchObject({ status: "applied", verified: true });
   const added = applied(r).record.pid;
   expect(fake.paragraph(added)).toMatchObject({

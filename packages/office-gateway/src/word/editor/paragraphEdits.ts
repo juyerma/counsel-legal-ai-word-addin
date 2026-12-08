@@ -110,8 +110,8 @@ function queueScan(
  * found again by its text and no longer reads it; an anchor found by its id may have changed, as an insert writes
  * over nobody's text. The insert is its own sync; the anchor's style, then its list and level, follow in later
  * ones (`layOut`), so a failure there leaves it applied, unverified, and its record. Verified also needs the new
- * paragraph to read back in the anchor's list at its level, and in its style (or "List Paragraph", which joining a
- * list gives it on Mac).
+ * paragraph to read back in the anchor's list at its level (through a fresh object, `placedAs`), and in its style
+ * (or "List Paragraph", which joining a list gives it on Mac).
  */
 async function insertBatch(
   ctx: Word.RequestContext,
@@ -204,21 +204,23 @@ async function insertBatch(
 
   // 5. Give it the anchor's style, then the anchor's list and level.
   const to = listPlace(list, listItem);
-  const layout = await layOut(sync, created, listPlace(createdList, createdItem), to, anchor);
+  const now = listPlace(createdList, createdItem);
+  const layout = await layOut(sync, created, now, to, anchor);
 
-  // 6. Read back the new paragraph, its style and list, and the anchor.
+  // 6. Read back the new paragraph, its style, and the anchor. When a list is involved, its list placement is read
+  // through a fresh object found by its id (`placedAs`), whose lookup's first sync sends these reads too.
   const text = queueCanonicalText(created, caps);
   const changes = created.getTrackedChanges().load("type,text");
   created.load("style,styleBuiltIn");
-  createdList.load("id");
-  createdItem.load("level");
   const anchorAfter = queueCanonicalText(anchor, caps);
-  await sync();
+  const listed = layout !== undefined && (now !== undefined || to !== undefined);
+  const inPlace = listed ? await placedAs(ctx, sync, created.uniqueLocalId, to) : true;
+  if (!listed) await sync();
   // The paragraph is new: every tracked change in it is Counsel's.
   const landed = fingerprintsOf(changes);
   const verified =
     layout !== undefined &&
-    samePlace(listPlace(createdList, createdItem), to) &&
+    inPlace &&
     styledAs(created, anchor, layout.listCalled) &&
     text() === target.text &&
     anchorAfter() === live &&
@@ -241,6 +243,23 @@ function listPlace(list: Word.List, item: Word.ListItem): ListPlace {
 
 function samePlace(a: ListPlace, b: ListPlace): boolean {
   return a === undefined || b === undefined ? a === b : a.id === b.id && a.level === b.level;
+}
+
+/**
+ * Whether the paragraph with id `pid` reads back in the list place `to` (a list item in that list at that level,
+ * or no list item when `to` is `undefined`), read through a fresh object found in `body.paragraphs` by its id. On
+ * Word for Mac (16.120), the object `insertParagraph` returned reads `isListItem` true after `attachToList` but its
+ * `listItemOrNullObject` as a null object, while a fresh object reads its level (probes). `false` when it is gone.
+ */
+async function placedAs(ctx: Word.RequestContext, sync: Sync, pid: string, to: ListPlace): Promise<boolean> {
+  const located = (await locateParagraphs(ctx, sync, new Set([pid]), "isListItem")).get(pid);
+  if (located === undefined) return false;
+  const check = queueIdentityCheck(located);
+  const list = located.paragraph.listOrNullObject.load("id");
+  const item = located.paragraph.listItemOrNullObject.load("level");
+  await sync();
+  check();
+  return located.paragraph.isListItem === (to !== undefined) && samePlace(listPlace(list, item), to);
 }
 
 function hasStyleOf(paragraph: Word.Paragraph, anchor: Word.Paragraph): boolean {

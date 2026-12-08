@@ -77,8 +77,10 @@ export type FakeWordInit = {
   /**
    * Lists as on Word for Mac (16.120, probes): a paragraph inserted before a list item doesn't take on its list;
    * `attachToList` sets the paragraph's style to "List Paragraph"; setting a list item's style takes it out of its
-   * list; and `detachFromList()` on a paragraph inserted earlier in the same sync fails it with a
-   * `GeneralException` (the commands before it ran).
+   * list; `detachFromList()` on a paragraph inserted earlier in the same sync fails it with a `GeneralException`
+   * (the commands before it ran); and the object `insertParagraph` returned always reads its
+   * `listItemOrNullObject` as a null object, even once it is a list item (`isListItem` reads true), while an object
+   * found again in `body.paragraphs` reads it.
    */
   macLists?: boolean;
   /** Every `detachFromList()` fails its sync with a `GeneralException`; the commands before it ran. */
@@ -613,15 +615,17 @@ class FakeListItem {
   readonly #loaded = new Loaded("ListItem");
   #isNull: boolean | undefined;
 
+  /** `stale`: it always reads as a null object, as the Mac's object for a paragraph it just inserted does. */
   constructor(
     private readonly ctx: Ctx,
     private readonly paragraph: () => FakeParagraph,
+    private readonly stale = false,
   ) {}
 
   load(arg: LoadArg): this {
     const { select } = this.ctx.parseLoad("ListItem", arg, LIST_ITEM_FIELDS, false);
     this.ctx.queue(() => {
-      const list = this.paragraph().list;
+      const list = this.stale ? undefined : this.paragraph().list;
       this.#isNull = list === undefined;
       if (!list) return;
       for (const field of select) this.#loaded.set(field, field === "level" ? list.level : list.listString);
@@ -655,10 +659,14 @@ class FakeParagraphProxy {
   /** `undefined` until the command that finds or creates the paragraph runs; `null` for a null object. */
   #model: FakeParagraph | null | undefined;
 
-  /** Without `model`, the paragraph is resolved by the queued command that finds or creates it. */
+  /**
+   * Without `model`, the paragraph is resolved by the queued command that finds or creates it. `inserted`: the
+   * object `insertParagraph` returned.
+   */
   constructor(
     private readonly ctx: Ctx,
     model?: FakeParagraph,
+    private readonly inserted = false,
   ) {
     this.#model = model;
   }
@@ -733,7 +741,8 @@ class FakeParagraphProxy {
   }
 
   get listItemOrNullObject(): FakeListItem {
-    return (this.#listItem ??= new FakeListItem(this.ctx, () => this.model));
+    const stale = this.inserted && this.ctx.world.init.macLists === true;
+    return (this.#listItem ??= new FakeListItem(this.ctx, () => this.model, stale));
   }
 
   get listOrNullObject(): FakeList {
@@ -768,7 +777,7 @@ class FakeParagraphProxy {
   /** Only `"Before"` is modelled: on Mac, `"After"` hands this paragraph's id to the new one (probe). */
   insertParagraph(text: string, location: string): FakeParagraphProxy {
     if (location !== "Before") throw new Error(`fake Word: insertParagraph "${location}" is not modelled`);
-    const created = new FakeParagraphProxy(this.ctx);
+    const created = new FakeParagraphProxy(this.ctx, undefined, true);
     this.ctx.queue(() => {
       const p = this.ctx.world.insertParagraph(this.model, text);
       this.ctx.insertedThisSync.add(p);
