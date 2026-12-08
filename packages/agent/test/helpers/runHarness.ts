@@ -89,7 +89,10 @@ export function harness(
     fail: (code, message) => emit({ type: "run.failed", error: { code, message, correlationId: runId } }),
     ask: (asked) => questions.open(asked),
     signal: controller.signal,
-    log: { warn: (details, message) => logs.push({ details, message }) },
+    log: {
+      info: (details, message) => logs.push({ details, message }),
+      warn: (details, message) => logs.push({ details, message }),
+    },
   };
   return { ctx, events, logs, abort, answer: (request) => questions.answer(request) };
 }

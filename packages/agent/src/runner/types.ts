@@ -13,6 +13,7 @@ import type { SnapshotIndex } from "../runs/snapshotIndex";
 
 /** Ids, counts and codes only: never document text, prompts, quotes or suggestions. */
 export interface RunLog {
+  info(details: Record<string, unknown>, message: string): void;
   warn(details: Record<string, unknown>, message: string): void;
 }
 

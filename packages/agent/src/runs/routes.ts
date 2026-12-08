@@ -30,9 +30,13 @@ interface RunParams {
   Params: { id: string };
 }
 
+/** A flag is a finding; every other suggestion (an edit, an inserted or a deleted paragraph) is an edit. */
 function countStats(run: Run): Extract<RunEvent, { type: "run.completed" }>["stats"] {
-  const count = (type: RunEvent["type"]): number => run.events.filter((entry) => entry.event.type === type).length;
-  return { toolCalls: 0, citations: count("citation"), edits: 0, findings: 0 };
+  const events = run.events.map((entry) => entry.event);
+  const kinds = events.flatMap((event) => (event.type === "suggestion" ? [event.suggestion.kind] : []));
+  const findings = kinds.filter((kind) => kind === "flag").length;
+  const citations = events.filter((event) => event.type === "citation").length;
+  return { toolCalls: 0, citations, edits: kinds.length - findings, findings };
 }
 
 /**

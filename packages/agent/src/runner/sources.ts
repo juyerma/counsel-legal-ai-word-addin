@@ -81,6 +81,16 @@ export async function gatherSources(ctx: RunContext, opts: GatherOptions): Promi
   return unmet === undefined ? { sources, answers } : { missing: unmet };
 }
 
+/**
+ * What a run answers when a required source is still missing after the questions: the agent's own sentence (its
+ * script's `needsSource`), else one naming the need.
+ */
+export function missingSourceAnswer(ctx: RunContext, need: SourceNeed): string {
+  const label = need.label.charAt(0).toLowerCase() + need.label.slice(1);
+  const sentence = `I need ${label} to run this agent. Attach one from the Library and run again.`;
+  return ctx.agent?.mock?.needsSource ?? sentence;
+}
+
 /** The source that holds `quote`: the first that does; failing that, the first source, which the builders reject. */
 export const sourceHolding = (sources: readonly LibraryDocument[], quote: string): LibraryDocument | undefined =>
   sources.find((document) => document.text.includes(quote)) ?? sources[0];

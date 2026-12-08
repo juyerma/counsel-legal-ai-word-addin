@@ -26,7 +26,8 @@ export interface AgentConfig {
     secretStore: "keychain" | "memory";
   };
   providers: {
-    copilot: { model?: string };
+    /** `timeoutMs`: a Copilot run still going after this long is stopped. */
+    copilot: { model?: string; timeoutMs: number };
     anthropic?: { apiKey: string; model: string };
     openai?: { apiKey: string; model: string };
   };
@@ -64,9 +65,27 @@ function readGitHub(env: NodeJS.ProcessEnv): AgentConfig["github"] {
   };
 }
 
+/** Ten minutes. */
+const DEFAULT_COPILOT_TIMEOUT_MS = 600_000;
+/** The longest delay a Node timer keeps. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+function readCopilotTimeoutMs(env: NodeJS.ProcessEnv): number {
+  const value = read(env, "COUNSEL_COPILOT_TIMEOUT_MS");
+  if (value === undefined) return DEFAULT_COPILOT_TIMEOUT_MS;
+  const ms = /^\d+$/.test(value) ? Number(value) : NaN;
+  if (!(ms > 0 && ms <= MAX_TIMER_MS)) {
+    throw new Error(`COUNSEL_COPILOT_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}.`);
+  }
+  return ms;
+}
+
 function readProviders(env: NodeJS.ProcessEnv): AgentConfig["providers"] {
   const copilotModel = read(env, "COUNSEL_COPILOT_MODEL");
-  const providers: AgentConfig["providers"] = { copilot: copilotModel ? { model: copilotModel } : {} };
+  const timeoutMs = readCopilotTimeoutMs(env);
+  const providers: AgentConfig["providers"] = {
+    copilot: { ...(copilotModel === undefined ? {} : { model: copilotModel }), timeoutMs },
+  };
 
   const anthropicKey = read(env, "ANTHROPIC_API_KEY");
   const anthropicModel = read(env, "COUNSEL_ANTHROPIC_MODEL");

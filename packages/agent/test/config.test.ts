@@ -23,7 +23,7 @@ describe("loadConfig", () => {
         apiBaseUrl: "https://api.github.com",
         secretStore: "keychain",
       },
-      providers: { copilot: {} },
+      providers: { copilot: { timeoutMs: 600000 } },
       paneDisconnectMs: 30000,
       heartbeatMs: 15000,
       runRetentionMs: 600000,
@@ -56,10 +56,17 @@ describe("loadConfig", () => {
     });
     expect(config.defaultProvider).toBe("openai");
     expect(config.providers).toStrictEqual({
-      copilot: {},
+      copilot: { timeoutMs: 600000 },
       openai: { apiKey: "sk-oai-test", model: "gpt-test" },
     });
-    expect(loadConfig({ COUNSEL_COPILOT_MODEL: "gpt-c" }).providers).toStrictEqual({ copilot: { model: "gpt-c" } });
+    expect(loadConfig({ COUNSEL_COPILOT_MODEL: "gpt-c" }).providers).toStrictEqual({
+      copilot: { model: "gpt-c", timeoutMs: 600000 },
+    });
+  });
+
+  it("COUNSEL_COPILOT_TIMEOUT_MS sets how long a Copilot run may take", () => {
+    expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: "90000" }).providers.copilot.timeoutMs).toBe(90000);
+    expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: " " }).providers.copilot.timeoutMs).toBe(600000);
   });
 
   it("GitHub sign-in settings come from the environment; GITHUB_TOKEN is kept apart from Copilot's settings", () => {
@@ -77,13 +84,17 @@ describe("loadConfig", () => {
       envToken: "gh-test",
       secretStore: "memory",
     });
-    expect(config.providers).toStrictEqual({ copilot: {} });
+    expect(config.providers).toStrictEqual({ copilot: { timeoutMs: 600000 } });
   });
 
   it.each([
     ["COUNSEL_SECRET_STORE", "file"],
     ["COUNSEL_GITHUB_URL", "github.com"],
     ["COUNSEL_GITHUB_API_URL", "ftp://api.github.com"],
+    ["COUNSEL_COPILOT_TIMEOUT_MS", "10 minutes"],
+    ["COUNSEL_COPILOT_TIMEOUT_MS", "0"],
+    ["COUNSEL_COPILOT_TIMEOUT_MS", "1.5"],
+    ["COUNSEL_COPILOT_TIMEOUT_MS", "2147483648"],
   ])("rejects %s=%s", (name, value) => {
     expect(() => loadConfig({ [name]: value })).toThrow(name);
   });

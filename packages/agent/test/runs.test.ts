@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
 import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir, type AgentConfig } from "../src/config";
+import { buildEditSuggestion, buildFlagSuggestion } from "../src/edits/suggestionBuilder";
 import { loadLibrary, type Library, type LibraryDocument } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext } from "../src/runner/types";
@@ -582,12 +583,24 @@ describe("run completion", () => {
   it("a runner that returns without a terminal event gets run.completed with stats from the event log", async () => {
     await start();
     script = (ctx) => {
+      const p1 = ctx.snapshot.paragraphs[0];
+      if (p1 === undefined) throw new Error("the request has no paragraph");
+      const common = { runId: ctx.runId, paragraph: p1, title: "Indemnity", context: "" };
+      const suggestions = [
+        buildEditSuggestion({ ...common, index: 1, find: "Supplier", replace: "Vendor" }),
+        buildFlagSuggestion({ ...common, index: 2, quote: "indemnify", rationale: "One-sided." }),
+        buildFlagSuggestion({ ...common, index: 3, quote: "Customer", rationale: "Which entity?" }),
+      ];
       ctx.emit({ type: "citation", citationId: "c1", pid: "p1", quote: "The Supplier" });
+      for (const suggestion of suggestions) {
+        if ("rejected" in suggestion) throw new Error(`suggestion rejected: ${suggestion.rejected}`);
+        ctx.emit({ type: "suggestion", suggestion });
+      }
       return Promise.resolve();
     };
     const stream = await openEvents(await createRun());
     const done = await stream.until("run.completed");
-    expect(done.event.stats).toEqual({ toolCalls: 0, citations: 1, edits: 0, findings: 0 });
+    expect(done.event.stats).toEqual({ toolCalls: 0, citations: 1, edits: 1, findings: 2 });
     expect(await stream.next()).toBeUndefined();
   });
 

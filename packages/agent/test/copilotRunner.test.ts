@@ -1,0 +1,532 @@
+import { existsSync } from "node:fs";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import type { ApiErrorCode, GitHubAuthStatus, RunEvent } from "@counsel/shared";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { GitHubAuth } from "../src/auth/githubAuth";
+import { loadAgentCatalog, type AgentDefinition } from "../src/catalog/agentCatalog";
+import { loadConfig, packageDir } from "../src/config";
+import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
+import { clientOptions } from "../src/runner/copilot/sdk";
+import { createRunnerRegistry } from "../src/runner/registry";
+import { startAgent } from "../src/startAgent";
+import { fakeCopilotSdk, type FakeCopilot, type FakeSessionError } from "./helpers/fakeCopilotSdk";
+import { testAuth } from "./helpers/githubAuth";
+import { answerOf, harness, library, ofType, shapeOf } from "./helpers/runHarness";
+import { fixtureSnapshot, paragraph, snapshotOf } from "./helpers/snapshots";
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
+
+const TOKEN = "ghu_counsel-test-token";
+const LEGAL_CORE = "You are Counsel, a careful legal assistant.";
+const PROMPT = "Tighten the payment terms.";
+const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
+const doc = snapshotOf([
+  paragraph("p1", 0, PAYMENT),
+  paragraph("p2", 1, "Either party may terminate this Agreement on notice."),
+]);
+const TOOL_NAMES = ["propose_edit", "propose_paragraph", "flag", "cite", "ask_question"];
+const CREDENTIALS = ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+
+const NOT_SIGNED_IN = "Copilot isn't signed in on this machine. Sign in from Settings.";
+const BUSY = "Copilot is busy right now. Try again in a minute.";
+const UNREACHABLE = "Counsel couldn't reach Copilot. Check your connection and try again.";
+const OUT_OF_TIME = "Counsel read as much as it could. Select a section to go further.";
+const COULDNT_FINISH = "Counsel couldn't finish. Your document wasn't changed.";
+
+let parent: string;
+
+beforeEach(async () => {
+  parent = await fs.mkdtemp(path.join(testDir, ".tmp-copilot-"));
+});
+
+afterEach(async () => {
+  vi.unstubAllEnvs();
+  await fs.rm(parent, { recursive: true, force: true });
+});
+
+function runnerOn(fake: FakeCopilot, deps: Partial<Parameters<typeof createCopilotRunner>[0]> = {}) {
+  return createCopilotRunner({
+    sdk: fake.sdk,
+    auth: testAuth({ envToken: TOKEN }),
+    legalCore: LEGAL_CORE,
+    tmpParent: parent,
+    timeoutMs: 60_000,
+    ...deps,
+  });
+}
+
+/** A sign-in in `state` whose `token()` returns `token`. */
+function authIn(state: GitHubAuthStatus["state"], token?: string): GitHubAuth {
+  return {
+    ...testAuth(),
+    status: () => Promise.resolve({ state }),
+    token: () => Promise.resolve(token === undefined ? undefined : { token }),
+  };
+}
+
+function one<T>(items: readonly T[]): T {
+  expect(items).toHaveLength(1);
+  return items[0] as T;
+}
+
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((done) => (resolve = done));
+  return { promise, resolve };
+}
+
+const failed = (code: ApiErrorCode, message: string): RunEvent => ({
+  type: "run.failed",
+  error: { code, message, correlationId: "run-1" },
+});
+
+/** The run's root directories left under `parent`. */
+const roots = (): Promise<string[]> => fs.readdir(parent);
+
+describe("the Copilot runner", () => {
+  test("the session is locked down: empty mode, exact tools, never deferred, permissions, state, telemetry, env", async () => {
+    for (const name of CREDENTIALS) vi.stubEnv(name, `${name.toLowerCase()}-from-the-shell`);
+    vi.stubEnv("COUNSEL_PROBE", "kept");
+    let workingDirectoryExisted = false;
+    const fake = fakeCopilotSdk({
+      turn: (session) => {
+        workingDirectoryExisted = existsSync(String(session.options.workingDirectory));
+        session.idle();
+      },
+    });
+    const h = harness({ snapshot: doc, prompt: PROMPT });
+    await runnerOn(fake).run({ ...h.ctx, request: { ...h.ctx.request, model: "gpt-test" } });
+
+    const started = one(fake.starts);
+    const root = started.baseDirectory;
+    expect(path.dirname(root)).toBe(await fs.realpath(parent));
+    expect(path.basename(root)).toMatch(/^counsel-copilot-/);
+    const env: NodeJS.ProcessEnv = { ...process.env, COPILOT_TELEMETRY_DISABLED: "true" };
+    for (const name of CREDENTIALS) delete env[name];
+    expect(env.COUNSEL_PROBE).toBe("kept");
+    expect(started).toEqual({ token: TOKEN, baseDirectory: root, env });
+    expect(clientOptions(started)).toEqual({
+      mode: "empty",
+      runtime: { kind: "spawned-stdio", baseDirectory: root, env },
+      github: { token: TOKEN, useLoggedInUser: false },
+    });
+
+    const session = one(fake.sessions);
+    expect(session.options).toEqual({
+      model: "gpt-test",
+      workingDirectory: path.join(root, "work"),
+      systemMessage: { mode: "replace", content: expect.stringContaining(LEGAL_CORE) as string },
+      tools: { definitions: expect.any(Array) as unknown, availableTools: TOOL_NAMES },
+      permissions: { onRequest: expect.any(Function) as unknown },
+      state: { infiniteSessions: { enabled: true }, enableCrossSessionStore: false },
+      github: { telemetryEnabled: false, token: TOKEN },
+      events: { streaming: true, onEvent: expect.any(Function) as unknown },
+    });
+    expect(session.options.systemMessage).toMatchObject({
+      content: expect.stringContaining(`[p1] ${PAYMENT}`) as string,
+    });
+    expect(session.options.tools?.definitions?.map(({ name, defer }) => ({ name, defer }))).toEqual(
+      TOOL_NAMES.map((name) => ({ name, defer: "never" })),
+    );
+    expect(workingDirectoryExisted).toBe(true);
+
+    const approve = { kind: "approve-once" };
+    const reject = { kind: "reject", feedback: "This operation is not permitted in Counsel." };
+    for (const toolName of TOOL_NAMES) {
+      expect(await session.permission({ kind: "custom-tool", toolName, toolDescription: "" })).toEqual(approve);
+    }
+    const others = [
+      { kind: "custom-tool", toolName: "run_terminal", toolDescription: "" },
+      { kind: "shell", fullCommandText: "cat ~/.ssh/id_rsa", intention: "", commands: [], possiblePaths: [] },
+      { kind: "write", fileName: "/etc/hosts", diff: "", intention: "", canOfferSessionApproval: false },
+      { kind: "read", path: "/etc/passwd", intention: "" },
+      { kind: "url", url: "https://example.com", intention: "" },
+      { kind: "mcp", serverName: "github", toolName: "cite", toolTitle: "Cite", readOnly: true },
+      { kind: "memory", fact: "The lawyer prefers Delaware law." },
+      { kind: "hook", toolName: "propose_edit" },
+    ];
+    for (const request of others) expect(await session.permission(request)).toEqual(reject);
+
+    expect(fake.calls).toEqual(["start", "createSession", "send", "disconnect", "stop"]);
+    expect(existsSync(root)).toBe(false);
+  });
+
+  test("streams the answer and emits the model's suggestions and citations", async () => {
+    const replies: unknown[] = [];
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        session.thinking("Weighing the payment clause.");
+        session.delta("Payment is due ");
+        replies.push(await session.callTool("cite", { pid: "p1", quote: "thirty (30) days" }));
+        session.delta("in thirty days.");
+        replies.push(
+          await session.callTool("propose_edit", {
+            pid: "p1",
+            find: "thirty (30) days",
+            replace: "fifteen (15) days",
+            title: "Payment in 15 days",
+            rationale: "Customer pays faster.",
+          }),
+        );
+        replies.push(
+          await session.callTool("flag", {
+            pid: "p2",
+            quote: "terminate this Agreement on notice",
+            title: "No notice period",
+            rationale: "Termination needs a notice period.",
+          }),
+        );
+        session.idle();
+      },
+    });
+    const h = harness({ snapshot: doc, prompt: PROMPT });
+    await runnerOn(fake, { defaultModel: "gpt-default" }).run(h.ctx);
+    await fake.turns();
+
+    expect(shapeOf(h.events)).toEqual([
+      "step:read:started",
+      "step:read:done",
+      "step:thinking:started",
+      "answer.delta",
+      "citation",
+      "answer.delta",
+      "step:drafting:started",
+      "suggestion",
+      "suggestion",
+      "step:thinking:done",
+      "step:drafting:done",
+      "run.completed",
+    ]);
+    expect([...new Set(ofType(h.events, "agent.step").map((step) => step.label))]).toEqual([
+      "Read the whole document · 2 paragraphs",
+      "Thinking",
+      "Drafting suggestions",
+    ]);
+    expect(answerOf(h.events)).toBe("Payment is due in thirty days.");
+    expect(ofType(h.events, "citation")).toEqual([
+      { type: "citation", citationId: "run-1-c1", pid: "p1", quote: "thirty (30) days" },
+    ]);
+    expect(ofType(h.events, "suggestion").map(({ suggestion }) => [suggestion.kind, suggestion.pid])).toEqual([
+      ["edit", "p1"],
+      ["flag", "p2"],
+    ]);
+    expect(replies).toEqual([
+      { ok: true, id: "run-1-c1" },
+      { ok: true, id: "run-1-s1" },
+      { ok: true, id: "run-1-s2" },
+    ]);
+    expect(ofType(h.events, "run.completed")).toEqual([
+      { type: "run.completed", stats: { toolCalls: 3, citations: 1, edits: 1, findings: 1 } },
+    ]);
+    expect(one(fake.sessions).options.model).toBe("gpt-default");
+    expect(h.logs).toEqual([
+      {
+        details: {
+          runId: "run-1",
+          model: "gpt-default",
+          toolCalls: 3,
+          suggestions: 2,
+          durationMs: expect.any(Number) as number,
+        },
+        message: "Copilot run ended",
+      },
+    ]);
+  });
+
+  test("a required source is asked for before Copilot starts, and the model can cite the one chosen", async () => {
+    const agent = catalog.get("nda-review");
+    const rule = agent?.mock?.rules.find((candidate) => candidate.sourceQuote !== undefined);
+    if (agent === undefined || rule?.replace === undefined) throw new Error("nda-review has no rule citing a source");
+    const replies: unknown[] = [];
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        replies.push(
+          await session.callTool("propose_edit", {
+            pid: "nda-16",
+            find: "three (3)",
+            replace: rule.replace,
+            title: rule.title,
+            rationale: rule.rationale,
+            sourceId: "firm-mutual-nda-playbook",
+            sourceQuote: rule.sourceQuote,
+          }),
+        );
+        session.idle();
+      },
+    });
+    const h = harness({
+      agent,
+      prompt: agent.starterPrompt,
+      snapshot: fixtureSnapshot("mutual-nda"),
+      answers: { "source-1": { optionId: "firm-mutual-nda-playbook" } },
+    });
+    await runnerOn(fake).run(h.ctx);
+    await fake.turns();
+
+    expect(shapeOf(h.events).slice(0, 6)).toEqual([
+      "step:ask-1:started",
+      "question",
+      "step:ask-1:done",
+      "step:source-1:started",
+      "step:source-1:done",
+      "step:read:started",
+    ]);
+    expect(one(fake.sessions).options.systemMessage).toMatchObject({
+      content: expect.stringContaining("id=firm-mutual-nda-playbook") as string,
+    });
+    expect(replies).toEqual([{ ok: true, id: "run-1-s1" }]);
+    expect(one(ofType(h.events, "suggestion")).suggestion.sourceQuote?.docId).toBe("firm-mutual-nda-playbook");
+  });
+
+  test("a required source still missing ends the run without starting Copilot", async () => {
+    const base = catalog.get("nda-review");
+    if (base === undefined) throw new Error("the catalog has no nda-review");
+    const agent: AgentDefinition = {
+      ...base,
+      needs: [{ kind: "source", label: "A signed precedent", required: true }],
+      mock: undefined,
+    };
+    const fake = fakeCopilotSdk();
+    const h = harness({ agent, snapshot: doc });
+    await runnerOn(fake).run(h.ctx);
+
+    expect(h.events).toEqual([
+      {
+        type: "answer.delta",
+        text: "I need a signed precedent to run this agent. Attach one from the Library and run again.",
+      },
+      { type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } },
+    ]);
+    expect(fake.calls).toEqual([]);
+    expect(await roots()).toEqual([]);
+  });
+
+  test("signed out fails with provider_unavailable and starts nothing", async () => {
+    const cases: [GitHubAuth, RunEvent][] = [
+      [testAuth(), failed("provider_unavailable", NOT_SIGNED_IN)],
+      [authIn("pending"), failed("provider_unavailable", NOT_SIGNED_IN)],
+      // Signed in, but the token couldn't be refreshed: GitHub couldn't be reached.
+      [authIn("signed_in"), failed("unavailable", UNREACHABLE)],
+    ];
+    for (const [auth, event] of cases) {
+      const fake = fakeCopilotSdk();
+      const h = harness({ snapshot: doc });
+      await runnerOn(fake, { auth }).run(h.ctx);
+      expect(h.events).toEqual([event]);
+      expect(fake.calls).toEqual([]);
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("Stop mid-turn aborts the session, stops the runtime and deletes the root", async () => {
+    const streaming = deferred();
+    const stopped = deferred();
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        session.delta("Partial ");
+        streaming.resolve();
+        await stopped.promise;
+        session.delta("after Stop");
+        session.idle();
+      },
+    });
+    const h = harness({ snapshot: doc });
+    const running = runnerOn(fake).run(h.ctx);
+    await streaming.promise;
+    // As the service stops a run: the run is cancelled, which aborts its signal.
+    h.ctx.emit({ type: "run.cancelled" });
+    h.abort();
+    await running;
+    stopped.resolve();
+    await fake.turns();
+
+    expect(shapeOf(h.events)).toEqual([
+      "step:read:started",
+      "step:read:done",
+      "step:thinking:started",
+      "answer.delta",
+      "run.cancelled",
+    ]);
+    expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+    expect(await roots()).toEqual([]);
+  });
+
+  test("an error arriving as the run is stopped adds nothing after the run ends", async () => {
+    const fake = fakeCopilotSdk({
+      turn: (session) => {
+        session.error({ errorType: "rate_limit", statusCode: 429 });
+        h.ctx.emit({ type: "run.cancelled" });
+        h.abort();
+      },
+    });
+    const h = harness({ snapshot: doc });
+    await runnerOn(fake).run(h.ctx);
+    await fake.turns();
+
+    expect(shapeOf(h.events)).toEqual([
+      "step:read:started",
+      "step:read:done",
+      "step:thinking:started",
+      "run.cancelled",
+    ]);
+    expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+    expect(await roots()).toEqual([]);
+  });
+
+  test("a pane disconnect while a question is open tears down the same way", async () => {
+    const asked = deferred();
+    let reply: unknown;
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        reply = await session.callTool("ask_question", {
+          prompt: "Which side do we act for?",
+          options: [{ label: "Customer" }],
+          allowFreeText: false,
+        });
+      },
+    });
+    const h = harness({
+      snapshot: doc,
+      onEvent: (event) => {
+        if (event.type === "question") asked.resolve();
+      },
+    });
+    const running = runnerOn(fake).run(h.ctx);
+    await asked.promise;
+    h.ctx.fail("pane_disconnected", "The task pane disconnected.");
+    h.abort();
+    await running;
+    await fake.turns();
+
+    expect(shapeOf(h.events).slice(-3)).toEqual(["step:ask-1:started", "question", "run.failed"]);
+    expect(h.events.at(-1)).toEqual(failed("pane_disconnected", "The task pane disconnected."));
+    expect(reply).toEqual({ ok: false, reason: "cancelled", hint: expect.any(String) as string });
+    expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+    expect(await roots()).toEqual([]);
+  });
+
+  test("a rejected token mid-run, a 429 and a network error map to their codes", async () => {
+    const cases: [FakeSessionError, RunEvent][] = [
+      [{ errorType: "authentication", statusCode: 401 }, failed("provider_unavailable", NOT_SIGNED_IN)],
+      [{ errorType: "authorization", statusCode: 403 }, failed("provider_unavailable", NOT_SIGNED_IN)],
+      [
+        { errorType: "rate_limit", statusCode: 429, errorCode: "user_global_rate_limited" },
+        failed("rate_limited", BUSY),
+      ],
+      [{ errorType: "query" }, failed("unavailable", UNREACHABLE)],
+      [{ errorType: "query", statusCode: 503 }, failed("unavailable", UNREACHABLE)],
+      [{ errorType: "query", statusCode: 500 }, failed("provider_error", COULDNT_FINISH)],
+      [{ errorType: "quota", statusCode: 402 }, failed("provider_error", COULDNT_FINISH)],
+    ];
+    for (const [error, event] of cases) {
+      const fake = fakeCopilotSdk({
+        turn: (session) => {
+          session.delta("Partial ");
+          session.error(error);
+        },
+      });
+      const h = harness({ snapshot: doc });
+      await runnerOn(fake).run(h.ctx);
+      await fake.turns();
+      expect(shapeOf(h.events).slice(-3)).toEqual(["answer.delta", "step:thinking:failed", "run.failed"]);
+      expect(h.events.at(-1)).toEqual(event);
+      expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("a run past its time limit is stopped with budget_exceeded", async () => {
+    const fake = fakeCopilotSdk({ turn: (session) => session.delta("Reading ") });
+    const h = harness({ snapshot: doc });
+    await runnerOn(fake, { timeoutMs: 50 }).run(h.ctx);
+
+    expect(shapeOf(h.events).slice(-3)).toEqual(["answer.delta", "step:thinking:failed", "run.failed"]);
+    expect(h.events.at(-1)).toEqual(failed("budget_exceeded", OUT_OF_TIME));
+    expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+    expect(await roots()).toEqual([]);
+  });
+
+  test("the runtime failing to start fails the run and leaves no root", async () => {
+    const cases: ["start" | "session", string[]][] = [
+      ["start", ["start"]],
+      ["session", ["start", "createSession", "stop"]],
+    ];
+    for (const [failAt, calls] of cases) {
+      const fake = fakeCopilotSdk({ failAt });
+      const h = harness({ snapshot: doc });
+      await runnerOn(fake).run(h.ctx);
+      expect(h.events).toEqual([failed("provider_error", COULDNT_FINISH)]);
+      expect(fake.calls).toEqual(calls);
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("stale roots are removed at boot", async () => {
+    const tmp = path.join(parent, "tmp");
+    const files = path.join(parent, "agent");
+    await fs.mkdir(files);
+    await fs.mkdir(path.join(tmp, "counsel-copilot-crashed", "work"), { recursive: true });
+    await fs.writeFile(path.join(tmp, "counsel-copilot-crashed", "work", "session.json"), "{}");
+    await fs.writeFile(path.join(tmp, "counsel-copilot-notes"), "not a directory");
+    await fs.mkdir(path.join(tmp, "other", "counsel-copilot-nested"), { recursive: true });
+    const agent = await startAgent({
+      config: loadConfig({}, { port: 0, devTokenFile: path.join(files, "dev-token"), threadsDir: files }),
+      runners: createRunnerRegistry({}),
+      auth: testAuth(),
+      catalog,
+      library,
+      copilotTmpParent: tmp,
+    });
+    try {
+      expect((await fs.readdir(tmp)).sort()).toEqual(["counsel-copilot-notes", "other"]);
+      await fs.mkdir(path.join(tmp, "counsel-copilot-left-behind"));
+    } finally {
+      await agent.stop();
+    }
+    expect((await fs.readdir(tmp)).sort()).toEqual(["counsel-copilot-notes", "other"]);
+    expect(existsSync(path.join(tmp, "other", "counsel-copilot-nested"))).toBe(true);
+  });
+
+  test("nothing is logged but ids, counts, codes and durations", async () => {
+    const errorMessage = `Rate limited while reading "${PAYMENT}" for ${TOKEN}`;
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        session.delta("The payment clause says thirty days.");
+        await session.callTool("cite", { pid: "p1", quote: "sixty (60) days" });
+        await session.callTool("propose_edit", {
+          pid: "p1",
+          find: "thirty (30) days",
+          replace: "fifteen (15) days",
+          title: "Payment in 15 days",
+          rationale: "Customer pays faster.",
+        });
+        session.error({ errorType: "rate_limit", statusCode: 429, message: errorMessage });
+      },
+    });
+    const h = harness({ snapshot: doc, prompt: PROMPT });
+    await runnerOn(fake, { defaultModel: "gpt-default" }).run(h.ctx);
+    await fake.turns();
+
+    expect(h.logs).toEqual([
+      { details: { runId: "run-1", tool: "cite", reason: "quote_not_found" }, message: "Counsel tool call refused" },
+      {
+        details: {
+          runId: "run-1",
+          model: "gpt-default",
+          toolCalls: 2,
+          suggestions: 1,
+          durationMs: expect.any(Number) as number,
+          errorType: "rate_limit",
+        },
+        message: "Copilot run failed",
+      },
+    ]);
+    const logged = JSON.stringify(h.logs);
+    for (const secret of [TOKEN, PROMPT, PAYMENT, "thirty", "sixty", "Payment in 15 days", errorMessage, LEGAL_CORE]) {
+      expect(logged).not.toContain(secret);
+    }
+  });
+});

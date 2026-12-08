@@ -19,7 +19,7 @@ import {
 import type { LibraryDocument } from "../../library/library";
 import type { QuestionSpec } from "../../runs/questions";
 import { validateCitation } from "../citations";
-import { contextOf, gatherSources, sourceHolding } from "../sources";
+import { contextOf, gatherSources, missingSourceAnswer, sourceHolding } from "../sources";
 import type { RunContext } from "../types";
 import {
   MOCK_ERROR_MESSAGE,
@@ -221,10 +221,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
   });
   if (gathered === undefined) return;
   if ("missing" in gathered) {
-    const need = lowerFirst(gathered.missing.label);
-    const sentence =
-      script.needsSource ?? `I need ${need} to run this agent. Attach one from the Library and run again.`;
-    if (await say(sentence)) ctx.emit(completed(0, 0));
+    if (await say(missingSourceAnswer(ctx, gathered.missing))) ctx.emit(completed(0, 0));
     return;
   }
 

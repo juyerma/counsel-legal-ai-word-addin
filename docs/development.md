@@ -215,7 +215,9 @@ Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start f
 cp packages/agent/.env.example packages/agent/.env
 ```
 
-Only the `mock` provider runs today; GitHub Copilot arrives in M4. The Copilot SDK spike uses the same keys:
+The `mock` provider is the default. With `COUNSEL_PROVIDER=copilot` and a `GITHUB_TOKEN`, runs go to GitHub Copilot:
+`COUNSEL_COPILOT_MODEL` picks the model (the runtime's default when empty) and `COUNSEL_COPILOT_TIMEOUT_MS` how long a
+run may take (ten minutes when empty). The Copilot SDK spike uses the same keys:
 
 ```sh
 npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>
