@@ -11,6 +11,7 @@ const READ_BATCH = 32;
 /**
  * Saved threads, one `<id>.json` file each. Ids are UUIDs the store generates; any other id is not found, so no
  * path is ever built from one. A file that doesn't parse as a `Thread` reads as not found and is logged by name.
+ * Threads are written and read as version 1, including files saved before threads carried a version.
  */
 export interface ThreadStore {
   create(input: { docKey?: string; matterId?: string; title: string }): Promise<Thread>;
@@ -79,7 +80,7 @@ export function createThreadStore({ dir, log, now = () => new Date() }: ThreadSt
       throw error;
     }
     const parsed = Thread.safeParse(parseJson(text));
-    if (parsed.success) return parsed.data;
+    if (parsed.success) return { ...parsed.data, version: 1 };
     log.warn({ file: `${id}.json` }, "unreadable thread file");
     return undefined;
   }
@@ -94,9 +95,9 @@ export function createThreadStore({ dir, log, now = () => new Date() }: ThreadSt
     }
   }
 
-  /** Validates `thread`, writes it to a fresh 0600 temporary file and renames that over `<id>.json`. */
+  /** Validates `thread`, writes it as version 1 to a fresh 0600 temporary file and renames that over `<id>.json`. */
   async function write(thread: Thread): Promise<void> {
-    const text = JSON.stringify(Thread.parse(thread));
+    const text = JSON.stringify(Thread.parse({ ...thread, version: 1 }));
     await fs.mkdir(dir, { recursive: true, mode: 0o700 });
     const file = fileOf(thread.id);
     const temp = `${file}.tmp`;
@@ -130,6 +131,7 @@ export function createThreadStore({ dir, log, now = () => new Date() }: ThreadSt
     async create({ docKey, matterId, title }) {
       const at = now().toISOString();
       const thread: Thread = {
+        version: 1,
         id: randomUUID(),
         ...(docKey === undefined ? {} : { docKey }),
         title,

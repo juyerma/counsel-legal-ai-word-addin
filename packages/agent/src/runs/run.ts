@@ -1,4 +1,4 @@
-import type { ApiErrorCode, ProviderId, RunEvent } from "@counsel/shared";
+import { RunEvent, type ApiErrorCode, type ProviderId } from "@counsel/shared";
 import { createQuestionBridge, type QuestionBridge } from "./questions";
 
 export type RunStatus = "running" | "completed" | "failed" | "cancelled";
@@ -8,6 +8,11 @@ export interface LoggedEvent {
   event: RunEvent;
 }
 
+/** Ids, event types and field paths only: an invalid event's values can be document text or model output. */
+export interface RunLog {
+  warn(details: object, message: string): void;
+}
+
 export interface RunInit {
   id: string;
   provider: ProviderId;
@@ -15,6 +20,7 @@ export interface RunInit {
   paneDisconnectMs: number;
   /** Called once, after the terminal event has reached every listener. */
   onTerminal: (run: Run) => void;
+  log: RunLog;
 }
 
 const terminalStatus: Partial<Record<RunEvent["type"], RunStatus>> = {
@@ -27,9 +33,10 @@ export const isTerminalEvent = (event: RunEvent): boolean => terminalStatus[even
 
 /**
  * One run: an append-only event log (ids start at 1), live listeners, pane presence and its clarifying questions.
- * After the terminal event, later events are dropped, the signal is aborted, the questions are closed with the
- * signal's reason and the run holds no timers. The run doesn't keep its request: the snapshot lives only as long as
- * the runner needs it.
+ * An event the contract refuses never joins the log; a refused terminal event fails the run as a server error. After
+ * the terminal event, later events are dropped, the signal is aborted, the questions are closed with the signal's
+ * reason and the run holds no timers. The run doesn't keep its request: the snapshot lives only as long as the runner
+ * needs it.
  */
 export class Run {
   readonly id: string;
@@ -44,6 +51,7 @@ export class Run {
   private readonly listeners = new Set<(entry: LoggedEvent) => void>();
   private readonly paneDisconnectMs: number;
   private readonly onTerminal: (run: Run) => void;
+  private readonly log: RunLog;
   private connections = 0;
   private disconnectTimer: NodeJS.Timeout | undefined;
 
@@ -53,6 +61,7 @@ export class Run {
     this.scenario = init.scenario;
     this.paneDisconnectMs = init.paneDisconnectMs;
     this.onTerminal = init.onTerminal;
+    this.log = init.log;
     // No pane is connected yet, so the disconnect clock starts at creation.
     this.armDisconnectTimer();
   }
@@ -71,7 +80,14 @@ export class Run {
 
   emit(event: RunEvent): void {
     if (this.terminal) return;
-    const entry: LoggedEvent = { id: this.events.length + 1, event };
+    const parsed = RunEvent.safeParse(event);
+    if (!parsed.success) {
+      const path = parsed.error.issues[0]?.path.map(String).join(".") ?? "";
+      this.log.warn({ runId: this.id, type: event.type, path }, "dropped an invalid run event");
+      if (isTerminalEvent(event)) this.fail("server_error", "Unexpected error");
+      return;
+    }
+    const entry: LoggedEvent = { id: this.events.length + 1, event: parsed.data };
     this.events.push(entry);
     const status = terminalStatus[event.type];
     if (status !== undefined) this.runStatus = status;

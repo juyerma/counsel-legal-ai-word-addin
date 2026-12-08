@@ -345,7 +345,13 @@ describe("recordRun", () => {
   });
 
   function newRun(): Run {
-    const run = new Run({ id: randomUUID(), provider: "mock", paneDisconnectMs: 60_000, onTerminal: () => undefined });
+    const run = new Run({
+      id: randomUUID(),
+      provider: "mock",
+      paneDisconnectMs: 60_000,
+      onTerminal: () => undefined,
+      log: { warn: () => undefined },
+    });
     runs.push(run);
     return run;
   }

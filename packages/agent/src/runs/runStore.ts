@@ -49,6 +49,7 @@ export function createRunStore(
         scenario,
         paneDisconnectMs: config.paneDisconnectMs,
         onTerminal,
+        log,
       });
       runs.set(run.id, run);
       // A request that was already being handled when shutdown began must not leave a live run behind.

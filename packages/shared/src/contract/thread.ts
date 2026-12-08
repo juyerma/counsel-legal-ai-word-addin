@@ -49,8 +49,12 @@ export const ThreadRunRecord = z.object({
 });
 export type ThreadRunRecord = z.infer<typeof ThreadRunRecord>;
 
-/** A saved thread, stored as `.counsel/threads/<id>.json`. `docKey` names the document it ran on. */
+/**
+ * A saved thread, stored as `.counsel/threads/<id>.json`. `docKey` names the document it ran on. `version` is the
+ * file format: the service writes 1, and a file without it predates versioning and reads as 1.
+ */
 export const Thread = z.object({
+  version: z.literal(1).optional(),
   id: z.uuid(),
   docKey: StartRunRequest.shape.docKey,
   title: z.string().min(1).max(120),

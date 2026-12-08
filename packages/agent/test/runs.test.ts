@@ -79,6 +79,15 @@ function captureLogs(): { stream: Writable; text: () => string } {
   return { stream, text: () => text };
 }
 
+/** The captured log lines with message `msg`, parsed. */
+function logsWith(text: string, msg: string): Record<string, unknown>[] {
+  return text
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line) as Record<string, unknown>)
+    .filter((entry) => entry.msg === msg);
+}
+
 function deferred<T = void>(): { promise: Promise<T>; resolve: (value: T) => void } {
   let resolve: (value: T) => void = () => undefined;
   const promise = new Promise<T>((r) => (resolve = r));
@@ -326,6 +335,7 @@ describe("runs join threads", () => {
     );
     expect(threadId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
     expect(await getThread(threadId)).toEqual({
+      version: 1,
       id: threadId,
       docKey: "doc-1",
       title: "Term Sheet Conformer",
@@ -529,6 +539,74 @@ describe("run completion", () => {
       },
       { timeout: 3_000, interval: 25 },
     );
+  });
+});
+
+describe("invalid run events", () => {
+  const DROPPED = "dropped an invalid run event";
+
+  async function startRun(): Promise<{ runId: string; threadId: string }> {
+    const res = await post("/v1/runs", startRequest);
+    expect(res.status).toBe(201);
+    const { runId, threadId } = CreateRunResponse.parse(await res.json());
+    if (threadId === undefined) throw new Error("the run joined no thread");
+    return { runId, threadId };
+  }
+
+  /** Thread `id` as saved, read once the app has closed: closing waits for every run's final write. */
+  async function savedThread(id: string): Promise<Thread | undefined> {
+    await app?.close();
+    app = undefined;
+    return threads?.store.get(id);
+  }
+
+  it("an invalid event never reaches the stream or the thread", async () => {
+    const logs = captureLogs();
+    await start({}, { stream: logs.stream });
+    const quote = `Confidential ${"x".repeat(287)}`;
+    script = (ctx) => {
+      ctx.emit({ type: "citation", citationId: "c1", pid: "p1", quote });
+      ctx.emit({ type: "answer.delta", text: "The Supplier indemnifies." });
+      ctx.emit({ type: "run.completed", stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 } });
+      return Promise.resolve();
+    };
+    const { runId, threadId } = await startRun();
+
+    const events = await (await openEvents(runId)).rest();
+    expect(events.map((r) => [r.id, r.event.type])).toEqual([
+      [1, "run.started"],
+      [2, "answer.delta"],
+      [3, "run.completed"],
+    ]);
+    expect(await savedThread(threadId)).toMatchObject({
+      runs: [{ runId, status: "completed", answer: "The Supplier indemnifies.", citations: [] }],
+    });
+    expect(logsWith(logs.text(), DROPPED)).toMatchObject([{ level: 40, runId, type: "citation", path: "quote" }]);
+    expect(logs.text()).not.toContain("Confidential");
+  });
+
+  it("an invalid terminal event ends the run as a server error", async () => {
+    const logs = captureLogs();
+    await start({}, { stream: logs.stream });
+    const ended = deferred<boolean>();
+    script = (ctx) => {
+      ctx.emit({ type: "run.completed", stats: { toolCalls: 0, citations: -1, edits: 0, findings: 0 } });
+      ended.resolve(ctx.signal.aborted);
+      return Promise.resolve();
+    };
+    const { runId, threadId } = await startRun();
+
+    expect((await (await openEvents(runId)).rest()).map((r) => r.event)).toEqual([
+      { type: "run.started", runId, provider: "mock" },
+      { type: "run.failed", error: { code: "server_error", message: "Unexpected error", correlationId: runId } },
+    ]);
+    expect(await ended.promise).toBe(true);
+    expect(await savedThread(threadId)).toMatchObject({
+      runs: [{ runId, status: "failed", error: { code: "server_error" } }],
+    });
+    expect(logsWith(logs.text(), DROPPED)).toMatchObject([
+      { level: 40, runId, type: "run.completed", path: "stats.citations" },
+    ]);
   });
 });
 

@@ -84,6 +84,7 @@ test("create then get round-trips a thread", async () => {
   const thread = await store.create({ docKey: "doc-1", matterId: "northwind", title: "Term Sheet Conformer" });
 
   expect(thread).toStrictEqual({
+    version: 1,
     id: expect.stringMatching(UUID) as string,
     docKey: "doc-1",
     title: "Term Sheet Conformer",
@@ -245,6 +246,33 @@ test("a corrupt file is skipped by list and logged by name only", async () => {
   // A corrupt thread is left as it is, not overwritten.
   expect(await store.addRun(broken, runRecord("r1"))).toBe(false);
   expect(fs.readFileSync(fileOf(broken), "utf8")).toBe(brokenText);
+});
+
+test("thread files are written with version 1 and old files still load", async () => {
+  const { store, clock, warn } = makeStore();
+  const thread = await store.create({ title: "t" });
+  expect(JSON.parse(fs.readFileSync(fileOf(thread.id), "utf8"))).toMatchObject({ version: 1 });
+
+  const { version, ...unversioned } = { ...thread, id: randomUUID() };
+  expect(version).toBe(1);
+  fs.writeFileSync(fileOf(unversioned.id), JSON.stringify(unversioned));
+  expect(await store.get(unversioned.id)).toStrictEqual({ ...unversioned, version: 1 });
+  expect((await store.list()).map((listed) => listed.id).sort()).toEqual([thread.id, unversioned.id].sort());
+
+  clock.at = "2026-12-06T10:01:00.000Z";
+  expect(await store.addRun(unversioned.id, runRecord("r1"))).toBe(true);
+  expect(JSON.parse(fs.readFileSync(fileOf(unversioned.id), "utf8"))).toStrictEqual({
+    ...unversioned,
+    version: 1,
+    updatedAt: clock.at,
+    runs: [runRecord("r1")],
+  });
+
+  // A version this service doesn't know is never read as one it does.
+  const future = { ...thread, id: randomUUID(), version: 2 };
+  fs.writeFileSync(fileOf(future.id), JSON.stringify(future));
+  expect(await store.get(future.id)).toBeUndefined();
+  expect(warn).toHaveBeenCalledExactlyOnceWith({ file: `${future.id}.json` }, expect.any(String));
 });
 
 test("ids that aren't UUIDs are not found and never become paths", async () => {
