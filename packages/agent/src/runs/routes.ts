@@ -17,6 +17,7 @@ import type { Library, LibraryDocument } from "../library/library";
 import type { AgentRunner, RunContext, RunnerRegistry } from "../runner/types";
 import { recordRun, type RunRecording } from "../threads/recorder";
 import type { ThreadStore } from "../threads/threadStore";
+import { findInjection } from "./injection";
 import { toAnswer } from "./questions";
 import { isTerminalEvent, type Run } from "./run";
 import { createRunStore } from "./runStore";
@@ -188,6 +189,11 @@ export function registerRunRoutes(
       provider,
       ...(runRequest.model === undefined ? {} : { model: runRequest.model }),
     });
+    const { places } = findInjection([
+      ...runRequest.snapshot.paragraphs.map((paragraph) => paragraph.text),
+      ...sources.map((source) => source.text),
+    ]);
+    if (places > 0) run.emit({ type: "warning", code: "injection_suspected", detail: String(places) });
     request.log.info(
       {
         runId: run.id,

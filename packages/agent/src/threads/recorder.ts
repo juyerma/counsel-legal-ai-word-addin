@@ -5,6 +5,7 @@ import type { ThreadStore } from "./threadStore";
 
 /** The part of a run's record its events fill in; the rest is written once, when the run joins the thread. */
 type Folded = Pick<ThreadRunRecord, "status" | "steps" | "answer" | "citations" | "questions" | "suggestions"> & {
+  warnings: NonNullable<ThreadRunRecord["warnings"]>;
   error?: ThreadRunRecord["error"];
 };
 
@@ -44,7 +45,15 @@ export function recordRun(
   snapshot: SnapshotIndex,
   log: RecorderLog,
 ): RunRecording {
-  const state: Folded = { status: "running", steps: [], answer: "", citations: [], questions: [], suggestions: [] };
+  const state: Folded = {
+    status: "running",
+    steps: [],
+    answer: "",
+    citations: [],
+    questions: [],
+    suggestions: [],
+    warnings: [],
+  };
   let dirty = false;
   let writing = false;
   let stopped = false;
@@ -79,6 +88,9 @@ export function recordRun(
       case "suggestion":
         state.suggestions.push({ suggestion: event.suggestion, status: "pending" });
         return true;
+      case "warning":
+        state.warnings.push({ code: event.code, detail: event.detail });
+        return true;
       case "run.completed":
         state.status = "completed";
         return true;
@@ -105,6 +117,7 @@ export function recordRun(
       questions: [...state.questions],
       // A status the pane saved while the run went on wins over the "pending" the run emitted.
       suggestions: state.suggestions.map((entry) => savedSuggestions.get(entry.suggestion.id) ?? entry),
+      ...(state.warnings.length === 0 ? {} : { warnings: [...state.warnings] }),
       ...(state.error === undefined ? {} : { error: state.error }),
     };
   }

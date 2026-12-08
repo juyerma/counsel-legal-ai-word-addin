@@ -147,6 +147,7 @@
   "risk.amount": "Changes an amount",
   "risk.date": "Changes a date",
   "risk.deletion": "Deletes text",
+  "risk.contact": "Adds a link or contact",
   "reject.title": "Reject this run?",
   "reject.body.one": "Counsel will reject the {n} change it made in this run. Your own edits stay.",
   "reject.body.other": "Counsel will reject the {n} changes it made in this run. Your own edits stay.",

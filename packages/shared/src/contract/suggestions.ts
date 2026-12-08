@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { EditRisk, TextOp } from "./edits";
 
-export const RiskTag = z.enum(["amount", "date", "deletion"]);
+export const RiskTag = z.enum(["amount", "date", "deletion", "contact"]);
 export type RiskTag = z.infer<typeof RiskTag>;
 
 /**

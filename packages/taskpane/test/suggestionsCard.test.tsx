@@ -278,10 +278,12 @@ describe("rows", () => {
   });
 
   test("risk tags render for tagged edits", () => {
-    renderCard([item(edit("s1", "Net 45", { riskTags: ["amount", "date", "deletion"] })), item(edit("s2"))]);
+    const tags = ["amount", "date", "deletion", "contact"] as const;
+    renderCard([item(edit("s1", "Net 45", { riskTags: [...tags] })), item(edit("s2"))]);
     expect(within(row("s1")).getByText("Changes an amount")).toBeTruthy();
     expect(within(row("s1")).getByText("Changes a date")).toBeTruthy();
     expect(within(row("s1")).getByText("Deletes text")).toBeTruthy();
+    expect(within(row("s1")).getByText("Adds a link or contact")).toBeTruthy();
     expect(within(row("s2")).queryByText("Changes an amount")).toBeNull();
   });
 

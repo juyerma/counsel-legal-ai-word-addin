@@ -1,5 +1,6 @@
-import { compileQuotedEdit, Suggestion, type SnapshotParagraph } from "@counsel/shared";
+import { compileQuotedEdit, Suggestion, type EditRisk, type RiskTag, type SnapshotParagraph } from "@counsel/shared";
 import type { LibraryDocument } from "../library/library";
+import { guardSuggestion, type GuardInput } from "./outputGuard";
 import { classifyRisk } from "./risk";
 
 /** A suggestion the service refuses to send; `rejected` is a code, safe to log. */
@@ -30,6 +31,18 @@ function citation(input: Common): Suggestion["sourceQuote"] | Rejected | undefin
   return { docId: source.id, title: source.title, quote: sourceQuote };
 }
 
+type Assessed = { risk: EditRisk; tags: RiskTag[] };
+
+/**
+ * `classified` once the output guard has checked what the suggestion writes: refused, or raised to high risk with
+ * the guard's tags after its own.
+ */
+function guarded(guard: GuardInput, classified: Assessed): Assessed | Rejected {
+  const result = guardSuggestion(guard);
+  if (!result.ok) return { rejected: result.rejected };
+  return { risk: result.risk ?? classified.risk, tags: [...classified.tags, ...(result.tags ?? [])] };
+}
+
 /** The candidate, if the Suggestion contract accepts it. */
 function checked(candidate: Suggestion): Suggestion | Rejected {
   const result = Suggestion.safeParse(candidate);
@@ -38,7 +51,8 @@ function checked(candidate: Suggestion): Suggestion | Rejected {
 
 /**
  * An edit that replaces `find` (its `occurrence`-th occurrence) with `replace` in the paragraph's text. Its risk is
- * judged against the source quote it cites, or against `context` when it cites none.
+ * judged against the source quote it cites, or against `context` when it cites none; the output guard checks the
+ * words it inserts against the paragraph and `context`.
  */
 export function buildEditSuggestion(
   input: Common & { find: string; replace: string; occurrence?: number; rationale?: string; context: string },
@@ -50,7 +64,14 @@ export function buildEditSuggestion(
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
   // A number in a quote-backed edit must come from that quote: small numbers occur all over a term sheet.
   const backing = sourceQuote === undefined ? input.context : sourceQuote.quote;
-  const { risk, tags } = classifyRisk({ base: paragraph.text, ops: compiled.ops, context: backing });
+  // Only the words the edit changes: text `find` and `replace` share stays the paragraph's own.
+  const inserted = compiled.ops.map((op) => op.insert).join(" ");
+  const assessed = guarded(
+    { kind: "edit", base: paragraph.text, inserted, context: input.context },
+    classifyRisk({ base: paragraph.text, ops: compiled.ops, context: backing }),
+  );
+  if ("rejected" in assessed) return assessed;
+  const { risk, tags } = assessed;
   return checked({
     id: `${input.runId}-s${input.index}`,
     runId: input.runId,
@@ -126,6 +147,7 @@ function paragraphFields(input: Common & { rationale?: string }): ParagraphField
 /**
  * A new paragraph of `text`, `position` the paragraph (its anchor). Its risk is that of inserting `text` into an
  * empty paragraph, judged as an edit's is: against the source quote it cites, or against `context` when it cites none.
+ * The output guard checks `text` against the anchor and `context`, with no limit on its length.
  */
 export function buildInsertParagraphSuggestion(
   input: Common & { text: string; position: "after" | "before"; rationale?: string; context: string },
@@ -134,7 +156,12 @@ export function buildInsertParagraphSuggestion(
   if (sourceQuote !== undefined && "rejected" in sourceQuote) return sourceQuote;
   const backing = sourceQuote === undefined ? input.context : sourceQuote.quote;
   const ops = [{ start: 0, end: 0, insert: input.text }];
-  const { risk, tags } = classifyRisk({ base: "", ops, context: backing });
+  const assessed = guarded(
+    { kind: "insertParagraph", base: input.paragraph.text, inserted: input.text, context: input.context },
+    classifyRisk({ base: "", ops, context: backing }),
+  );
+  if ("rejected" in assessed) return assessed;
+  const { risk, tags } = assessed;
   return checked({
     ...paragraphFields(input),
     kind: "insertParagraph",

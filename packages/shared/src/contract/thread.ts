@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { TextOp } from "./edits";
 import { ApiError } from "./errors";
-import { AgentStepEvent, CitationEvent } from "./events";
+import { AgentStepEvent, CitationEvent, WarningEvent } from "./events";
 import { LibraryDocSummary } from "./library";
 import { QuestionAnswer, QuestionEvent } from "./questions";
 import { StartRunRequest } from "./run";
@@ -45,6 +45,8 @@ export const ThreadRunRecord = z.object({
   citations: z.array(CitationEvent.omit({ type: true }).extend({ ordinal: z.number().int().min(0).optional() })),
   questions: z.array(ThreadQuestion),
   suggestions: z.array(ThreadSuggestion),
+  /** Absent when the run raised no warning, as in files written before runs could. */
+  warnings: z.array(WarningEvent.omit({ type: true })).optional(),
   error: ApiError.optional(),
 });
 export type ThreadRunRecord = z.infer<typeof ThreadRunRecord>;
