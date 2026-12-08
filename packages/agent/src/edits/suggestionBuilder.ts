@@ -38,6 +38,16 @@ function citation(input: Common): Suggestion["sourceQuote"] | Rejected | undefin
   return { docId: source.id, title: source.title, quote: sourceQuote };
 }
 
+/** Which occurrence of `find` starts at `offset`, counted as buildEditSuggestion counts them (non-overlapping). */
+export function occurrenceAt(text: string, find: string, offset: number): number | undefined {
+  let occurrence = 0;
+  for (let at = text.indexOf(find); at !== -1 && at <= offset; at = text.indexOf(find, at + find.length)) {
+    occurrence += 1;
+    if (at === offset) return occurrence;
+  }
+  return undefined;
+}
+
 type Assessed = { risk: EditRisk; tags: RiskTag[] };
 
 /** The note the pane writes in a suggestion's Word comment: its rationale, or its title when it has none. */

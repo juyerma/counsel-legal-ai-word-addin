@@ -12,8 +12,8 @@ const HISTORY_RUNS = 10;
 const ANSWER_CHARS = 2000;
 const BOUNDARY = /^[0-9a-f]{16}$/;
 const BOUNDARY_REMOVED = "[boundary removed]";
-/** Line breaks a paragraph's text may hold, Word's soft break (`\v`) among them. */
-const LINE_BREAKS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
+/** Line breaks a paragraph's text may hold, Word's soft break (`\v`) among them; the prompt shows each as a space. */
+export const LINE_BREAKS = /\r\n|[\n\v\f\r\u0085\u2028\u2029]/g;
 
 export interface SystemPromptInput {
   /** `legal-core.md`, as `loadLegalCore` read it. */

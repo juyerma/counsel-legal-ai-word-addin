@@ -1,5 +1,4 @@
 import type {
-  AgentInfo,
   AgentStepEvent,
   CitationEvent,
   QuestionAnswer,
@@ -7,24 +6,20 @@ import type {
   SnapshotParagraph,
   Suggestion,
 } from "@counsel/shared";
-import {
-  SOURCE_QUESTION_PREFIX,
-  type MockQuestion,
-  type MockRule,
-  type MockScript,
-  type MockTerm,
-} from "../../catalog/agentCatalog";
+import type { MockQuestion, MockRule, MockScript, MockTerm } from "../../catalog/agentCatalog";
 import {
   buildDeleteParagraphSuggestion,
   buildEditSuggestion,
   buildFlagSuggestion,
   buildInsertParagraphSuggestion,
+  occurrenceAt,
   SOURCE_QUOTE_NOT_FOUND,
   type Rejected,
 } from "../../edits/suggestionBuilder";
 import type { LibraryDocument } from "../../library/library";
 import type { QuestionSpec } from "../../runs/questions";
 import { validateCitation } from "../citations";
+import { contextOf, gatherSources, sourceHolding } from "../sources";
 import type { RunContext } from "../types";
 import {
   MOCK_ERROR_MESSAGE,
@@ -39,14 +34,10 @@ import { mulberry32, seedFromInstruction } from "./prng";
 
 type Step = Pick<AgentStepEvent, "stepId" | "kind" | "label">;
 type Vars = Record<"paragraphs" | "source" | "matter" | "terms" | "need", string>;
-type SourceNeed = AgentInfo["needs"][number];
 type Answers = Map<string, QuestionAnswer>;
 
 const MAX_LABEL_LENGTH = 120;
 const MAX_QUOTE_LENGTH = 255;
-/** A source question offers at most this many Library documents. */
-const MAX_SOURCE_OPTIONS = 6;
-const DEFAULT_SOURCE_QUESTION = "Which source should I use?";
 const DEFAULT_SOURCE_MISMATCH =
   "{source} doesn't cover what this agent checks. Attach the right {need} from the Library and run again.";
 const NO_MATTER = "this matter";
@@ -61,9 +52,6 @@ interface Match {
   offset: number;
 }
 
-/** The run's sources and answers once the lawyer has answered, or a required source that is still missing. */
-type Gathered = { sources: LibraryDocument[]; answers: Answers } | { missing: SourceNeed };
-
 const render = (template: string, vars: Vars): string =>
   template.replace(/\{(paragraphs|source|matter|terms|need)\}/gu, (_match, key: keyof Vars) => vars[key]);
 
@@ -76,26 +64,6 @@ const completed = (citations: number, edits: number): RunEvent => ({
   type: "run.completed",
   stats: { toolCalls: 0, citations, edits, findings: 0 },
 });
-
-/** A need without a `docType` is met by any source. */
-const meets = (need: SourceNeed, sources: readonly LibraryDocument[]): boolean =>
-  need.docType === undefined ? sources.length > 0 : sources.some((source) => source.type === need.docType);
-
-const requiredNeeds = (ctx: RunContext): SourceNeed[] => (ctx.agent?.needs ?? []).filter((need) => need.required);
-
-/**
- * The Library documents that could meet `need`, none without a `docType`: those holding one of the script's source
- * quotes first, so the first option is one the rules can cite, then the others; each part in Library order (the
- * request matter's, then firm-wide, newest first).
- */
-function candidatesFor(ctx: RunContext, script: MockScript, need: SourceNeed): LibraryDocument[] {
-  if (need.docType === undefined) return [];
-  const quotes = script.rules.flatMap(({ sourceQuote }) => (sourceQuote === undefined ? [] : [sourceQuote]));
-  const covers = (document: LibraryDocument): boolean => quotes.some((quote) => document.text.includes(quote));
-  const documents = ctx.library.ofType(need.docType, ctx.request.matterId);
-  const ordered = [...documents.filter(covers), ...documents.filter((document) => !covers(document))];
-  return ordered.slice(0, MAX_SOURCE_OPTIONS);
-}
 
 const questionSpec = (question: MockQuestion): QuestionSpec => ({
   questionId: question.id,
@@ -112,43 +80,6 @@ async function runStep(ctx: RunContext, step: Step, timing: MockTiming): Promise
   if (ctx.signal.aborted) return false;
   ctx.emit({ ...event, status: "done" });
   return true;
-}
-
-/**
- * Asks, in one round, which Library document to use for each required source the attached ones don't provide,
- * along with the script's own questions, then adds each chosen document with a "Using" step. A required source no
- * Library document could provide ends the run before anything is asked. Undefined if the run was stopped; rejects
- * as `ctx.ask` does.
- */
-async function gatherSources(ctx: RunContext, script: MockScript, timing: MockTiming): Promise<Gathered | undefined> {
-  const missing = requiredNeeds(ctx)
-    .filter((need) => !meets(need, ctx.sources))
-    .map((need) => ({ need, candidates: candidatesFor(ctx, script, need) }));
-  const unanswerable = missing.find(({ candidates }) => candidates.length === 0);
-  if (unanswerable !== undefined) return { missing: unanswerable.need };
-
-  const sourceQuestions: QuestionSpec[] = missing.map(({ need, candidates }, index) => ({
-    questionId: `${SOURCE_QUESTION_PREFIX}${index + 1}`,
-    prompt: need.question ?? DEFAULT_SOURCE_QUESTION,
-    options: candidates.map((document) => ({ id: document.id, label: document.title })),
-    allowFreeText: false,
-  }));
-  const questions = [...sourceQuestions, ...script.questions.map(questionSpec)];
-  const answers = questions.length === 0 ? new Map<string, QuestionAnswer>() : await ctx.ask(questions);
-  if (ctx.signal.aborted) return undefined;
-
-  const sources = [...ctx.sources];
-  for (const { questionId } of sourceQuestions) {
-    const answer = answers.get(questionId);
-    const document = answer !== undefined && "optionId" in answer ? ctx.library.get(answer.optionId) : undefined;
-    if (document === undefined) continue;
-    if (!(await runStep(ctx, { stepId: questionId, kind: "tool", label: `Using ${document.fileName}` }, timing))) {
-      return undefined;
-    }
-    sources.push(document);
-  }
-  const unmet = requiredNeeds(ctx).find((need) => !meets(need, sources));
-  return unmet === undefined ? { sources, answers } : { missing: unmet };
 }
 
 /**
@@ -173,16 +104,6 @@ function firstMatch(paragraphs: readonly SnapshotParagraph[], source: string): M
   return undefined;
 }
 
-/** Which occurrence of `find` starts at `offset`, counted as compileQuotedEdit counts them (non-overlapping). */
-function occurrenceAt(text: string, find: string, offset: number): number | undefined {
-  let occurrence = 0;
-  for (let at = text.indexOf(find); at !== -1 && at <= offset; at = text.indexOf(find, at + find.length)) {
-    occurrence += 1;
-    if (at === offset) return occurrence;
-  }
-  return undefined;
-}
-
 function buildRule(
   ctx: RunContext,
   rule: MockRule,
@@ -191,11 +112,7 @@ function buildRule(
 ): Suggestion | Rejected {
   if (match.text === "") return { rejected: "empty_match" };
   const { sourceQuote } = rule;
-  // The first source that has the quote; failing that, the first source, which the builder then rejects.
-  const source =
-    sourceQuote === undefined
-      ? undefined
-      : (input.sources.find((document) => document.text.includes(sourceQuote)) ?? input.sources[0]);
+  const source = sourceQuote === undefined ? undefined : sourceHolding(input.sources, sourceQuote);
   const common = {
     runId: ctx.runId,
     index: input.index,
@@ -297,7 +214,11 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
   const random = mulberry32(seedFromInstruction(ctx.request.prompt));
   const say = (text: string): Promise<boolean> => streamAnswer(ctx, text, deltaDelayMs, random);
 
-  const gathered = await gatherSources(ctx, script, timing);
+  const gathered = await gatherSources(ctx, {
+    quotes: script.rules.flatMap(({ sourceQuote }) => (sourceQuote === undefined ? [] : [sourceQuote])),
+    questions: script.questions.map(questionSpec),
+    step: (step) => runStep(ctx, step, timing),
+  });
   if (gathered === undefined) return;
   if ("missing" in gathered) {
     const need = lowerFirst(gathered.missing.label);
@@ -308,12 +229,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
   }
 
   const { sources, answers } = gathered;
-  // Backs the numbers and dates of edits that cite no source quote, so they aren't tagged as risky.
-  const context = [
-    ctx.request.prompt,
-    (ctx.agent?.instructions ?? []).join("\n"),
-    ...sources.map((document) => document.text),
-  ].join("\n");
+  const context = contextOf(ctx, sources);
   const rules = script.rules.filter((rule) => applies(rule, answers));
   const { suggestions, rejected } = buildSuggestions(ctx, rules, sources, context);
   const terms = citeTerms(ctx, script.terms);
