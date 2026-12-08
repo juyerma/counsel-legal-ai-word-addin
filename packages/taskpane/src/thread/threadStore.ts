@@ -5,6 +5,7 @@ import {
   type AgentStepEvent,
   type CitationEvent,
   type HostInfo,
+  type ProviderId,
   type QuestionAnswer,
   type QuestionEvent,
   type RunEvent,
@@ -184,24 +185,29 @@ const GENERIC_ERROR_KEY = "run.failed.generic";
 const SERVICE_LOST_KEY = "run.serviceLost";
 export const QUESTION_FAILED_KEY = "question.failed";
 
-/** The message key for a run that failed with the service's error `code`. */
-export const failedEventKey = (code: string): string => {
-  const key = `run.failed.${code}`;
-  return hasString(key) ? key : GENERIC_ERROR_KEY;
-};
+/** Says Copilot couldn't be reached, which only a run sent to Copilot can say. */
+const COPILOT_UNAVAILABLE_KEY = "run.failed.unavailable";
 
-const thrownError = (error: unknown): RunError => ({
-  key: error instanceof CounselError && hasString(error.userMessageKey) ? error.userMessageKey : GENERIC_ERROR_KEY,
+/** The key a run sent to `provider` (if known) shows for the message key `key`: the generic one if it has no string. */
+const runErrorKey = (key: string, provider: ProviderId | undefined): string =>
+  !hasString(key) || (key === COPILOT_UNAVAILABLE_KEY && provider !== "copilot") ? GENERIC_ERROR_KEY : key;
+
+/** The message key for a run sent to `provider` (if known) that failed with the service's error `code`. */
+export const failedEventKey = (code: string, provider?: ProviderId): string =>
+  runErrorKey(`run.failed.${code}`, provider);
+
+const thrownError = (error: unknown, provider: ProviderId | undefined): RunError => ({
+  key: error instanceof CounselError ? runErrorKey(error.userMessageKey, provider) : GENERIC_ERROR_KEY,
   correlationId: correlationIdOf(error),
 });
 
 type RunPatch = Partial<ThreadRun>;
 
-/** How a run that threw `error` ends, and whether the service is gone. */
-const thrownFailure = (error: unknown): { patch: RunPatch; serviceLost: boolean } =>
+/** How a run sent to `provider` that threw `error` ends, and whether the service is gone. */
+const thrownFailure = (error: unknown, provider: ProviderId | undefined): { patch: RunPatch; serviceLost: boolean } =>
   isServiceLost(error)
     ? { patch: { status: "failed", error: { key: SERVICE_LOST_KEY } }, serviceLost: true }
-    : { patch: { status: "failed", error: thrownError(error) }, serviceLost: false };
+    : { patch: { status: "failed", error: thrownError(error, provider) }, serviceLost: false };
 
 /** The error code of a 409 from the service: it refused the request for good, so sending it again can't help. */
 function conflictCode(error: unknown): string | undefined {
@@ -227,6 +233,8 @@ function hostInfo(caps: Capabilities): HostInfo {
 /** The active run's private bookkeeping; `send` replaces it. */
 type Session = {
   readonly localId: string;
+  /** The runner chosen when it was sent; undefined leaves the choice to the service. */
+  readonly runner?: RunnerSettings;
   runId?: string;
   lastEventId: number;
   readonly controller: AbortController;
@@ -328,7 +336,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           () => {
             s.cancelled = true;
           },
-          (error: unknown) => update(s, () => ({ error: thrownError(error) })),
+          (error: unknown) => update(s, () => ({ error: thrownError(error, s.runner?.provider) })),
         )
         .finally(() => {
           s.cancelling = undefined;
@@ -389,7 +397,10 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
         case "run.failed":
           end(s, {
             status: "failed",
-            error: { key: failedEventKey(event.error.code), correlationId: event.error.correlationId },
+            error: {
+              key: failedEventKey(event.error.code, s.runner?.provider),
+              correlationId: event.error.correlationId,
+            },
           });
           return;
         case "run.cancelled":
@@ -398,7 +409,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       }
     };
 
-    const run = async (s: Session, input: SendInput, chosen: RunnerSettings | undefined): Promise<void> => {
+    const run = async (s: Session, input: SendInput): Promise<void> => {
       try {
         const snapshot = await host.document.captureSnapshot();
         const key = await documentKey();
@@ -421,7 +432,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
             prompt: input.prompt,
             sourceIds: (input.sources ?? []).map((source) => source.id),
             snapshot,
-            ...(chosen === undefined ? {} : runnerRequest(chosen)),
+            ...(s.runner === undefined ? {} : runnerRequest(s.runner)),
             host: hostInfo(host.caps),
           },
           { scenario },
@@ -452,7 +463,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
         // The client only stops early by throwing, so this is a protocol fault.
         end(s, { status: "failed", error: { key: failedEventKey("protocol_error") } });
       } catch (error) {
-        const failure = thrownFailure(error);
+        const failure = thrownFailure(error, s.runner?.provider);
         end(s, failure.patch, failure.serviceLost);
       }
     };
@@ -508,8 +519,10 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       send(input) {
         if (get().active) throw new Error("run already active");
         const localId = `local-${++runCount}`;
+        const chosen = runner?.();
         const s: Session = {
           localId,
+          ...(chosen === undefined ? {} : { runner: chosen }),
           lastEventId: 0,
           controller: new AbortController(),
           batcher: createFrameBatcher((text) => update(s, ({ answer }) => ({ answer: answer + text })), raf),
@@ -533,7 +546,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           questions: [],
         };
         set({ runs: [...get().runs, created], active: true, serviceLost: false });
-        return run(s, input, runner?.());
+        return run(s, input);
       },
 
       cancel() {

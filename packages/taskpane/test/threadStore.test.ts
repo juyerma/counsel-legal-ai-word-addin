@@ -448,8 +448,8 @@ describe("thread store", () => {
     ["rate_limited", "Copilot is busy right now. Try again in a minute."],
     ["budget_exceeded", "Counsel read as much as it could. Select a section to go further."],
     ["unavailable", "Counsel couldn't reach Copilot. Check your connection and try again."],
-  ] as const)("a run that fails with %s says why", async (code, message) => {
-    const ctx = setupThread();
+  ] as const)("a Copilot run that fails with %s says why", async (code, message) => {
+    const ctx = setupThread({ runner: () => ({ provider: "copilot" }) });
     const { done } = await startStreaming(ctx);
 
     ctx.feed().push([1, failed(code, "corr-4")]);
@@ -457,6 +457,29 @@ describe("thread store", () => {
 
     expect(ctx.run().error).toEqual({ key: `run.failed.${code}`, correlationId: "corr-4" });
     expect(t(`run.failed.${code}`)).toBe(message);
+  });
+
+  it("a Mock run that fails with unavailable never mentions Copilot", async () => {
+    const ctx = setupThread({ runner: () => ({ provider: "mock" }) });
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, failed("unavailable", "corr-6")]);
+    await done;
+    expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-6" });
+
+    // Refused as it starts, too.
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.unavailable",
+        debug: { status: 503, code: "unavailable", correlationId: "corr-7" },
+      }),
+    );
+    await ctx.store.getState().send({ prompt: "And the renewal?" });
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      error: { key: "run.failed.generic", correlationId: "corr-7" },
+    });
   });
 
   it("a Copilot run the service refuses signed out says so", async () => {

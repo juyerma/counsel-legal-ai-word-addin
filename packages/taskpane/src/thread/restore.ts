@@ -20,6 +20,7 @@ function errorOf({ status, error }: ThreadRunRecord): RunError | undefined {
   if (status !== "failed") return undefined;
   // Saved without its error: the generic message, as for an error code that has no message of its own.
   if (error === undefined) return { key: failedEventKey("generic") };
+  // A saved run doesn't record its runner, so it never shows an error only a Copilot run shows.
   return { key: failedEventKey(error.code), correlationId: error.correlationId };
 }
 
