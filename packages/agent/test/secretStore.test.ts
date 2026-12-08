@@ -9,19 +9,20 @@ import {
 // No test may reach the real keychain: the native module itself is replaced by an in-memory one.
 const native = vi.hoisted(() => ({ items: new Map<string, string>() }));
 vi.mock("@napi-rs/keyring", () => ({
-  Entry: class {
+  AsyncEntry: class {
     private readonly key: string;
     constructor(service: string, account: string) {
       this.key = `${service}/${account}`;
     }
-    getPassword(): string | null {
-      return native.items.get(this.key) ?? null;
+    getPassword(): Promise<string | null> {
+      return Promise.resolve(native.items.get(this.key) ?? null);
     }
-    setPassword(value: string): void {
+    setPassword(value: string): Promise<void> {
       native.items.set(this.key, value);
+      return Promise.resolve();
     }
-    deletePassword(): boolean {
-      return native.items.delete(this.key);
+    deletePassword(): Promise<boolean> {
+      return Promise.resolve(native.items.delete(this.key));
     }
   },
 }));
@@ -32,43 +33,43 @@ const SECRET = '{"accessToken":"ghu_16C7e42F292c6912E7710c838347Ae178B4a"}';
 function fakeKeyring() {
   const items = new Map<string, string>();
   const entries: Array<[string, string]> = [];
-  class Entry {
+  class AsyncEntry {
     private readonly key: string;
     constructor(service: string, account: string) {
       entries.push([service, account]);
       this.key = `${service}/${account}`;
     }
-    getPassword(): string | null {
-      return items.get(this.key) ?? null;
+    getPassword(): Promise<string | null> {
+      return Promise.resolve(items.get(this.key) ?? null);
     }
-    setPassword(value: string): void {
+    setPassword(value: string): Promise<void> {
       items.set(this.key, value);
+      return Promise.resolve();
     }
-    deletePassword(): boolean {
-      return items.delete(this.key);
+    deletePassword(): Promise<boolean> {
+      return Promise.resolve(items.delete(this.key));
     }
   }
-  const load = vi.fn((): Promise<KeyringModule> => Promise.resolve({ Entry }));
+  const load = vi.fn((): Promise<KeyringModule> => Promise.resolve({ AsyncEntry }));
   return { load, items, entries };
 }
 
-/** A loader for a keyring whose every call fails the way a missing Secret Service does, quoting its input. */
+/** A loader for a keyring whose every call rejects the way a missing Secret Service does, quoting its input. */
 function brokenKeyring(): () => Promise<KeyringModule> {
-  const fail = (detail = ""): never => {
-    throw new Error(`Platform secure storage failure: no Secret Service ${detail}`);
-  };
-  class Entry {
-    getPassword(): string | null {
+  const fail = (detail = ""): Promise<never> =>
+    Promise.reject(new Error(`Platform secure storage failure: no Secret Service ${detail}`));
+  class AsyncEntry {
+    getPassword(): Promise<string | null> {
       return fail();
     }
-    setPassword(value: string): void {
-      fail(value);
+    setPassword(value: string): Promise<void> {
+      return fail(value);
     }
-    deletePassword(): boolean {
+    deletePassword(): Promise<boolean> {
       return fail();
     }
   }
-  return () => Promise.resolve({ Entry });
+  return () => Promise.resolve({ AsyncEntry });
 }
 
 async function caught(promise: Promise<unknown>): Promise<unknown> {

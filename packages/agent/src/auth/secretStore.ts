@@ -15,13 +15,16 @@ export class SecretStoreUnavailable extends Error {
 }
 
 type KeyringEntry = {
-  getPassword(): string | null;
-  setPassword(value: string): void;
-  deletePassword(): boolean;
+  getPassword(): Promise<string | null>;
+  setPassword(value: string): Promise<void>;
+  deletePassword(): Promise<boolean>;
 };
 
-/** The part of `@napi-rs/keyring` the keychain store uses. */
-export type KeyringModule = { Entry: new (service: string, account: string) => KeyringEntry };
+/**
+ * The part of `@napi-rs/keyring` the keychain store uses. Its async entry runs keychain calls off the main thread, so
+ * the service keeps answering while the OS waits for the user to allow access.
+ */
+export type KeyringModule = { AsyncEntry: new (service: string, account: string) => KeyringEntry };
 
 /**
  * A store in the OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service). The native module is
@@ -38,17 +41,17 @@ export function createKeychainStore(opts?: {
   const loadKeyring = opts?.loadKeyring ?? (() => import("@napi-rs/keyring"));
   let keyring: Promise<KeyringModule> | undefined;
 
-  async function use<T>(action: string, run: (entry: KeyringEntry) => T): Promise<T> {
+  async function use<T>(action: string, run: (entry: KeyringEntry) => Promise<T>): Promise<T> {
     let entry: KeyringEntry;
     try {
       keyring ??= loadKeyring();
-      const { Entry } = await keyring;
-      entry = new Entry(service, account);
+      const { AsyncEntry } = await keyring;
+      entry = new AsyncEntry(service, account);
     } catch {
       throw new SecretStoreUnavailable("The keychain module couldn't be loaded.");
     }
     try {
-      return run(entry);
+      return await run(entry);
     } catch {
       // The native error is dropped rather than wrapped: it is platform detail and could echo what it was given.
       throw new SecretStoreUnavailable(`The keychain couldn't be ${action}.`);
@@ -57,9 +60,12 @@ export function createKeychainStore(opts?: {
 
   return {
     kind: "keychain",
-    get: () => use("read", (entry) => entry.getPassword() ?? undefined),
-    set: (value) => use("written", (entry) => void entry.setPassword(value)),
-    delete: () => use("written", (entry) => void entry.deletePassword()),
+    get: () => use("read", async (entry) => (await entry.getPassword()) ?? undefined),
+    set: (value) => use("written", (entry) => entry.setPassword(value)),
+    delete: () =>
+      use("written", async (entry) => {
+        await entry.deletePassword();
+      }),
   };
 }
 
