@@ -10,6 +10,8 @@ import type { LibraryDocument } from "../../library/library";
 const HISTORY_RUNS = 10;
 /** An earlier run's answer is cut to this many characters. */
 const ANSWER_CHARS = 2000;
+/** A section's title, which comes from the document, is cut to this many characters. */
+const SECTION_TITLE_CHARS = 120;
 const BOUNDARY = /^[0-9a-f]{16}$/;
 const BOUNDARY_REMOVED = "[boundary removed]";
 /** Line breaks a paragraph's text may hold, Word's soft break (`\v`) among them. */
@@ -50,8 +52,8 @@ function cut(text: string, max: number): string {
 }
 
 /**
- * The system prompt for one run (or one section of it): the legal core; the agent's instructions; the document and
- * the sources, each between markers that carry the run's boundary; the thread's earlier runs; and, for a section,
+ * The system prompt for one run (or one section of it): the legal core; the agent's instructions; the document, the
+ * sources and the thread's earlier runs, each between markers that carry the run's boundary; and, for a section,
  * which section it is. The document lists one paragraph per line as `[pid] text`, after a heading's `#` marks or a
  * list paragraph's number.
  */
@@ -98,12 +100,16 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
           : ["Suggestions:", ...suggestions.map(({ suggestion, status }) => `- ${oneLine(suggestion.title)} (${status})`)]),
       ].join("\n"),
     );
-    parts.push(["Earlier in this thread", ...runs].join("\n\n"));
+    parts.push(
+      ["Earlier in this thread", `<<<HISTORY ${boundary}`, runs.join("\n\n"), `HISTORY ${boundary}>>>`].join("\n"),
+    );
   }
 
   if (section !== undefined) {
+    // The title is a heading from the document, so it is kept short and quoted.
+    const title = cut(oneLine(section.title), SECTION_TITLE_CHARS).replaceAll('"', "'");
     parts.push(
-      `You are reviewing section ${section.index} of ${section.total}: ${oneLine(section.title)}. ` +
+      `You are reviewing section ${section.index} of ${section.total}, titled "${title}". ` +
         "Other sections are reviewed separately.",
     );
   }
