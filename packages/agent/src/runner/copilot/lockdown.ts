@@ -14,22 +14,25 @@ const CREDENTIAL_VARS: readonly string[] = [
   "OPENAI_API_KEY",
 ];
 /**
- * Makes the SDK spawn the binary it names instead of the runtime the SDK pins; a shell running the Copilot CLI sets it
- * to that CLI.
+ * The runtime's own settings, which a shell running the Copilot CLI sets for that CLI: another binary to spawn
+ * (`COPILOT_CLI_PATH`), other homes and caches, feature flags. The SDK sets the ones a run needs itself, such as
+ * `COPILOT_HOME` from the run's root.
  */
-const RUNTIME_PATH_VAR = "COPILOT_CLI_PATH";
-const DROPPED_VARS: readonly string[] = [...CREDENTIAL_VARS, RUNTIME_PATH_VAR];
+const COPILOT_PREFIX = "COPILOT_";
 /** Each run's root is a directory named `counsel-copilot-<random>`. */
 const ROOT_PREFIX = "counsel-copilot-";
 const NOT_PERMITTED = "This operation is not permitted in Counsel.";
 const COUNSEL_TOOLS: readonly string[] = COUNSEL_TOOL_NAMES;
 
 /**
- * `env` without any credential, and without a path to another Copilot binary, so the SDK always spawns the runtime it
- * pins; with the runtime's telemetry turned off.
+ * `env` without any credential and without any Copilot setting, so the SDK spawns the runtime it pins, configured only
+ * by the run; with the runtime's telemetry turned off.
  */
 export function runtimeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  const kept = Object.entries(env).filter(([name]) => !DROPPED_VARS.includes(name.toUpperCase()));
+  const kept = Object.entries(env).filter(([name]) => {
+    const upper = name.toUpperCase();
+    return !upper.startsWith(COPILOT_PREFIX) && !CREDENTIAL_VARS.includes(upper);
+  });
   return { ...Object.fromEntries(kept), COPILOT_TELEMETRY_DISABLED: "true" };
 }
 

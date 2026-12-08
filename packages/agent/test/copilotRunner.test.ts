@@ -8,7 +8,7 @@ import type { GitHubAuth } from "../src/auth/githubAuth";
 import { loadAgentCatalog, type AgentDefinition } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
-import { sessionOptions } from "../src/runner/copilot/lockdown";
+import { runtimeEnv, sessionOptions } from "../src/runner/copilot/lockdown";
 import { clientOptions } from "../src/runner/copilot/sdk";
 import { createRunnerRegistry } from "../src/runner/registry";
 import { startAgent } from "../src/startAgent";
@@ -35,8 +35,15 @@ const doc = snapshotOf([
 ]);
 const TOOL_NAMES = ["propose_edit", "propose_paragraph", "flag", "cite", "ask_question"];
 const CREDENTIALS = ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
-/** Would make the SDK spawn another binary than the runtime it pins. */
-const RUNTIME_PATH = "COPILOT_CLI_PATH";
+/** What a shell running the Copilot CLI sets for that CLI, none of which a run's runtime may inherit. */
+const SHELL_COPILOT_SETTINGS = {
+  COPILOT_CLI_PATH: "/elsewhere/copilot",
+  COPILOT_HOME: "/elsewhere/copilot-home",
+  COPILOT_CACHE_HOME: "/elsewhere/copilot-cache",
+  COPILOT_CLI_ENABLED_FEATURE_FLAGS: "SOME_FLAG",
+  COPILOT_AGENT_SESSION_ID: "shell-session",
+  COPILOT_TELEMETRY_DISABLED: "false",
+};
 
 const NOT_SIGNED_IN = "Copilot isn't signed in on this machine. Sign in from Settings.";
 const BUSY = "Copilot is busy right now. Try again in a minute.";
@@ -130,7 +137,7 @@ const FAKE_CLOCK: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeou
 describe("the Copilot runner", () => {
   test("the session is locked down: empty mode, exact tools, never deferred, permissions, state, telemetry, env", async () => {
     for (const name of CREDENTIALS) vi.stubEnv(name, `${name.toLowerCase()}-from-the-shell`);
-    vi.stubEnv(RUNTIME_PATH, "/elsewhere/copilot");
+    for (const [name, value] of Object.entries(SHELL_COPILOT_SETTINGS)) vi.stubEnv(name, value);
     vi.stubEnv("COUNSEL_PROBE", "kept");
     let workingDirectoryExisted = false;
     const fake = fakeCopilotSdk({
@@ -146,10 +153,13 @@ describe("the Copilot runner", () => {
     const root = started.baseDirectory;
     expect(path.dirname(root)).toBe(await fs.realpath(parent));
     expect(path.basename(root)).toMatch(/^counsel-copilot-/);
-    const env: NodeJS.ProcessEnv = { ...process.env, COPILOT_TELEMETRY_DISABLED: "true" };
-    for (const name of [...CREDENTIALS, RUNTIME_PATH]) delete env[name];
+    const inherited = Object.entries(process.env).filter(
+      ([name]) => !name.startsWith("COPILOT_") && !CREDENTIALS.includes(name),
+    );
+    const env: NodeJS.ProcessEnv = { ...Object.fromEntries(inherited), COPILOT_TELEMETRY_DISABLED: "true" };
     expect(env.COUNSEL_PROBE).toBe("kept");
     expect(started).toEqual({ token: TOKEN, baseDirectory: root, env });
+    // The root reaches the runtime as `baseDirectory`, which the SDK makes its COPILOT_HOME.
     expect(clientOptions(started)).toEqual({
       mode: "empty",
       runtime: { kind: "spawned-stdio", baseDirectory: root, env },
@@ -201,6 +211,17 @@ describe("the Copilot runner", () => {
 
     expect(fake.calls).toEqual(["start", "createSession", "send", "disconnect", "stop"]);
     expect(existsSync(root)).toBe(false);
+  });
+
+  test("the runtime inherits no credential and none of the shell's Copilot settings, and its telemetry stays off", () => {
+    const shell: NodeJS.ProcessEnv = {
+      PATH: "/usr/bin",
+      COUNSEL_PROBE: "kept",
+      ...Object.fromEntries(CREDENTIALS.map((name) => [name, "from-the-shell"])),
+      ...SHELL_COPILOT_SETTINGS,
+      Copilot_Log_Dir: "/elsewhere/logs",
+    };
+    expect(runtimeEnv(shell)).toEqual({ PATH: "/usr/bin", COUNSEL_PROBE: "kept", COPILOT_TELEMETRY_DISABLED: "true" });
   });
 
   test("streams the answer and emits the model's suggestions and citations", async () => {

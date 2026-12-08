@@ -52,13 +52,11 @@ function pinnedRuntimeVersion(): string {
 }
 
 /**
- * Points every home the runtime could fall back on, outside its root, at `home`: Copilot's own (which the SDK sets to
- * the root), the user's, and the places for config, state, caches and data on Linux, macOS and Windows.
+ * Points every home the runtime could fall back on, outside its root, at `home`: the user's, and the places for
+ * config, state, caches and data on Linux, macOS and Windows.
  */
 function homeEnv(home: string): NodeJS.ProcessEnv {
   return {
-    COPILOT_HOME: path.join(home, ".copilot"),
-    COPILOT_CACHE_HOME: path.join(home, ".cache", "copilot"),
     HOME: home,
     USERPROFILE: home,
     APPDATA: path.join(home, "AppData", "Roaming"),
@@ -126,8 +124,13 @@ test(
   async ({ skip }) => {
     const runtime = runtimePackage();
     skip(installedPackage(runtime) === undefined, `${runtime} isn't installed, so there is no Copilot runtime to start`);
-    // As in a shell running the Copilot CLI, which points the SDK at that CLI: the SDK's own runtime must run anyway.
+    // As in a shell running the Copilot CLI, which sets that CLI's binary, homes and flags: the run inherits none of
+    // them, so the SDK's own runtime runs, and writes only in the run's root.
     vi.stubEnv("COPILOT_CLI_PATH", path.join(parent, "no-copilot-here"));
+    vi.stubEnv("COPILOT_HOME", path.join(parent, "shell-copilot-home"));
+    vi.stubEnv("COPILOT_CACHE_HOME", path.join(parent, "shell-copilot-cache"));
+    vi.stubEnv("COPILOT_CLI_ENABLED_FEATURE_FLAGS", "COUNSEL_TEST_FLAG");
+    vi.stubEnv("COPILOT_AGENT_SESSION_ID", "shell-session");
     const home = await mkdtemp(path.join(parent, "home-"));
     const root = await createRunRoot(parent);
     try {
