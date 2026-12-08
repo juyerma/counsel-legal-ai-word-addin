@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx watch src/server.ts",
     "start": "tsx src/server.ts",
-    "spike:sdk": "tsx spikes/copilot-sdk.spike.ts"
+    "spike:sdk": "tsx spikes/copilot-sdk.spike.ts",
+    "spike:github": "tsx spikes/github-device.spike.ts"
   },
   "dependencies": {
     "@counsel/shared": "0.0.0",
