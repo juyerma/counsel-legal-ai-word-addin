@@ -78,11 +78,17 @@ export type FakeWordInit = {
    * Lists as on Word for Mac (16.120, probes): a paragraph inserted before a list item doesn't take on its list;
    * `attachToList` sets the paragraph's style to "List Paragraph"; setting a list item's style takes it out of its
    * list; `detachFromList()` on a paragraph inserted earlier in the same sync fails it with a `GeneralException`
-   * (the commands before it ran); and the object `insertParagraph` returned always reads its
-   * `listItemOrNullObject` as a null object, even once it is a list item (`isListItem` reads true), while an object
-   * found again in `body.paragraphs` reads it.
+   * (the commands before it ran); and the object `insertParagraph` returned misreads its list
+   * (`staleInsertedParagraph`).
    */
   macLists?: boolean;
+  /**
+   * The object `insertParagraph` returned misreads its list, as on Mac (probes A, B and D; `macLists` turns this
+   * on): it always reads `isListItem` as true and its `listItemOrNullObject` as a null object, whether or not the
+   * paragraph is a list item, and a level written through that list item fails with `ItemNotFound`. An object found
+   * again in `body.paragraphs` reads the paragraph as it is.
+   */
+  staleInsertedParagraph?: boolean;
   /** Every `detachFromList()` fails its sync with a `GeneralException`; the commands before it ran. */
   failDetachFromList?: boolean;
   /** Word takes list writes but ignores their level: `attachToList` attaches at level 0, `ListItem.level` stays. */
@@ -615,7 +621,7 @@ class FakeListItem {
   readonly #loaded = new Loaded("ListItem");
   #isNull: boolean | undefined;
 
-  /** `stale`: it always reads as a null object, as the Mac's object for a paragraph it just inserted does. */
+  /** `stale`: it always reads as a null object and refuses a level, as the Mac's object for a new paragraph does. */
   constructor(
     private readonly ctx: Ctx,
     private readonly paragraph: () => FakeParagraph,
@@ -643,7 +649,10 @@ class FakeListItem {
   }
 
   set level(value: number) {
-    this.ctx.queue(() => this.ctx.world.setListLevel(this.paragraph(), value), true);
+    this.ctx.queue(() => {
+      if (this.stale) throw officeError("ItemNotFound", "fake Word: the new paragraph's list item isn't found");
+      this.ctx.world.setListLevel(this.paragraph(), value);
+    }, true);
   }
 
   get listString(): string {
@@ -692,9 +701,17 @@ class FakeParagraphProxy {
     return this.#model === null;
   }
 
+  /** Whether this object misreads its list (`staleInsertedParagraph`). */
+  get #stale(): boolean {
+    const { init } = this.ctx.world;
+    return this.inserted && (init.macLists === true || init.staleInsertedParagraph === true);
+  }
+
   /** Called while a sync runs, for fields a collection load selected (from `source`, which defaults to `model`). */
   setLoaded(fields: string[], source: FakeParagraph = this.model): void {
-    for (const field of fields) this.#loaded.set(field, paragraphField(source, field));
+    for (const field of fields) {
+      this.#loaded.set(field, field === "isListItem" && this.#stale ? true : paragraphField(source, field));
+    }
   }
 
   /** On a null object, loads nothing: its fields stay unread. */
@@ -741,8 +758,7 @@ class FakeParagraphProxy {
   }
 
   get listItemOrNullObject(): FakeListItem {
-    const stale = this.inserted && this.ctx.world.init.macLists === true;
-    return (this.#listItem ??= new FakeListItem(this.ctx, () => this.model, stale));
+    return (this.#listItem ??= new FakeListItem(this.ctx, () => this.model, this.#stale));
   }
 
   get listOrNullObject(): FakeList {

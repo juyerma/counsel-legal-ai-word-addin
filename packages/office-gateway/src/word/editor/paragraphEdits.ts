@@ -109,9 +109,10 @@ function queueScan(
  * `INSERT_SCAN` paragraphs on its side already reads its text (an earlier apply landed), or when the anchor was
  * found again by its text and no longer reads it; an anchor found by its id may have changed, as an insert writes
  * over nobody's text. The insert is its own sync; the anchor's style, then its list and level, follow in later
- * ones (`layOut`), so a failure there leaves it applied, unverified, and its record. Verified also needs the new
- * paragraph to read back in the anchor's list at its level (through a fresh object, `placedAs`), and in its style
- * (or "List Paragraph", which joining a list gives it on Mac).
+ * ones, so a failure there leaves it applied, unverified, and its record. Next to a list item, that layout and
+ * its read-back go through fresh objects found by the new paragraph's id (`layOut`, `laidOutAs`): on Mac the
+ * object `insertParagraph` returned misreads its list. Verified also needs the new paragraph to read back in the
+ * anchor's list at its level, and in its style (or "List Paragraph", which joining a list gives it on Mac).
  */
 async function insertBatch(
   ctx: Word.RequestContext,
@@ -148,7 +149,7 @@ async function insertBatch(
   const listItem = anchor.listItemOrNullObject.load("level");
   const control = anchor.parentContentControlOrNullObject.load("cannotEdit");
   const neighbour = after ? reference.getNextOrNullObject() : anchor.getPreviousOrNullObject();
-  neighbour.load("tableNestingLevel");
+  neighbour.load("tableNestingLevel,isListItem");
   const scan = queueScan(ctx, located.ordinal, after);
   await sync();
   for (const check of checks) check();
@@ -189,39 +190,40 @@ async function insertBatch(
   }
 
   // 4. Insert as a tracked change, restore the user's mode in the same batch, then comment on the new paragraph.
-  // Read the style and list it took on from the paragraph it went before.
   doc.changeTrackingMode = "TrackAll";
   const created = (after ? neighbour : anchor).insertParagraph(target.text, "Before");
   doc.changeTrackingMode = userMode;
   const comment =
     target.comment === undefined ? undefined : created.getRange("Whole").insertComment(target.comment).load("id");
   created.load("uniqueLocalId,style,styleBuiltIn");
-  const createdList = created.listOrNullObject.load("id");
-  const createdItem = created.listItemOrNullObject.load("level");
   state.write = { target, pid: (after ? reference : anchor).uniqueLocalId, before: [] };
   await sync();
   const commentId = comment?.id;
+  const pid = created.uniqueLocalId;
 
-  // 5. Give it the anchor's style, then the anchor's list and level.
+  // 5. Give it the anchor's style, then the anchor's list and level. Only a paragraph inserted next to a list item
+  // (the anchor, or the paragraph it went before) can need a list call.
   const to = listPlace(list, listItem);
-  const now = listPlace(createdList, createdItem);
-  const layout = await layOut(sync, created, now, to, anchor);
+  const nearList = to !== undefined || (after && neighbour.isListItem);
+  const layout = nearList ? await layOut(ctx, sync, pid, to, anchor) : await restyle(sync, created, anchor);
 
-  // 6. Read back the new paragraph, its style, and the anchor. When a list is involved, its list placement is read
-  // through a fresh object found by its id (`placedAs`), whose lookup's first sync sends these reads too.
+  // 6. Read back the new paragraph and the anchor, and the new paragraph's style and list. Next to a list item, the
+  // latter through a fresh object found by its id (`laidOutAs`), whose lookup's first sync sends the other reads.
   const text = queueCanonicalText(created, caps);
   const changes = created.getTrackedChanges().load("type,text");
-  created.load("style,styleBuiltIn");
   const anchorAfter = queueCanonicalText(anchor, caps);
-  const listed = layout !== undefined && (now !== undefined || to !== undefined);
-  const inPlace = listed ? await placedAs(ctx, sync, created.uniqueLocalId, to) : true;
-  if (!listed) await sync();
+  let laidOut: boolean;
+  if (layout !== undefined && nearList) {
+    laidOut = await laidOutAs(ctx, sync, pid, to, anchor, layout.listCalled);
+  } else {
+    created.load("style,styleBuiltIn");
+    await sync();
+    laidOut = layout !== undefined && hasStyleOf(created, anchor);
+  }
   // The paragraph is new: every tracked change in it is Counsel's.
   const landed = fingerprintsOf(changes);
   const verified =
-    layout !== undefined &&
-    inPlace &&
-    styledAs(created, anchor, layout.listCalled) &&
+    laidOut &&
     text() === target.text &&
     anchorAfter() === live &&
     (target.comment === undefined || commentId !== undefined);
@@ -245,80 +247,112 @@ function samePlace(a: ListPlace, b: ListPlace): boolean {
   return a === undefined || b === undefined ? a === b : a.id === b.id && a.level === b.level;
 }
 
-/**
- * Whether the paragraph with id `pid` reads back in the list place `to` (a list item in that list at that level,
- * or no list item when `to` is `undefined`), read through a fresh object found in `body.paragraphs` by its id. On
- * Word for Mac (16.120), the object `insertParagraph` returned reads `isListItem` true after `attachToList` but its
- * `listItemOrNullObject` as a null object, while a fresh object reads its level (probes). `false` when it is gone.
- */
-async function placedAs(ctx: Word.RequestContext, sync: Sync, pid: string, to: ListPlace): Promise<boolean> {
-  const located = (await locateParagraphs(ctx, sync, new Set([pid]), "isListItem")).get(pid);
-  if (located === undefined) return false;
-  const check = queueIdentityCheck(located);
-  const list = located.paragraph.listOrNullObject.load("id");
-  const item = located.paragraph.listItemOrNullObject.load("level");
-  await sync();
-  check();
-  return located.paragraph.isListItem === (to !== undefined) && samePlace(listPlace(list, item), to);
-}
-
 function hasStyleOf(paragraph: Word.Paragraph, anchor: Word.Paragraph): boolean {
   return anchor.styleBuiltIn === "Other"
     ? paragraph.style === anchor.style
     : paragraph.styleBuiltIn === anchor.styleBuiltIn;
 }
 
+function setStyleOf(paragraph: Word.Paragraph, anchor: Word.Paragraph): void {
+  if (anchor.styleBuiltIn === "Other") paragraph.style = anchor.style;
+  else paragraph.styleBuiltIn = anchor.styleBuiltIn;
+}
+
+/** Whether a layout failed (`undefined`), or ran a list call. */
+type Layout = { listCalled: boolean } | undefined;
+
 /**
- * Whether the new paragraph reads in the anchor's style, or in "List Paragraph" once a list call ran: on Word for
- * Mac (16.120) `attachToList` sets it, and setting the style back would take the paragraph out of the list (probes).
+ * Gives a new paragraph inserted next to no list item the anchor's style, when it differs, through the object
+ * `insertParagraph` returned, whose style reads and writes hold on Mac (probe A).
  */
-function styledAs(created: Word.Paragraph, anchor: Word.Paragraph, listCalled: boolean): boolean {
-  return hasStyleOf(created, anchor) || (listCalled && created.styleBuiltIn === "ListParagraph");
+async function restyle(sync: Sync, created: Word.Paragraph, anchor: Word.Paragraph): Promise<Layout> {
+  if (hasStyleOf(created, anchor)) return { listCalled: false };
+  try {
+    setStyleOf(created, anchor);
+    await sync();
+    return { listCalled: false };
+  } catch {
+    return undefined;
+  }
 }
 
 /**
- * Gives the paragraph just inserted (`created`, in the list `now` and the style it took on) the anchor's style,
- * then the anchor's list and level (`to`), in syncs after the insert's and in the user's tracking mode (the
- * paragraph is a tracked insertion already). On Word for Mac (16.120, probes) a paragraph inserted before a list
- * item doesn't take on its list, `attachToList` sets "List Paragraph", and setting a list item's style takes it out
- * of its list. So the style goes first, when it differs, and never after a list call, and the list is placed from
- * what the paragraph reads once styled: attached when in no list; its level set when in the anchor's list; out of
- * another list (or any, when the anchor is in none) in a sync of its own, then attached. `undefined` when a sync
- * failed, and nothing is retried; otherwise whether a list call ran.
+ * Gives the new paragraph (id `pid`, inserted next to a list item) the anchor's style, then the anchor's list and
+ * level (`to`), in syncs after the insert's and in the user's tracking mode (the paragraph is a tracked insertion
+ * already). Everything goes through a fresh object found in `body.paragraphs` by its id, its identity checked
+ * before anything is written through it: on Word for Mac (16.120) the object `insertParagraph` returned reads
+ * `isListItem` true and a null list item whether or not it is in a list, and fails a level written through it
+ * (probes A, B and D). There, too, `attachToList` sets "List Paragraph" and setting a list item's style takes it out
+ * of its list, so the style goes first, when it differs, and never after a list call; then the list is placed from
+ * what the paragraph reads once styled (`isListItem`, list id and level): attached when in no list; its level set
+ * when in the anchor's list; out of any other list (or of any, when the anchor is in none) in a sync of its own,
+ * then attached. `undefined` when a sync failed or it is gone, and nothing is retried.
  */
 async function layOut(
+  ctx: Word.RequestContext,
   sync: Sync,
-  created: Word.Paragraph,
-  now: ListPlace,
+  pid: string,
   to: ListPlace,
   anchor: Word.Paragraph,
-): Promise<{ listCalled: boolean } | undefined> {
-  const styled = hasStyleOf(created, anchor);
-  if (styled && now === undefined && to === undefined) return { listCalled: false };
+): Promise<Layout> {
   try {
+    const located = (await locateParagraphs(ctx, sync, new Set([pid]), "style,styleBuiltIn")).get(pid);
+    if (located === undefined) return undefined;
+    const { paragraph } = located;
+    const check = queueIdentityCheck(located);
+    const styled = hasStyleOf(paragraph, anchor);
     if (!styled) {
-      if (anchor.styleBuiltIn === "Other") created.style = anchor.style;
-      else created.styleBuiltIn = anchor.styleBuiltIn;
+      await sync();
+      check();
+      setStyleOf(paragraph, anchor);
     }
-    const list = created.listOrNullObject.load("id");
-    const item = created.listItemOrNullObject.load("level");
+    paragraph.load("isListItem");
+    const list = paragraph.listOrNullObject.load("id");
+    const item = paragraph.listItemOrNullObject.load("level");
     await sync();
-    let from = listPlace(list, item);
+    if (styled) check();
+    let from = paragraph.isListItem ? listPlace(list, item) : undefined;
     let listCalled = false;
-    if (from !== undefined && from.id !== to?.id) {
-      created.detachFromList();
+    if (paragraph.isListItem && (from === undefined || from.id !== to?.id)) {
+      paragraph.detachFromList();
       await sync();
       from = undefined;
       listCalled = true;
     }
     if (to === undefined || (from !== undefined && from.level === to.level)) return { listCalled };
-    if (from === undefined) created.attachToList(to.id, to.level);
-    else created.listItemOrNullObject.level = to.level;
+    if (from === undefined) paragraph.attachToList(to.id, to.level);
+    else paragraph.listItemOrNullObject.level = to.level;
     await sync();
     return { listCalled: true };
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Whether the new paragraph (id `pid`) reads back laid out as the anchor, through another fresh object found by its
+ * id after the layout: in the list place `to` (a list item in that list at that level, or none when `to` is
+ * `undefined`), and in the anchor's style, or in "List Paragraph" once a list call ran (on Mac `attachToList` sets
+ * it, and setting the style back would take the paragraph out of the list). `false` when it is gone.
+ */
+async function laidOutAs(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  pid: string,
+  to: ListPlace,
+  anchor: Word.Paragraph,
+  listCalled: boolean,
+): Promise<boolean> {
+  const located = (await locateParagraphs(ctx, sync, new Set([pid]), "isListItem,style,styleBuiltIn")).get(pid);
+  if (located === undefined) return false;
+  const { paragraph } = located;
+  const check = queueIdentityCheck(located);
+  const list = paragraph.listOrNullObject.load("id");
+  const item = paragraph.listItemOrNullObject.load("level");
+  await sync();
+  check();
+  const styled = hasStyleOf(paragraph, anchor) || (listCalled && paragraph.styleBuiltIn === "ListParagraph");
+  return paragraph.isListItem === (to !== undefined) && samePlace(listPlace(list, item), to) && styled;
 }
 
 /**

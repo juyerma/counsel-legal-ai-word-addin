@@ -1430,8 +1430,9 @@ test("on Mac an insert after 4.2 is styled first, then numbered at 4.2's level",
     ...MAC,
   });
   const [r] = await editorFor(fake).apply([insert()]);
-  // Its style is "List Paragraph" only because it joined the list: still verified. Its list item reads as a null
-  // object through the object insertParagraph returned, so it is read back through one found by its id.
+  // Its style is "List Paragraph" only because it joined the list: still verified. The object insertParagraph
+  // returned reads isListItem true and a null list item, in a list or not, so it is laid out and read back through
+  // one found by its id.
   expect(r).toMatchObject({ status: "applied", verified: true });
   const added = applied(r).record.pid;
   expect(fake.paragraph(added)).toMatchObject({
@@ -1444,6 +1445,24 @@ test("on Mac an insert after 4.2 is styled first, then numbered at 4.2's level",
     `${added}.styleBuiltIn = Normal`,
     `${added}.attachToList(7, 1)`,
   ]);
+});
+
+test("a new paragraph whose own object misreads its list is placed from a fresh read", async () => {
+  // It took on the next item's list, a level up, but the object insertParagraph returned reads its list item as a
+  // null object (as on Mac, probe A). Decided from that object, it would be attached though it is a list item.
+  const fake = createFakeWord({
+    paragraphs: [
+      clause({ list: { id: 7, level: 1, listString: "2.1" } }),
+      { pid: "n", text: "Next.", list: { id: 7, level: 0, listString: "3." } },
+    ],
+    staleInsertedParagraph: true,
+  });
+  const [r] = await editorFor(fake).apply([insert()]);
+  expect(r).toMatchObject({ status: "applied", verified: true });
+  const added = applied(r).record.pid;
+  expect(fake.paragraph(added).list).toMatchObject({ id: 7, level: 1 });
+  // The level is written through the fresh object: through the stale one Word doesn't find the list item.
+  expect(fake.log.paragraphCalls).toEqual(["n.insertParagraph(Before)", `${added}.listItem.level = 1`]);
 });
 
 test.each([
