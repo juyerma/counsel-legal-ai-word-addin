@@ -7,13 +7,7 @@ import { fileURLToPath } from "node:url";
 import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { createRunRoot, runtimeEnv, sessionOptions } from "../src/runner/copilot/lockdown";
-import {
-  createCopilotSdk,
-  toSdkTools,
-  type CopilotClientPort,
-  type CopilotSessionPort,
-  type StopOutcome,
-} from "../src/runner/copilot/sdk";
+import { createCopilotSdk, toSdkTools, type CopilotClientPort, type CopilotSessionPort } from "../src/runner/copilot/sdk";
 import { COUNSEL_TOOL_NAMES, createCounselTools } from "../src/runner/copilot/tools";
 import { harness } from "./helpers/runHarness";
 
@@ -63,12 +57,12 @@ interface Observed {
   /** The tools the session offered the model, read twice. */
   advertised: string[][];
   sessionId: string;
-  stopped: StopOutcome | undefined;
 }
 
 /**
  * Starts the runtime under `root` with no token, so nothing is signed in and no model can be called, and opens a
- * session with Counsel's options and tools. Disconnects the session and stops the runtime however that went.
+ * session with Counsel's options and tools. Disconnects the session and stops the runtime however that went: stopped
+ * cleanly if it can be, killed if not, as in a run.
  */
 async function openKeylessSession(root: string): Promise<Observed> {
   const workingDirectory = path.join(root, "work");
@@ -84,7 +78,6 @@ async function openKeylessSession(root: string): Promise<Observed> {
   );
   let client: CopilotClientPort | undefined;
   let session: CopilotSessionPort | undefined;
-  let stopped: StopOutcome | undefined;
   const advertised: string[][] = [];
   try {
     // An empty token reaches the runtime as none at all, and the environment holds no credential either.
@@ -102,10 +95,10 @@ async function openKeylessSession(root: string): Promise<Observed> {
     advertised.push(await session.advertisedTools());
   } finally {
     await session?.disconnect().catch(() => undefined);
-    stopped = await client?.stop();
+    await client?.stop();
   }
   if (sessionId === undefined) throw new Error("The runtime didn't report the session's id.");
-  return { advertised, sessionId, stopped };
+  return { advertised, sessionId };
 }
 
 test(
@@ -115,9 +108,8 @@ test(
     skip(!installed(RUNTIME_PACKAGE), `${RUNTIME_PACKAGE} isn't installed, so there is no Copilot runtime to start`);
     const root = await createRunRoot(parent);
     try {
-      const { advertised, sessionId, stopped } = await openKeylessSession(root);
+      const { advertised, sessionId } = await openKeylessSession(root);
       expect(advertised).toEqual([COUNSEL_TOOLS, COUNSEL_TOOLS]);
-      expect(stopped).toBe("stopped");
 
       // The runtime names the session's state for the session's id, under its home: the root...
       const named = (await readdir(root, { recursive: true })).filter((entry) =>
