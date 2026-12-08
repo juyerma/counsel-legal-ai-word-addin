@@ -1,5 +1,6 @@
 /** What the Office editor's text and paragraph apply paths share within one apply call. */
 import type { Capabilities } from "../../capabilities";
+import { withoutParagraphMark } from "../canonicalText";
 import { locateParagraphs, locateParagraphsOrText, type LocatedParagraph } from "../locate";
 import type { ApplyResult, ApplyTarget, ChangeFingerprint } from "./editorPort";
 
@@ -82,6 +83,15 @@ export function newChanges(before: ChangeFingerprint[], after: ChangeFingerprint
     unmatched.splice(i, 1);
     return false;
   });
+}
+
+/**
+ * Whether tracked changes' texts, joined in order, are `text`, allowing the one paragraph mark Word ends a whole
+ * paragraph's change with on Mac: how Counsel tells a paragraph's own deletion among the body's changes inside it.
+ */
+export function joinedTextIs(changes: readonly { text: string }[], text: string): boolean {
+  const joined = changes.map((c) => c.text).join("");
+  return changes.length > 0 && (joined === text || withoutParagraphMark(joined) === text);
 }
 
 /** How a tracked change's range lies within a paragraph's whole range (`Range.compareLocationWith`). */

@@ -1611,3 +1611,54 @@ test("on Mac a failed reject re-reads a deleted paragraph's deletion through the
   expect(fake.pids()).toEqual(["a", records[0]?.pid, "p1"]);
   expect(fake.paragraph("p1")).toMatchObject({ canonical: "", trackedChanges: [MAC_DELETION] });
 });
+
+test("a deleted paragraph's earlier change is never Counsel's, even when its own list holds none", async () => {
+  // Wider than seen on Mac: with an insertion above it, the paragraph's own list leaves out every change, so the
+  // co-author's insertion in it is missing before the delete too. Only the deletion reading its text is Counsel's.
+  const coAuthor = { type: "Added", text: "(30)" } as const;
+  const fake = createFakeWord({
+    paragraphs: [clause(), { ...payment(), trackedChanges: [coAuthor] }],
+    ...MAC,
+    omitAllParagraphChanges: true,
+  });
+  const editor = editorFor(fake);
+  const records = (await editor.apply([insert(), remove()])).map((r) => applied(r).record);
+  expect(records[1]).toMatchObject({ fingerprints: [MAC_DELETION], keyCounts: { [`Deleted:${PAYMENT}\r`]: 1 } });
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [coAuthor] });
+});
+
+test.each([
+  // The insert takes syncs 1–5. The delete: 6 locate, 7 read, 8 write, 9 read back, 10 the body's changes, 11 their
+  // places.
+  ["its read-back", 10, ["apply", "apply"]],
+  // The delete's write sync fails after it landed (8); the re-read: 9 locate, 10 read, 11 the body's changes.
+  ["the re-read after its write failed", [8, 11], ["apply", "apply", "apply_recover"]],
+] as const)("on Mac a delete that landed keeps its record when reading the body fails in %s", async (
+  _,
+  failOnSync,
+  runs,
+) => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: [failOnSync].flat(), ...MAC });
+  const metrics: WordRunMetrics[] = [];
+  const editor = editorFor(fake, { metrics });
+  const results = await editor.apply([insert(), remove()]);
+  expect(results[1]).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { kind: "deleteParagraph", pid: "p1" },
+  });
+  expect(metrics.map((m) => m.label)).toEqual(runs);
+  // Its record holds no fingerprints, and Reject this run still finds the deletion in the paragraph.
+  expect(await editor.rejectRun(results.map((r) => applied(r).record))).toEqual({
+    restored: ["i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+});

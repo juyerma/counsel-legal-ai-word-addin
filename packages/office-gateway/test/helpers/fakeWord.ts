@@ -51,11 +51,11 @@ export type FakeWordInit = {
   /** Comments already in the document (the lawyer's), each on its whole paragraph. */
   comments?: { pid: string; text: string; replies?: string[] }[];
   /**
-   * Makes this sync (counted from 1 over the fake's life, like `log.syncs`) throw a `GeneralException`. As in Word,
-   * the commands queued before the failure are kept: the sync runs its commands up to its first `keepWrites` writes
-   * (default: all of them), drops the rest, then throws.
+   * Makes this sync, or each of these (counted from 1 over the fake's life, like `log.syncs`), throw a
+   * `GeneralException`. As in Word, the commands queued before the failure are kept: the sync runs its commands up
+   * to its first `keepWrites` writes (default: all of them), drops the rest, then throws.
    */
-  failOnSync?: number;
+  failOnSync?: number | number[];
   keepWrites?: number;
   /**
    * Every write (each of `FakeWordLog.writes`) fails at sync with this Office error code, as in a read-only
@@ -92,6 +92,11 @@ export type FakeWordInit = {
   staleInsertedParagraph?: boolean;
   /** Every `detachFromList()` fails its sync with a `GeneralException`; the commands before it ran. */
   failDetachFromList?: boolean;
+  /**
+   * Wider than `macLists`'s omission, and not seen in real Word: while a paragraph insertion is tracked earlier in
+   * the body, a paragraph's own `getTrackedChanges()` leaves out every change in it, deleted or not.
+   */
+  omitAllParagraphChanges?: boolean;
   /** Word takes list writes but ignores their level: `attachToList` attaches at level 0, `ListItem.level` stays. */
   ignoreListLevels?: boolean;
   /** Word takes style writes but leaves the paragraph's style as it was. */
@@ -347,11 +352,13 @@ class World {
   }
 
   /**
-   * Whether `p`'s own `getTrackedChanges()` leaves `change` out: with `macLists`, its whole-paragraph deletion,
-   * while a paragraph inserted as a tracked change is earlier in the body (Mac, 16.120).
+   * Whether `p`'s own `getTrackedChanges()` leaves `change` out: with `macLists`, its whole-paragraph deletion (with
+   * `omitAllParagraphChanges`, any change), while a paragraph inserted as a tracked change is earlier in the body
+   * (Mac, 16.120).
    */
   omitsFromParagraph(p: FakeParagraph, change: TrackedChangeModel): boolean {
-    if (this.init.macLists !== true || !this.#paragraphDeletions.has(change)) return false;
+    const omits = this.init.omitAllParagraphChanges === true || this.init.macLists === true;
+    if (!omits || (this.init.omitAllParagraphChanges !== true && !this.#paragraphDeletions.has(change))) return false;
     return this.paragraphs.slice(0, this.paragraphs.indexOf(p)).some((q) =>
       (q.trackedChanges ?? []).some((c) => {
         const position = this.#positions.get(c);
@@ -522,7 +529,7 @@ class Ctx {
   sync(): Promise<void> {
     const { log, init } = this.world;
     log.syncs++;
-    const failing = log.syncs === init.failOnSync;
+    const failing = [init.failOnSync ?? []].flat().includes(log.syncs);
     const injected = () => officeError("GeneralException", "fake Word: injected failure");
     this.insertedThisSync = new Set();
     // The executor turns a throw into a rejected sync; the commands that ran before it are kept.

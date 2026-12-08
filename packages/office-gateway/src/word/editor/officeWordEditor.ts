@@ -2,7 +2,7 @@ import { applyOps, type TextOp } from "@counsel/shared";
 import type { Capabilities } from "../../capabilities";
 import { toCounselError } from "../../errors";
 import type { WriteQueue } from "../../queue/writeQueue";
-import { queueCanonicalText, queueTextWithDeletions, withoutParagraphMark } from "../canonicalText";
+import { queueCanonicalText, queueTextWithDeletions } from "../canonicalText";
 import { locateParagraphs, locateParagraphsOrText, queueIdentityCheck, type LocatedParagraph } from "../locate";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
@@ -10,6 +10,7 @@ import {
   bodyChangesInside,
   failed,
   fingerprintsOf,
+  joinedTextIs,
   locateGroup,
   newChanges,
   writeFailure,
@@ -645,9 +646,7 @@ function withSavedDeletion(
   withDeletions: string | undefined,
 ): RejectRecord | undefined {
   const deleted = (changes ?? []).filter((c) => c.type === "Deleted");
-  const joined = deleted.map((c) => c.text).join("");
-  if (withDeletions !== record.preText || deleted.length === 0) return undefined;
-  if (joined !== record.preText && withoutParagraphMark(joined) !== record.preText) return undefined;
+  if (withDeletions !== record.preText || !joinedTextIs(deleted, record.preText)) return undefined;
   const fingerprints = deleted.map(({ text }): ChangeFingerprint => ({ type: "Deleted", text }));
   return { ...record, fingerprints, keyCounts: keyCountsOf(fingerprints, changes ?? []) };
 }

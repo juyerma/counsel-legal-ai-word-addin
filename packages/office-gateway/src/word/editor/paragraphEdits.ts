@@ -13,6 +13,7 @@ import {
   bodyChangesInside,
   failed,
   fingerprintsOf,
+  joinedTextIs,
   locateGroup,
   newChanges,
   writeFailure,
@@ -417,34 +418,52 @@ async function deleteBatch(
   const textAfter = queueCanonicalText(paragraph, caps);
   const changesAfter = paragraph.getTrackedChanges().load("type,text");
   await sync();
-  const landed = await deletedParagraphChanges(ctx, sync, paragraph, before, fingerprintsOf(changesAfter), textAfter());
-  const verified = textAfter() === "" && (target.comment === undefined || commentId !== undefined);
+  const listed = fingerprintsOf(changesAfter);
+  const landed = await deletedParagraphChanges(ctx, sync, paragraph, target, before, listed, textAfter());
+  const verified = textAfter() === "" && landed.read && (target.comment === undefined || commentId !== undefined);
   const commentIds = commentId === undefined ? [] : [commentId];
   state.result = paragraphApplied(target, verified, pid, {
-    fingerprints: newChanges(before, landed),
+    fingerprints: landed.fingerprints,
     commentIds,
-    changes: landed,
+    changes: landed.changes,
   });
 }
 
 /**
- * A paragraph's tracked changes after deleting it, as `listed` by its own `getTrackedChanges()`; but when that holds
- * no `Deleted` change beyond `before` though the paragraph reads `""` (`text`), the body's changes inside it, if
- * they do (`bodyChangesInside`: on Mac the paragraph's own list can leave its deletion out).
+ * What deleting a paragraph wrote: `fingerprints` to record, among the paragraph's tracked `changes` (for the
+ * record's counts); `read` is false when reading them through the body failed.
+ */
+type DeleteReadBack = { fingerprints: ChangeFingerprint[]; changes: ChangeFingerprint[]; read: boolean };
+
+/**
+ * What deleting `target`'s paragraph wrote: the changes its own `getTrackedChanges()` `listed` beyond `before`.
+ * When those hold no `Deleted` change though the paragraph reads `""` (`text`), the body's `Deleted` changes inside
+ * it instead (`bodyChangesInside`: on Mac its own list can leave its deletion out), counted among every body change
+ * inside it, but only when their texts, joined, are the paragraph's text before the delete (`baseText`, a trailing
+ * paragraph mark allowed). `before` comes from the same list Mac gets wrong, so another change in the body could be
+ * a co-author's. When the body read fails, the paragraph's own list stands, `read` false, and nothing is retried: the
+ * delete landed either way.
  */
 async function deletedParagraphChanges(
   ctx: Word.RequestContext,
   sync: Sync,
   paragraph: Word.Paragraph,
+  target: DeleteTarget,
   before: ChangeFingerprint[],
   listed: ChangeFingerprint[],
   text: string,
-): Promise<ChangeFingerprint[]> {
-  const deletes = (changes: ChangeFingerprint[]) => newChanges(before, changes).some((c) => c.type === "Deleted");
-  if (text !== "" || deletes(listed)) return listed;
-  const found = await bodyChangesInside(ctx, sync, new Map([["deleted", paragraph]]));
-  const inside = fingerprintsOf({ items: found.get("deleted") ?? [] });
-  return deletes(inside) ? inside : listed;
+): Promise<DeleteReadBack> {
+  const own = { fingerprints: newChanges(before, listed), changes: listed, read: true };
+  if (text !== "" || own.fingerprints.some((c) => c.type === "Deleted")) return own;
+  let inside: ChangeFingerprint[];
+  try {
+    const found = await bodyChangesInside(ctx, sync, new Map([["deleted", paragraph]]));
+    inside = fingerprintsOf({ items: found.get("deleted") ?? [] });
+  } catch {
+    return { ...own, read: false };
+  }
+  const deleted = inside.filter((c) => c.type === "Deleted");
+  return joinedTextIs(deleted, target.baseText) ? { fingerprints: deleted, changes: inside, read: true } : own;
 }
 
 /**
@@ -497,11 +516,11 @@ async function recoverParagraph(
           });
         }
         if (text() !== "") return failure;
-        const deleted = await deletedParagraphChanges(ctx, sync, paragraph, w.before, landed, "");
+        const deleted = await deletedParagraphChanges(ctx, sync, paragraph, target, w.before, landed, "");
         return paragraphApplied(target, false, w.pid, {
-          fingerprints: newChanges(w.before, deleted),
+          fingerprints: deleted.fingerprints,
           commentIds,
-          changes: deleted,
+          changes: deleted.changes,
         });
       },
       runDeps,
