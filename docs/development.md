@@ -215,11 +215,14 @@ Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start f
 cp packages/agent/.env.example packages/agent/.env
 ```
 
-The `mock` provider is the default. With `COUNSEL_PROVIDER=copilot` and a `GITHUB_TOKEN`, runs go to GitHub Copilot:
-`COUNSEL_COPILOT_MODEL` picks the model (the runtime's default when empty) and `COUNSEL_COPILOT_TIMEOUT_MS` how long a
-run may take (ten minutes when empty). A document whose prompt would run past `COUNSEL_SECTION_TOKENS` tokens (when
-empty, 60% of the model's prompt limit, or 64,000 when that isn't known) is reviewed in sections, at most three at
-once, then checked for missing clauses. The Copilot SDK spike uses the same keys:
+The pane's **Settings** (the gear at the end of its header) choose the runner of each run it sends, kept on this
+machine: **Mock (no AI, scripted)**, the default, or **GitHub Copilot**, which needs a `GITHUB_TOKEN`, and its model
+(**Default** names none). `COUNSEL_PROVIDER` (`mock` when unset) is the runner of requests that name none. For Copilot,
+`COUNSEL_COPILOT_MODEL` picks the model of runs that name none (the runtime's default when empty) and
+`COUNSEL_COPILOT_TIMEOUT_MS` how long a run may take (ten minutes when empty). A document whose prompt would run past
+`COUNSEL_SECTION_TOKENS` tokens (when empty, 60% of the model's prompt limit, or 64,000 when that isn't known) is
+reviewed in sections, at most three at once, then checked for missing clauses. The Copilot SDK spike uses the same
+keys:
 
 ```sh
 npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>

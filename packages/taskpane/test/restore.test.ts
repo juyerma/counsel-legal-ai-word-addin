@@ -113,9 +113,9 @@ describe("restoreRuns", () => {
   });
 
   it("a saved run's error reads as a live run's would", () => {
-    const failed = (code: "provider_error" | "rate_limited") =>
+    const failed = (code: "provider_error" | "server_error") =>
       savedRun({ status: "failed", error: { code, message: "Server-side detail", correlationId: "corr-1" } });
-    const thread = savedThread([failed("provider_error"), failed("rate_limited"), savedRun({ status: "cancelled" })]);
+    const thread = savedThread([failed("provider_error"), failed("server_error"), savedRun({ status: "cancelled" })]);
 
     const runs = restoreRuns(thread, [conformer]);
 

@@ -46,7 +46,7 @@ const unauthenticated = () =>
     debug: { status: 401, code: "unauthenticated", correlationId: "corr-401" },
   });
 
-const unreachable = () => new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+const unreachable = () => new CounselError({ kind: "network", userMessageKey: "run.failed.generic" });
 
 /** A thread store with its suggestion actions and the status sync; the sync's waits are recorded, not waited. */
 function setupSync() {

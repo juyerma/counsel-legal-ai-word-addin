@@ -619,7 +619,7 @@ describe("App", () => {
 
 describe("service lost", () => {
   const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
-  const lost = () => new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+  const lost = () => new CounselError({ kind: "network", userMessageKey: "run.failed.generic" });
   const suggestionRow = (title: string) => {
     const found = screen.getAllByTestId("suggestion").find((el) => el.textContent?.includes(title));
     if (found === undefined) throw new Error(`No row ${title}`);

@@ -54,7 +54,7 @@ describe("saved threads", () => {
   test("Retry after a load found the service gone reconnects first; after any other failure it just loads", async () => {
     const load = vi.fn<() => Promise<ThreadsResponse>>();
     load
-      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }))
+      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }))
       .mockResolvedValueOnce({ threads: [summary(OTHER_ID, "Found")] })
       .mockRejectedValueOnce(new Error("Server error"))
       .mockResolvedValueOnce({ threads: [] });

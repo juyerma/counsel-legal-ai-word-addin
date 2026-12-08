@@ -1,0 +1,183 @@
+import {
+  Button,
+  Dropdown,
+  Field,
+  makeStyles,
+  Option,
+  Radio,
+  RadioGroup,
+  tokens,
+  Tooltip,
+  type DropdownProps,
+  type RadioGroupProps,
+} from "@fluentui/react-components";
+import { ArrowLeft20Regular } from "@fluentui/react-icons";
+import type { ProviderInfo } from "@counsel/shared";
+import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useStore, type StoreApi } from "zustand";
+import type { ApiClient } from "../../api/apiClient";
+import type { RunnerProvider, SettingsState } from "../../settings/settingsStore";
+import { t } from "../../strings/t";
+
+const useStyles = makeStyles({
+  // The panel scrolls edge to edge, so its scrollbar sits at the pane's edge.
+  root: {
+    display: "flex",
+    flexDirection: "column",
+    gap: "16px",
+    flexGrow: 1,
+    minHeight: 0,
+    margin: "0 -12px",
+    padding: "0 12px 12px",
+    overflowY: "auto",
+  },
+  // Back's icon lines up with the fields' labels.
+  header: { display: "flex", alignItems: "center", gap: "4px", marginLeft: "-6px" },
+  back: { flexShrink: 0, minWidth: "32px", width: "32px", height: "32px" },
+  title: {
+    margin: 0,
+    fontFamily: "var(--c-serif)",
+    fontSize: "22px",
+    fontWeight: tokens.fontWeightRegular,
+    lineHeight: "28px",
+    color: "var(--c-ink)",
+    // Focus lands here when Settings opens, for screen readers; it isn't a control.
+    outlineStyle: "none",
+  },
+  runner: { display: "flex", flexDirection: "column", gap: "2px" },
+  // Under the Copilot radio, in line with its label.
+  copilotAccount: { display: "flex", flexDirection: "column", gap: "8px", paddingLeft: "32px" },
+  notice: { margin: 0, color: "var(--c-muted)", fontSize: "13px", lineHeight: "20px" },
+  model: { minWidth: 0 },
+});
+
+/** The model list's value for Copilot's default, which sends no model (a model's id is never empty). */
+const DEFAULT_MODEL = "";
+
+const isRunnerProvider = (value: string): value is RunnerProvider => value === "mock" || value === "copilot";
+
+type CopilotAccountProps = {
+  /** Copilot as the service lists it; undefined until the runners load, or when they couldn't. */
+  copilot: ProviderInfo | undefined;
+  /** The id of the line that describes the Copilot radio. */
+  noticeId: string;
+};
+
+/** Copilot's account on this machine, under its runner: while Copilot isn't signed in, a line that says so. */
+function CopilotAccount({ copilot, noticeId }: CopilotAccountProps) {
+  const styles = useStyles();
+  if (copilot === undefined || copilot.available) return null;
+  return (
+    <div className={styles.copilotAccount}>
+      <p id={noticeId} className={styles.notice}>
+        {t("settings.copilotSignedOut")}
+      </p>
+    </div>
+  );
+}
+
+export type SettingsPanelProps = {
+  api: Pick<ApiClient, "getProviders">;
+  settings: StoreApi<SettingsState>;
+  onClose: () => void;
+};
+
+/**
+ * The runner each run asks for: the mock or GitHub Copilot, and for Copilot its model. The runners are loaded each
+ * time Settings opens; until they load, and when they can't, the runner can still be chosen, without a model list.
+ * Copilot can be chosen signed out, and then says it needs a sign-in. A choice applies to the runs sent after it, so
+ * a run under way keeps its runner. Back, or Esc, closes it; Esc goes no further, so it never also stops a run. Focus
+ * moves to the title when it opens.
+ */
+export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
+  const styles = useStyles();
+  const titleId = useId();
+  const noticeId = useId();
+  const title = useRef<HTMLHeadingElement>(null);
+  const runner = useStore(settings, (state) => state.runner);
+  const [copilot, setCopilot] = useState<ProviderInfo>();
+
+  useEffect(() => {
+    title.current?.focus();
+  }, []);
+
+  useEffect(() => {
+    let open = true;
+    api.getProviders().then(
+      ({ providers }) => {
+        if (!open) return;
+        const listed = providers.find((provider) => provider.id === "copilot");
+        const found: ProviderInfo = listed ?? { id: "copilot", available: false, models: [] };
+        settings.getState().modelsListed(found.models);
+        setCopilot(found);
+      },
+      () => {
+        // The runner choice stays usable; the model list stays hidden.
+      },
+    );
+    return () => {
+      open = false;
+    };
+  }, [api, settings]);
+
+  const chooseRunner: RadioGroupProps["onChange"] = (_, { value }) => {
+    if (isRunnerProvider(value)) settings.getState().setProvider(value);
+  };
+  const chooseModel: DropdownProps["onOptionSelect"] = (_, { optionValue }) => {
+    if (optionValue === undefined) return;
+    settings.getState().setModel(optionValue === DEFAULT_MODEL ? undefined : optionValue);
+  };
+
+  const closeOnEscape = (event: KeyboardEvent) => {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    // Handled here, so the composer's Esc never also stops a run.
+    event.preventDefault();
+    onClose();
+  };
+
+  const signedOut = copilot?.available === false;
+  const models = copilot?.models ?? [];
+  const model = models.find((listed) => listed.id === runner.model);
+  return (
+    <section className={styles.root} aria-labelledby={titleId} onKeyDown={closeOnEscape}>
+      <div className={styles.header}>
+        <Tooltip content={t("settings.back")} relationship="label">
+          <Button className={styles.back} appearance="subtle" icon={<ArrowLeft20Regular />} onClick={onClose} />
+        </Tooltip>
+        <h2 ref={title} id={titleId} className={styles.title} tabIndex={-1}>
+          {t("settings.title")}
+        </h2>
+      </div>
+      <div className={styles.runner}>
+        <Field label={t("settings.runner")}>
+          <RadioGroup value={runner.provider} onChange={chooseRunner}>
+            <Radio value="mock" label={t("settings.runner.mock")} />
+            <Radio
+              value="copilot"
+              label={t("settings.runner.copilot")}
+              aria-describedby={signedOut ? noticeId : undefined}
+            />
+          </RadioGroup>
+        </Field>
+        <CopilotAccount copilot={copilot} noticeId={noticeId} />
+      </div>
+      {runner.provider === "copilot" && copilot !== undefined && (
+        <Field label={t("settings.model")}>
+          <Dropdown
+            className={styles.model}
+            value={model?.name ?? t("settings.model.default")}
+            selectedOptions={[model?.id ?? DEFAULT_MODEL]}
+            onOptionSelect={chooseModel}
+          >
+            <Option value={DEFAULT_MODEL}>{t("settings.model.default")}</Option>
+            {models.map((listed) => (
+              <Option key={listed.id} value={listed.id}>
+                {listed.name}
+              </Option>
+            ))}
+          </Dropdown>
+        </Field>
+      )}
+    </section>
+  );
+}

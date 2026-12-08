@@ -19,10 +19,12 @@ import { Composer, type ComposerHandle, type ComposerInput } from "../features/c
 import { HistoryPanel } from "../features/history/HistoryPanel";
 import { LibraryTab } from "../features/library/LibraryTab";
 import { QuestionCard } from "../features/questions/QuestionCard";
+import { SettingsPanel } from "../features/settings/SettingsPanel";
 import { ThreadView } from "../features/thread/ThreadView";
 import { createLibraryStore, type LibraryState } from "../library/libraryStore";
 import { createMatterStore, type MatterState } from "../matter/matterStore";
 import { createLocalStore, type KeyValueStore } from "../platform/storage";
+import { createSettingsStore, type SettingsState } from "../settings/settingsStore";
 import { t } from "../strings/t";
 import { createSuggestionActions, type SuggestionActions } from "../thread/suggestionActions";
 import { createThreadSync } from "../thread/threadSync";
@@ -84,7 +86,7 @@ export type AppProps = {
    * into `api`, and rejects while the service is still unavailable. Without it, Retry just lets the lawyer ask again.
    */
   onReconnect?: () => Promise<void>;
-  /** Keeps the lawyer's starred agents and agent usage; the page's local storage by default. */
+  /** Keeps the lawyer's starred agents, agent usage and runner choice; the page's local storage by default. */
   storage?: KeyValueStore;
 };
 
@@ -93,12 +95,17 @@ type Thread = { store: StoreApi<ThreadState>; actions: SuggestionActions };
 /**
  * One thread store, with its suggestion actions and the sync that saves its suggestions' statuses, per mount. They
  * are created in the effect so that a remount (Strict Mode, Fast Refresh) gets fresh ones rather than ones its own
- * cleanup disposed. Unmounting stops an active run.
+ * cleanup disposed. Each run asks for the runner chosen in `settings`. Unmounting stops an active run.
  */
-function useThread(host: HostContext, api: ApiClient, scenario: string | undefined): Thread | undefined {
+function useThread(
+  host: HostContext,
+  api: ApiClient,
+  scenario: string | undefined,
+  settings: StoreApi<SettingsState>,
+): Thread | undefined {
   const [thread, setThread] = useState<Thread>();
   useEffect(() => {
-    const store = createThreadStore({ api, host, scenario });
+    const store = createThreadStore({ api, host, scenario, runner: () => settings.getState().runner });
     const actions = createSuggestionActions({ store, host });
     const sync = createThreadSync({ store, api });
     setThread({ store, actions });
@@ -109,7 +116,7 @@ function useThread(host: HostContext, api: ApiClient, scenario: string | undefin
       actions.dispose();
       sync.dispose();
     };
-  }, [host, api, scenario]);
+  }, [host, api, scenario, settings]);
   return thread;
 }
 
@@ -119,15 +126,20 @@ type PaneStores = {
   composer: StoreApi<ComposerState>;
   matter: StoreApi<MatterState>;
   library: StoreApi<LibraryState>;
+  settings: StoreApi<SettingsState>;
 };
 
 function usePaneStores(host: HostContext, api: ApiClient, storage: KeyValueStore | undefined): PaneStores {
-  const [stores] = useState(() => ({
-    agents: createAgentsStore({ api, store: storage ?? createLocalStore() }),
-    composer: createComposerStore(),
-    matter: createMatterStore({ api, settings: host.settings }),
-    library: createLibraryStore({ api }),
-  }));
+  const [stores] = useState(() => {
+    const local = storage ?? createLocalStore();
+    return {
+      agents: createAgentsStore({ api, store: local }),
+      composer: createComposerStore(),
+      matter: createMatterStore({ api, settings: host.settings }),
+      library: createLibraryStore({ api }),
+      settings: createSettingsStore(local),
+    };
+  });
   return stores;
 }
 
@@ -159,9 +171,12 @@ type ThreadsTabProps = {
   host: HostContext;
   /** The composer's handle, which the pane also focuses when an agent is run. */
   composer: RefObject<ComposerHandle>;
-  /** The thread is what shows: its tab is the one shown, and History doesn't show in its place. */
+  /** The thread is what shows: its tab is the one shown, and neither History nor Settings shows in its place. */
   shown: boolean;
-  /** History shows in its place: the thread, its banner, question card and composer keep their state, hidden. */
+  /**
+   * History or Settings shows in its place: the thread, its banner, question card and composer keep their state,
+   * hidden.
+   */
   hidden: boolean;
   onReconnect: (() => Promise<void>) | undefined;
   /** A Retry found the service again: the thread can ask, and its statuses are sent, again. */
@@ -262,7 +277,7 @@ function ThreadsTab({ thread, stores, host, composer, shown, hidden, onReconnect
       {asking !== undefined && (
         <QuestionCard key={asking.localId} run={asking} onAnswer={answerQuestion} onSkipAll={skipQuestions} />
       )}
-      {/* Hidden with its tab, or by History, the composer leaves Esc to what is shown. */}
+      {/* Hidden with its tab, or by History or Settings, the composer leaves Esc to what is shown. */}
       <Composer
         ref={composer}
         store={stores.composer}
@@ -349,7 +364,7 @@ function AgentsPanel({
 
 /**
  * What the pane's own live region says: that a question waits, when a run starts asking while the thread doesn't show
- * (another tab, or History, shows; the hidden thread's live regions, the question card's among them, aren't
+ * (another tab, History or Settings shows; the hidden thread's live regions, the question card's among them, aren't
  * announced then). Once per round of questions; it clears once the thread shows or the round ends.
  */
 function useQuestionAnnouncement(asking: boolean, threadShown: boolean): string {
@@ -374,27 +389,31 @@ type PaneProps = {
   onReconnected: () => void;
 };
 
-/** History while it is open: the document's key, which it lists this document's threads by. */
-type HistoryView = { docKey: string | undefined };
+/**
+ * What shows on the Threads tab in the thread's place while it is open: History, with the document's key (which it
+ * lists this document's threads by), or Settings.
+ */
+type ThreadsPanel = { name: "history"; docKey: string | undefined } | { name: "settings" };
 
-/** Where focus moves once it shows: the composer, or the History button. */
-type FocusTarget = "composer" | "history";
+/** Where focus moves once it shows: the composer, or the History or Settings button. */
+type FocusTarget = "composer" | ThreadsPanel["name"];
 
 /**
  * The header, the content of the tab chosen, and the tab bar. Every tab keeps its content while another is shown.
  * Running an agent from the Agents tab opens Threads (a new thread if this one has runs) with the agent chip and its
- * starter prompt in the composer, which takes focus. History opens on the Threads tab in the thread's place, with the
- * document's key as far as it is known (it never makes one); it closes once a thread is opened from it (focus moves to
- * the composer), with Back or Esc (focus returns to the History button), with New thread, or when an agent is run. A
- * thread opened from an agent's Activity, or the open thread's row there, shows in Threads in History's place, and
- * focus moves to the composer.
+ * starter prompt in the composer, which takes focus. History and Settings open on the Threads tab in the thread's
+ * place, each in place of the other; History opens with the document's key as far as it is known (it never makes
+ * one). Either closes with Back or Esc (focus returns to its button), with New thread, or when an agent is run;
+ * History also once a thread is opened from it (focus moves to the composer). A thread opened from an agent's
+ * Activity, or the open thread's row there, shows in Threads in their place, and focus moves to the composer.
  */
 function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }: PaneProps) {
   const styles = useStyles();
   const [tab, setTab] = useState<PaneTab>("threads");
-  const [history, setHistory] = useState<HistoryView>();
-  const historyShown = history !== undefined && tab === "threads";
-  const threadShown = tab === "threads" && history === undefined;
+  const [panel, setPanel] = useState<ThreadsPanel>();
+  const historyShown = panel?.name === "history" && tab === "threads";
+  const settingsShown = panel?.name === "settings" && tab === "threads";
+  const threadShown = tab === "threads" && panel === undefined;
   const matters = useStore(stores.matter, libraryMatters);
   const matterId = useStore(stores.matter, documentMatter);
   const canStartNew = useStore(thread.store, canStartNewThread);
@@ -403,51 +422,68 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
   const questionAnnouncement = useQuestionAnnouncement(hasOpenQuestion, threadShown);
   const composer = useRef<ComposerHandle>(null);
   const historyButton = useRef<HTMLButtonElement>(null);
+  const settingsButton = useRef<HTMLButtonElement>(null);
   // Focus moves once its target shows (a hidden tab is inert), so after the render that shows it.
   const [focusRequest, setFocusRequest] = useState<{ target: FocusTarget }>();
   useEffect(() => {
     if (focusRequest === undefined) return;
-    (focusRequest.target === "composer" ? composer.current : historyButton.current)?.focus();
+    const targets = { composer: composer.current, history: historyButton.current, settings: settingsButton.current };
+    targets[focusRequest.target]?.focus();
   }, [focusRequest]);
 
-  /** Opening History looks up the document's key first: only the latest lookup opens it, and closing it drops one. */
+  /**
+   * Opening History looks up the document's key first: only the latest lookup opens it, and closing the panel (or
+   * opening Settings) drops one.
+   */
   const historyLookups = useRef(0);
-  const closeHistory = useCallback((focus?: FocusTarget) => {
+  const closePanel = useCallback((focus?: FocusTarget) => {
     historyLookups.current++;
-    setHistory(undefined);
+    setPanel(undefined);
     if (focus !== undefined) setFocusRequest({ target: focus });
   }, []);
   const toggleHistory = () => {
     if (historyShown) {
-      closeHistory();
+      closePanel();
       return;
     }
     setTab("threads");
     // Open while another tab showed: Threads shows it as it was.
-    if (history !== undefined) return;
+    if (panel?.name === "history") return;
     const lookup = ++historyLookups.current;
     void thread.store
       .getState()
       .knownDocKey()
       .then((docKey) => {
-        if (lookup === historyLookups.current) setHistory({ docKey });
+        if (lookup === historyLookups.current) setPanel({ name: "history", docKey });
       });
   };
-  const closeFromHistory = useCallback(() => closeHistory("history"), [closeHistory]);
+  const toggleSettings = () => {
+    if (settingsShown) {
+      closePanel();
+      return;
+    }
+    setTab("threads");
+    // Open while another tab showed: Threads shows it as it was.
+    if (panel?.name === "settings") return;
+    historyLookups.current++;
+    setPanel({ name: "settings" });
+  };
+  const closeFromHistory = useCallback(() => closePanel("history"), [closePanel]);
+  const closeFromSettings = useCallback(() => closePanel("settings"), [closePanel]);
   const openThread = useCallback(
     (saved: SavedThread) => {
       const state = thread.store.getState();
       if (!canStartNewThread(state)) return;
       state.open(saved, stores.agents.getState().agents ?? []);
-      closeHistory("composer");
+      closePanel("composer");
     },
-    [thread, stores, closeHistory],
+    [thread, stores, closePanel],
   );
-  // From an agent's Activity: Threads shows the thread, in place of History if it is open.
+  // From an agent's Activity: Threads shows the thread, in place of History or Settings if either is open.
   const showThread = useCallback(() => {
     setTab("threads");
-    closeHistory("composer");
-  }, [closeHistory]);
+    closePanel("composer");
+  }, [closePanel]);
   const openFromActivity = useCallback(
     (saved: SavedThread) => {
       if (!canStartNewThread(thread.store.getState())) return;
@@ -478,8 +514,8 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
 
   const startNewThread = useCallback(() => {
     thread.store.getState().newThread();
-    closeHistory();
-  }, [thread, closeHistory]);
+    closePanel();
+  }, [thread, closePanel]);
   const runAgent = useCallback(
     (agent: AgentInfo) => {
       const state = thread.store.getState();
@@ -489,9 +525,9 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
       const draft = stores.composer.getState();
       draft.setAgent(agent);
       draft.setText(agent.starterPrompt);
-      closeHistory("composer");
+      closePanel("composer");
     },
-    [thread, stores, closeHistory],
+    [thread, stores, closePanel],
   );
   return (
     <>
@@ -503,6 +539,9 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
         showNewThread={tab === "threads"}
         canStartNew={canStartNew}
         onNewThread={startNewThread}
+        settingsOpen={settingsShown}
+        onSettings={toggleSettings}
+        settingsButton={settingsButton}
       />
       <div className={styles.content}>
         <TabPanel tab="threads" selected={tab}>
@@ -512,14 +551,14 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
             host={host}
             composer={composer}
             shown={threadShown}
-            hidden={history !== undefined}
+            hidden={panel !== undefined}
             onReconnect={onReconnect}
             onReconnected={reconnected}
           />
-          {history !== undefined && (
+          {panel?.name === "history" && (
             <HistoryPanel
               api={api}
-              docKey={history.docKey}
+              docKey={panel.docKey}
               currentThreadId={currentThreadId}
               canOpen={canStartNew}
               onOpen={openThread}
@@ -527,6 +566,9 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
               onClose={closeFromHistory}
               onReconnect={reconnect}
             />
+          )}
+          {panel?.name === "settings" && (
+            <SettingsPanel api={api} settings={stores.settings} onClose={closeFromSettings} />
           )}
         </TabPanel>
         <TabPanel tab="agents" selected={tab}>
@@ -559,8 +601,8 @@ const noop = () => undefined;
 
 export function App({ host, api, scenario, onReconnect, storage }: AppProps) {
   const styles = useStyles();
-  const thread = useThread(host, api, scenario);
   const stores = usePaneStores(host, api, storage);
+  const thread = useThread(host, api, scenario, stores.settings);
   // At mount, and again once a Retry finds the service.
   const reload = useCallback(() => loadCatalogs(stores), [stores]);
   useEffect(reload, [reload]);
@@ -579,6 +621,8 @@ export function App({ host, api, scenario, onReconnect, storage }: AppProps) {
           showNewThread
           canStartNew={false}
           onNewThread={noop}
+          settingsOpen={false}
+          onSettings={noop}
         />
       ) : (
         <Pane

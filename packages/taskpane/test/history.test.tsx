@@ -347,7 +347,7 @@ describe("History", () => {
       summary(threadId(1), { title: "Term Sheet Conformer", updatedAt: "2026-12-06T11:00:00.000Z" }),
     ]);
     api.deleteThread
-      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }))
+      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }))
       .mockRejectedValueOnce(
         new CounselError({
           kind: "api",
@@ -442,7 +442,7 @@ describe("History", () => {
   test("Retry after a load found the service gone reconnects first, as the thread's Retry does", async () => {
     const onReconnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
     const { api } = await renderApp(undefined, onReconnect);
-    const lost = new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" });
+    const lost = new CounselError({ kind: "network", userMessageKey: "run.failed.generic" });
     api.listThreads.mockRejectedValue(lost);
     await settle(() => fireEvent.click(historyButton()));
     expect(screen.getByText(t("history.failed"))).toBeTruthy();

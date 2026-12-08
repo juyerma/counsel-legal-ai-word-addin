@@ -192,6 +192,8 @@ describe("PaneHeader", () => {
         showNewThread
         canStartNew={false}
         onNewThread={vi.fn()}
+        settingsOpen={false}
+        onSettings={vi.fn()}
       />,
     );
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "New thread" }).disabled).toBe(true);
@@ -207,6 +209,8 @@ describe("PaneHeader", () => {
         showNewThread
         canStartNew
         onNewThread={onNewThread}
+        settingsOpen={false}
+        onSettings={vi.fn()}
       />,
     );
 

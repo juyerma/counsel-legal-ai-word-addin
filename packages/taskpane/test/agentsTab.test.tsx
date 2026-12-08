@@ -776,7 +776,7 @@ describe("Activity", () => {
   test("Activity's Retry after a load found the service gone reconnects first", async () => {
     const { api } = fakeService(CATALOG);
     api.listThreads
-      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }))
+      .mockRejectedValueOnce(new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }))
       .mockResolvedValueOnce({ threads: [] });
     const onReconnect = vi.fn<() => Promise<void>>(() => Promise.resolve());
     renderDetails({ api, onReconnect });

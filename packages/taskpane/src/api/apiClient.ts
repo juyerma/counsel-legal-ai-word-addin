@@ -95,10 +95,11 @@ export function isNotFound(error: unknown): boolean {
 
 const TERMINAL_EVENTS: ReadonlySet<RunEvent["type"]> = new Set(["run.completed", "run.failed", "run.cancelled"]);
 
+/** The Counsel service can't be reached. Its message is the generic one: `run.failed.unavailable` is Copilot's. */
 function networkError(debug: ApiErrorDebug): CounselError {
   return new CounselError({
     kind: "network",
-    userMessageKey: "run.failed.unavailable",
+    userMessageKey: "run.failed.generic",
     retryable: true,
     message: "Counsel service unreachable",
     debug,

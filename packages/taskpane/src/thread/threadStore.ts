@@ -8,6 +8,7 @@ import {
   type QuestionAnswer,
   type QuestionEvent,
   type RunEvent,
+  type StartRunRequest,
   type Suggestion,
   type SuggestionStatus,
   type TextOp,
@@ -18,6 +19,7 @@ import { correlationIdOf, isServiceLost, type ApiClient, type ApiErrorDebug } fr
 import type { HostContext } from "../boot/boot";
 import type { SourceRef } from "../composer/composerStore";
 import { createFrameBatcher, type FrameBatcher, type Raf } from "../run/frameBatcher";
+import type { RunnerSettings } from "../settings/settingsStore";
 import { hasString } from "../strings/t";
 import { ensureDocKey, existingDocKey } from "./docKey";
 import { restoreRuns } from "./restore";
@@ -120,9 +122,9 @@ export type ThreadState = {
   actionsBusy: boolean;
   /**
    * Captures the whole document and starts a run on it after the thread's earlier runs, with the sources' ids and the
-   * matter, the document's key (see `ensureDocKey`; found once per store) and the saved thread's id once there is one.
-   * Throws while a run is active. The promise settles once the run stops streaming and never rejects: failures land in
-   * the run's `status` and `error`.
+   * matter, the document's key (see `ensureDocKey`; found once per store), the saved thread's id once there is one,
+   * and the runner chosen as it is sent. Throws while a run is active. The promise settles once the run stops
+   * streaming and never rejects: failures land in the run's `status` and `error`.
    */
   send(input: SendInput): Promise<void>;
   /**
@@ -173,6 +175,8 @@ export type ThreadStoreDeps = {
   host: HostContext;
   /** Mock runner scenario, sent as `x-mock-scenario`. */
   scenario?: string;
+  /** The runner each run asks for, read as it is sent. Without it, runs leave the choice to the service. */
+  runner?: () => RunnerSettings;
   raf?: Raf;
 };
 
@@ -204,6 +208,11 @@ function conflictCode(error: unknown): string | undefined {
   if (!(error instanceof CounselError) || error.kind !== "api" || typeof error.debug !== "object") return undefined;
   const debug = error.debug as ApiErrorDebug | null;
   return debug?.status === 409 ? debug.code : undefined;
+}
+
+/** What a run sends for `runner`: the provider, and Copilot's model when one is chosen. */
+function runnerRequest({ provider, model }: RunnerSettings): Pick<StartRunRequest, "provider" | "model"> {
+  return provider === "copilot" && model !== undefined ? { provider, model } : { provider };
 }
 
 function hostInfo(caps: Capabilities): HostInfo {
@@ -265,7 +274,7 @@ export function mapRun(runs: ThreadRun[], localId: string, fn: (run: ThreadRun) 
  * snapshot, so citation ordinals come from it too.
  */
 export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> {
-  const { api, host, scenario, raf } = deps;
+  const { api, host, scenario, runner, raf } = deps;
   let session: Session | undefined;
   let runCount = 0;
   let docKey: Promise<string> | undefined;
@@ -389,7 +398,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
       }
     };
 
-    const run = async (s: Session, input: SendInput): Promise<void> => {
+    const run = async (s: Session, input: SendInput, chosen: RunnerSettings | undefined): Promise<void> => {
       try {
         const snapshot = await host.document.captureSnapshot();
         const key = await documentKey();
@@ -412,6 +421,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
             prompt: input.prompt,
             sourceIds: (input.sources ?? []).map((source) => source.id),
             snapshot,
+            ...(chosen === undefined ? {} : runnerRequest(chosen)),
             host: hostInfo(host.caps),
           },
           { scenario },
@@ -523,7 +533,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           questions: [],
         };
         set({ runs: [...get().runs, created], active: true, serviceLost: false });
-        return run(s, input);
+        return run(s, input, runner?.());
       },
 
       cancel() {

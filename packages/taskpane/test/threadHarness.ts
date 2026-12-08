@@ -23,6 +23,7 @@ import type { ApiClient, StreamedEvent } from "../src/api/apiClient";
 import type { HostContext } from "../src/boot/boot";
 import type { SourceRef } from "../src/composer/composerStore";
 import type { KeyValueStore } from "../src/platform/storage";
+import type { RunnerSettings } from "../src/settings/settingsStore";
 import { createThreadStore } from "../src/thread/threadStore";
 
 export const caps: Capabilities = {
@@ -497,14 +498,17 @@ export function fakeHost(document: FakeWordDocument): HostContext {
 
 /**
  * A thread store over a fake API whose runs the test feeds (`feed(runId)`), and the real fake Word document as both
- * the document and the editor (the Northwind MSA unless `document` is given).
+ * the document and the editor (the Northwind MSA unless `document` is given). With `runner`, each run asks for the
+ * runner it returns.
  */
-export function setupThread(opts: { scenario?: string; document?: FakeWordDocument } = {}) {
+export function setupThread(
+  opts: { scenario?: string; document?: FakeWordDocument; runner?: () => RunnerSettings } = {},
+) {
   const { api, feed } = fakeService();
   const document = opts.document ?? createFakeWordDocument(northwindMsa);
   const host = fakeHost(document);
   const frames = manualFrames();
-  const store = createThreadStore({ api, host, scenario: opts.scenario, raf: frames.raf });
+  const store = createThreadStore({ api, host, scenario: opts.scenario, runner: opts.runner, raf: frames.raf });
   /** The AbortSignal the store passed to `streamEvents` for its nth run. */
   const streamSignal = (n = 0) => {
     const call = api.streamEvents.mock.calls[n];

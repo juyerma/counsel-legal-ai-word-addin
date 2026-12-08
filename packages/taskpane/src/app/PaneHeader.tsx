@@ -1,14 +1,14 @@
 import { Button, makeStyles, tokens, Tooltip } from "@fluentui/react-components";
-import { AddRegular, HistoryRegular } from "@fluentui/react-icons";
+import { AddRegular, HistoryRegular, SettingsRegular } from "@fluentui/react-icons";
 import type { ReactNode, RefObject } from "react";
 import { t } from "../strings/t";
 
-// History and the mark, then New thread, hold the ends of the first row; the matter slot flows into the middle and
-// the rows below.
+// History and the mark, then New thread and Settings, hold the ends of the first row; the matter slot flows into the
+// middle and the rows below.
 const useStyles = makeStyles({
   root: {
     display: "grid",
-    gridTemplateColumns: "32px 32px minmax(0, 1fr) 32px",
+    gridTemplateColumns: "32px 32px minmax(0, 1fr) 32px 32px",
     alignItems: "center",
     columnGap: tokens.spacingHorizontalS,
     rowGap: "8px",
@@ -29,6 +29,7 @@ const useStyles = makeStyles({
     userSelect: "none",
   },
   newThread: { gridRow: 1, gridColumn: 4, minWidth: "32px", width: "32px", height: "32px" },
+  settings: { gridRow: 1, gridColumn: 5, minWidth: "32px", width: "32px", height: "32px" },
 });
 
 export type PaneHeaderProps = {
@@ -45,9 +46,15 @@ export type PaneHeaderProps = {
   /** False while a run is active or Counsel is writing to the document. */
   canStartNew: boolean;
   onNewThread: () => void;
+  /** Settings shows in place of the thread. */
+  settingsOpen: boolean;
+  /** Opens Settings (on the Threads tab), or closes it while it shows. */
+  onSettings: () => void;
+  /** The Settings button, for focus to return to when Settings closes. */
+  settingsButton?: RefObject<HTMLButtonElement>;
 };
 
-/** History, the "C" mark (the pane's heading, named Counsel), the matter, and New thread. */
+/** History, the "C" mark (the pane's heading, named Counsel), the matter, New thread, and Settings. */
 export function PaneHeader({
   matter,
   historyOpen,
@@ -56,6 +63,9 @@ export function PaneHeader({
   showNewThread,
   canStartNew,
   onNewThread,
+  settingsOpen,
+  onSettings,
+  settingsButton,
 }: PaneHeaderProps) {
   const styles = useStyles();
   return (
@@ -85,6 +95,16 @@ export function PaneHeader({
           />
         </Tooltip>
       )}
+      <Tooltip content={t("settings.title")} relationship="label">
+        <Button
+          ref={settingsButton}
+          className={styles.settings}
+          appearance="subtle"
+          icon={<SettingsRegular />}
+          aria-expanded={settingsOpen}
+          onClick={onSettings}
+        />
+      </Tooltip>
     </header>
   );
 }

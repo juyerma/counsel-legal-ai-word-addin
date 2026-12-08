@@ -1,6 +1,8 @@
 import { CounselError, createFakeWordDocument, northwindMsa, type FakeWordDocument } from "@counsel/office-gateway";
-import type { RunEvent } from "@counsel/shared";
+import type { ApiErrorCode, RunEvent } from "@counsel/shared";
 import { describe, expect, it, vi } from "vitest";
+import { createApiClient } from "../src/api/apiClient";
+import type { RunnerSettings } from "../src/settings/settingsStore";
 import { t } from "../src/strings/t";
 import { DOC_KEY_SETTING } from "../src/thread/docKey";
 import { createSuggestionActions } from "../src/thread/suggestionActions";
@@ -32,7 +34,7 @@ import {
 const RUN_ID = "run-1";
 
 const started: RunEvent = { type: "run.started", runId: RUN_ID, provider: "mock" };
-const failed = (code: "provider_error" | "budget_exceeded", correlationId: string): RunEvent => ({
+const failed = (code: ApiErrorCode, correlationId: string): RunEvent => ({
   type: "run.failed",
   error: { code, message: "Server-side detail", correlationId },
 });
@@ -435,10 +437,92 @@ describe("thread store", () => {
     const ctx = setupThread();
     const { done } = await startStreaming(ctx);
 
-    ctx.feed().push([1, failed("budget_exceeded", "corr-2")]);
+    ctx.feed().push([1, failed("server_error", "corr-2")]);
     await done;
 
     expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-2" });
+  });
+
+  it.each([
+    ["provider_unavailable", "Copilot isn't signed in on this machine. Sign in from Settings."],
+    ["rate_limited", "Copilot is busy right now. Try again in a minute."],
+    ["budget_exceeded", "Counsel read as much as it could. Select a section to go further."],
+    ["unavailable", "Counsel couldn't reach Copilot. Check your connection and try again."],
+  ] as const)("a run that fails with %s says why", async (code, message) => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, failed(code, "corr-4")]);
+    await done;
+
+    expect(ctx.run().error).toEqual({ key: `run.failed.${code}`, correlationId: "corr-4" });
+    expect(t(`run.failed.${code}`)).toBe(message);
+  });
+
+  it("a Copilot run the service refuses signed out says so", async () => {
+    const ctx = setupThread({ runner: () => ({ provider: "copilot" }) });
+    ctx.api.createRun.mockRejectedValueOnce(
+      new CounselError({
+        kind: "api",
+        userMessageKey: "run.failed.provider_unavailable",
+        debug: { status: 400, code: "provider_unavailable", correlationId: "corr-5" },
+      }),
+    );
+
+    await ctx.store.getState().send({ prompt: "What is the term?" });
+
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      error: { key: "run.failed.provider_unavailable", correlationId: "corr-5" },
+    });
+  });
+
+  it("a failed cancel that can't reach the service doesn't blame Copilot", async () => {
+    const ctx = setupThread();
+    const { done } = await startStreaming(ctx);
+    const unreachable = createApiClient({
+      baseUrl: "/api/v1",
+      token: "dev-token",
+      fetchImpl: () => Promise.reject(new TypeError("Failed to fetch")),
+    });
+    ctx.api.cancelRun.mockImplementationOnce((runId) => unreachable.cancelRun(runId));
+
+    await ctx.store.getState().cancel();
+
+    expect(ctx.run()).toMatchObject({ status: "streaming", error: { key: "run.failed.generic" } });
+    ctx.feed().push([1, completed]);
+    await done;
+  });
+
+  it("each run asks for the runner chosen when it was sent", async () => {
+    let runner: RunnerSettings = { provider: "copilot", model: "gpt-5" };
+    const ctx = setupThread({ runner: () => runner });
+    const sent = (n: number) => ctx.api.createRun.mock.calls[n]?.[0];
+
+    const first = ctx.store.getState().send({ prompt: "What is the term?" });
+    // Chosen while the run starts: it applies to the next one.
+    runner = { provider: "mock", model: "gpt-5" };
+    await settle();
+    expect(sent(0)).toMatchObject({ provider: "copilot", model: "gpt-5" });
+    ctx.feed("run-1").push([1, completed]);
+    await first;
+
+    // Only Copilot is sent a model.
+    const second = ctx.store.getState().send({ prompt: "And the renewal?" });
+    await settle();
+    expect(sent(1)).toMatchObject({ provider: "mock" });
+    expect(sent(1)).not.toHaveProperty("model");
+    ctx.feed("run-2").push([1, completed]);
+    await second;
+
+    // Copilot's default model: none is sent.
+    runner = { provider: "copilot" };
+    const third = ctx.store.getState().send({ prompt: "And the notices?" });
+    await settle();
+    expect(sent(2)).toMatchObject({ provider: "copilot" });
+    expect(sent(2)).not.toHaveProperty("model");
+    ctx.feed("run-3").push([1, completed]);
+    await third;
   });
 
   it("a createRun failure fails the run with its correlation id", async () => {
@@ -446,8 +530,8 @@ describe("thread store", () => {
     ctx.api.createRun.mockRejectedValueOnce(
       new CounselError({
         kind: "api",
-        userMessageKey: "run.failed.rate_limited",
-        debug: { status: 429, code: "rate_limited", correlationId: "corr-3" },
+        userMessageKey: "run.failed.server_error",
+        debug: { status: 500, code: "server_error", correlationId: "corr-3" },
       }),
     );
 
@@ -489,7 +573,7 @@ describe("thread store", () => {
         debug: { status: 401, code: "unauthenticated", correlationId: "corr-401" },
       }),
     ],
-    ["can't reach the agent", new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" })],
+    ["can't reach the agent", new CounselError({ kind: "network", userMessageKey: "run.failed.generic" })],
   ])("a createRun that %s fails the run as service lost", async (_, error) => {
     const ctx = setupThread();
     ctx.api.createRun.mockRejectedValueOnce(error);
@@ -505,7 +589,7 @@ describe("thread store", () => {
     const { done } = await startStreaming(ctx);
 
     ctx.feed().push([1, delta("Part")]);
-    ctx.feed().fail(new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }));
+    ctx.feed().fail(new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }));
     await done;
 
     expect(ctx.run()).toMatchObject({ status: "failed", answer: "Part", error: { key: "run.serviceLost" } });
@@ -515,7 +599,7 @@ describe("thread store", () => {
   it("a new run clears service lost", async () => {
     const ctx = setupThread();
     ctx.api.createRun.mockRejectedValueOnce(
-      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+      new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }),
     );
     await ctx.store.getState().send({ prompt: "What is the term?" });
     expect(ctx.store.getState().serviceLost).toBe(true);
@@ -530,7 +614,7 @@ describe("thread store", () => {
   it("service lost outlasts New thread; serviceRestored clears it and keeps the runs", async () => {
     const ctx = setupThread();
     ctx.api.createRun.mockRejectedValueOnce(
-      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+      new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }),
     );
     await ctx.store.getState().send({ prompt: "What is the term?" });
     expect(ctx.store.getState().serviceLost).toBe(true);
@@ -539,7 +623,7 @@ describe("thread store", () => {
     expect(ctx.store.getState()).toMatchObject({ serviceLost: false, runs: [{ prompt: "What is the term?" }] });
 
     ctx.api.createRun.mockRejectedValueOnce(
-      new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" }),
+      new CounselError({ kind: "network", userMessageKey: "run.failed.generic" }),
     );
     await ctx.store.getState().send({ prompt: "Again?" });
     ctx.store.getState().newThread();
@@ -932,7 +1016,7 @@ describe("clarifying questions", () => {
   it.each([
     ["the service fails", refusal(500, "server_error")],
     ["the service refuses the answer (400)", refusal(400, "protocol_error")],
-    ["the service can't be reached", new CounselError({ kind: "network", userMessageKey: "run.failed.unavailable" })],
+    ["the service can't be reached", new CounselError({ kind: "network", userMessageKey: "run.failed.generic" })],
   ])("a failed answer reopens the question and says so (%s)", async (_, error) => {
     const ctx = await asking();
     ctx.api.answerQuestion.mockRejectedValueOnce(error);
