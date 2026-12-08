@@ -231,12 +231,10 @@ The safety properties that follow from it:
 - **Locked-down model runtime.** M4's gate is a spike that runs the GitHub Copilot SDK with a GitHub token under
   lockdown: the session may offer only Counsel's two tools, a permission handler approves nothing else, and none of
   the run's data may land outside a temporary root. It passed on 2026-12-08.
-- **Decisions on the record.** 24 architecture decision records, a tradeoffs index giving what each choice costs if
-  it's wrong, and a progress log with test counts and the manual-check scripts. Lint forbids `eval`, `new Function`,
-  `innerHTML` and `dangerouslySetInnerHTML`.
-- **How it was built.** Design first, then a written plan per milestone, implemented with AI coding agents (Claude
-  Opus 5.5): every task test-driven and code-reviewed before the next one started, a whole-branch review before
-  each merge, and the checks in real Word run by hand.
+- **Secure by lint.** ESLint with type-checked rules forbids `eval`, `new Function`, `innerHTML` and
+  `dangerouslySetInnerHTML`.
+- **How it was built.** Implemented with AI coding agents (Claude Opus 5.5), every change test-driven and
+  code-reviewed before merge, and the checks in real Word run by hand.
 
 ## Getting started
 
@@ -303,7 +301,7 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 │   └── e2e/              Playwright tests on the fake host
 ├── probe/                Office.js platform probe (M0, throwaway)
 ├── scripts/              sample .docx generator
-└── docs/                 decisions, tradeoffs, progress, development guide, screenshots
+└── docs/                 development guide, screenshots
 ```
 
 ## Roadmap
@@ -320,7 +318,7 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 
 ## Documentation
 
-- [Development guide](docs/development.md)
+- [Development guide](docs/development.md): demo scripts for each agent, certificates, saved threads, mock scenarios
 - [Platform probe](probe/README.md): the Office.js checks run in real Word and Outlook before building
 
 ## License

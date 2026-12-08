@@ -3,7 +3,7 @@
 A **throwaway developer tool, not product code.** It's a small Office Add-in for Word and Outlook that
 runs about 35 automated checks ("probes") against the real Office APIs on Windows, Mac and the web. Each
 check records what actually happens, and the results are saved as JSON and combined into one markdown
-table. The Counsel add-in design depends on these answers.
+table. The Counsel add-in's design depends on these answers.
 
 Nothing here is reused in the product. Keep it around so you can rerun it after Office updates.
 

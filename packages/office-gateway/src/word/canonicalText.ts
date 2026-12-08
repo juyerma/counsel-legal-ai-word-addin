@@ -11,7 +11,8 @@ export function withoutParagraphMark(text: string): string {
 
 /**
  * Queues the read of a paragraph's canonical text and returns a reader to call after the next sync.
- * WordApi 1.7+: `getText` without hidden text or text marked as deleted. Below 1.7: `Paragraph.text`. Without the paragraph mark either way.
+ * WordApi 1.7+: `getText` without hidden text or text marked as deleted. Below 1.7: `Paragraph.text`. Without the
+ * paragraph mark either way.
  */
 export function queueCanonicalText(paragraph: Word.Paragraph, caps: Capabilities): () => string {
   if (caps.word?.getTextOptions) {
