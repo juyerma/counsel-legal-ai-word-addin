@@ -382,6 +382,34 @@ describe("runs join threads", () => {
     ]);
   });
 
+  it("the run's history reaches the runner context", async () => {
+    await start();
+    const seen: RunContext[] = [];
+    script = (ctx) => {
+      seen.push(ctx);
+      ctx.emit({ type: "answer.delta", text: `Answer ${seen.length}` });
+      return Promise.resolve();
+    };
+    const first = await created(await post("/v1/runs", startRequest));
+    const saved = await vi.waitFor(
+      async () => {
+        const thread = await getThread(first.threadId);
+        if (thread.runs[0]?.status !== "completed") throw new Error("not saved yet");
+        return thread.runs;
+      },
+      { timeout: 3_000, interval: 10 },
+    );
+    expect(saved[0]?.answer).toBe("Answer 1");
+
+    const second = await created(
+      await post("/v1/runs", { ...startRequest, threadId: first.threadId, prompt: "And who pays?" }),
+    );
+    await vi.waitFor(() => expect(seen).toHaveLength(2));
+    expect(seen[0]?.history).toEqual([]);
+    expect(seen[1]?.runId).toBe(second.runId);
+    expect(seen[1]?.history).toEqual(saved);
+  });
+
   it("an unknown threadId is 404 thread_not_found and starts no run", async () => {
     await start();
     const ran = vi.fn();

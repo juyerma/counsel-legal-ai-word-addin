@@ -165,6 +165,8 @@ export function registerRunRoutes(
           })
         : await threads.get(runRequest.threadId);
     if (thread === undefined) return sendApiError(reply, 404, "thread_not_found", "Thread not found");
+    // Copied before this run is added, so it holds only the earlier runs.
+    const history = [...thread.runs];
     // The run exists only once its record is saved, so its pane-disconnect clock doesn't count the thread writes.
     const runId = randomUUID();
     if (!(await threads.addRun(thread.id, newRunRecord(runId, runRequest, agent, sources)))) {
@@ -203,6 +205,7 @@ export function registerRunRoutes(
       request: runRequest,
       agent,
       sources,
+      history,
       library,
       snapshot,
       scenario,

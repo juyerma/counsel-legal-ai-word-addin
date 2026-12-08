@@ -1,5 +1,11 @@
 import path from "node:path";
-import { RunEvent, type AnswerRequest, type QuestionAnswer, type WordSnapshot } from "@counsel/shared";
+import {
+  RunEvent,
+  type AnswerRequest,
+  type QuestionAnswer,
+  type ThreadRunRecord,
+  type WordSnapshot,
+} from "@counsel/shared";
 import type { AgentDefinition } from "../../src/catalog/agentCatalog";
 import { packageDir } from "../../src/config";
 import { loadLibrary, type LibraryDocument } from "../../src/library/library";
@@ -39,6 +45,7 @@ export function harness(
     matterId?: string;
     agent?: AgentDefinition;
     sources?: LibraryDocument[];
+    history?: ThreadRunRecord[];
     answers?: Record<string, QuestionAnswer>;
     onEvent?: (event: RunEvent, abort: () => void) => void;
   } = {},
@@ -74,6 +81,7 @@ export function harness(
     request,
     agent: opts.agent,
     sources,
+    history: opts.history ?? [],
     library,
     snapshot: createSnapshotIndex(request.snapshot),
     scenario: opts.scenario,

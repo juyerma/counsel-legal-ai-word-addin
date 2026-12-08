@@ -1,4 +1,11 @@
-import type { ApiErrorCode, ProviderId, QuestionAnswer, RunEvent, StartRunRequest } from "@counsel/shared";
+import type {
+  ApiErrorCode,
+  ProviderId,
+  QuestionAnswer,
+  RunEvent,
+  StartRunRequest,
+  ThreadRunRecord,
+} from "@counsel/shared";
 import type { AgentDefinition } from "../catalog/agentCatalog";
 import type { Library, LibraryDocument } from "../library/library";
 import type { QuestionSpec } from "../runs/questions";
@@ -16,6 +23,8 @@ export interface RunContext {
   agent?: AgentDefinition;
   /** The Library documents `request.sourceIds` names, in that order. */
   sources: LibraryDocument[];
+  /** The thread's earlier runs, oldest first, as saved when this run started; empty for a new thread. */
+  history: ThreadRunRecord[];
   library: Library;
   /** `request.snapshot`, indexed by pid. */
   snapshot: SnapshotIndex;
