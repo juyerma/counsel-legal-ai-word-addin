@@ -9,10 +9,12 @@ import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir, type AgentConfig } from "../src/config";
 import { buildEditSuggestion, buildFlagSuggestion } from "../src/edits/suggestionBuilder";
 import { loadLibrary, type Library, type LibraryDocument } from "../src/library/library";
+import { createModelCatalog, type ModelCatalog } from "../src/runner/copilot/models";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext } from "../src/runner/types";
 import type { QuestionSpec } from "../src/runs/questions";
 import type { ThreadStore } from "../src/threads/threadStore";
+import { fakeCopilotSdk } from "./helpers/fakeCopilotSdk";
 import { testAuth } from "./helpers/githubAuth";
 import { paragraph, snapshotOf, startRequest as makeStartRequest } from "./helpers/snapshots";
 import { tempThreads, type TempThreads } from "./helpers/threads";
@@ -28,9 +30,12 @@ const startRequest = makeStartRequest({
   snapshot: snapshotOf([paragraph("p1", 0, paragraphText, { listString: "1.", listLevel: 0 })]),
 });
 
-/** Each test sets the script the registered `mock` runner runs. */
+/** Each test sets the script the registered `mock` and `copilot` runners run. */
 let script: (ctx: RunContext) => Promise<void> = () => Promise.resolve();
 const runner: AgentRunner = { run: (ctx) => script(ctx) };
+const noModels: ModelCatalog = { list: () => Promise.resolve([]) };
+/** The Copilot models the next app lists; none unless a test sets them. */
+let copilotModels: ModelCatalog = noModels;
 
 let app: FastifyInstance | undefined;
 let threads: TempThreads | undefined;
@@ -44,6 +49,7 @@ afterEach(async () => {
   threads?.remove();
   threads = undefined;
   script = () => Promise.resolve();
+  copilotModels = noModels;
 });
 
 async function start(
@@ -57,7 +63,8 @@ async function start(
     config: loadConfig({}, { heartbeatMs: 60_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
     auth: testAuth(),
-    runners: createRunnerRegistry({ mock: runner }),
+    copilotModels,
+    runners: createRunnerRegistry({ mock: runner, copilot: runner }),
     catalog,
     library: lib,
     threads: wrapThreads(threads.store),
@@ -280,6 +287,51 @@ describe("POST /v1/runs", () => {
       id: 1,
       event: { type: "run.started", runId, provider: "mock" },
     });
+  });
+
+  it("an unknown model is refused before a run starts", async () => {
+    copilotModels = { list: () => Promise.resolve([{ id: "gpt-5", name: "GPT-5" }]) };
+    await start({ defaultProvider: "copilot" });
+    const seen: RunContext[] = [];
+    script = (ctx) => {
+      seen.push(ctx);
+      return Promise.resolve();
+    };
+
+    for (const request of [{ model: "gpt-0" }, { provider: "copilot", model: "gpt-0" }]) {
+      const res = await post("/v1/runs", { ...startRequest, ...request });
+      expect((await expectApiError(res, 400, "protocol_error")).message).toBe("Unknown model");
+    }
+    expect(fs.readdirSync(threads?.dir ?? "")).toEqual([]);
+    expect(seen).toEqual([]);
+
+    await createRun({}, { ...startRequest, model: "gpt-5" });
+    await createRun({}, { ...startRequest, provider: "mock", model: "gpt-0" });
+    await vi.waitFor(() => expect(seen.map((ctx) => ctx.request.model)).toEqual(["gpt-5", "gpt-0"]));
+  });
+
+  it("a failing model list still lets runs use the default", async () => {
+    const tmpParent = fs.mkdtempSync(path.join(packageDir, "test", ".tmp-models-"));
+    cleanups.push(() => fs.rmSync(tmpParent, { recursive: true, force: true }));
+    const warnings: Record<string, unknown>[] = [];
+    copilotModels = createModelCatalog({
+      sdk: fakeCopilotSdk({ failAt: "start" }).sdk,
+      auth: testAuth({ envToken: "ghu_test" }),
+      tmpParent,
+      log: { info: () => undefined, warn: (details) => warnings.push(details) },
+    });
+    await start();
+    const seen: RunContext[] = [];
+    script = (ctx) => {
+      seen.push(ctx);
+      return Promise.resolve();
+    };
+
+    await createRun({}, { ...startRequest, provider: "copilot" });
+    await createRun({}, { ...startRequest, provider: "copilot", model: "gpt-5" });
+
+    await vi.waitFor(() => expect(seen.map((ctx) => ctx.request.model)).toEqual([undefined, "gpt-5"]));
+    expect(warnings).toEqual([{ errorType: "runtime_start" }]);
   });
 
   it("a 3 MB snapshot is accepted", async () => {

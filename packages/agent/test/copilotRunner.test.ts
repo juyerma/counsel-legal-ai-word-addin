@@ -626,6 +626,7 @@ describe("the Copilot runner", () => {
       config: loadConfig({}, { port: 0, devTokenFile: path.join(files, "dev-token"), threadsDir: files }),
       runners: createRunnerRegistry({}),
       auth: testAuth(),
+      copilotModels: { list: () => Promise.resolve([]) },
       catalog,
       library,
       copilotTmpParent: tmp,

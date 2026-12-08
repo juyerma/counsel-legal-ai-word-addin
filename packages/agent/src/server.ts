@@ -8,6 +8,7 @@ import { loadAgentCatalog } from "./catalog/agentCatalog";
 import { loadConfig, packageDir } from "./config";
 import { loadLibrary } from "./library/library";
 import { createCopilotRunner } from "./runner/copilot/copilotRunner";
+import { createModelCatalog } from "./runner/copilot/models";
 import { loadLegalCore } from "./runner/copilot/prompt";
 import { createCopilotSdk } from "./runner/copilot/sdk";
 import { createMockRunner } from "./runner/mock/mockRunner";
@@ -27,12 +28,24 @@ const auth = createGitHubAuth({
   envToken,
   log: { warn: (details, message) => agent.app.log.warn(details, message) },
 });
-// Each Copilot run gets a root of its own under the system's temporary directory.
+// Each Copilot run, and each listing of its models, gets a root of its own under the system's temporary directory.
 const copilotTmpParent = os.tmpdir();
+const copilotSdk = createCopilotSdk();
+// Logs through the agent's logger, as the sign-in does: only routes list the models, once the agent is listening.
+const copilotModels = createModelCatalog({
+  sdk: copilotSdk,
+  auth,
+  tmpParent: copilotTmpParent,
+  defaultModel: config.providers.copilot.model,
+  log: {
+    info: (details, message) => agent.app.log.info(details, message),
+    warn: (details, message) => agent.app.log.warn(details, message),
+  },
+});
 const runners = createRunnerRegistry({
   mock: createMockRunner(),
   copilot: createCopilotRunner({
-    sdk: createCopilotSdk(),
+    sdk: copilotSdk,
     auth,
     legalCore: await loadLegalCore(),
     tmpParent: copilotTmpParent,
@@ -48,6 +61,7 @@ const agent = await startAgent({
   config,
   runners,
   auth,
+  copilotModels,
   catalog,
   library,
   copilotTmpParent,

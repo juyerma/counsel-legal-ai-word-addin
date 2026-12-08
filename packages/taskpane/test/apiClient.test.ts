@@ -360,6 +360,22 @@ describe("requests", () => {
     expect(error.kind).toBe("protocol");
   });
 
+  it("getProviders gets each provider's models by id and name, and rejects bare model names", async () => {
+    const providers = {
+      default: "copilot",
+      providers: [
+        { id: "mock", available: true, models: [] },
+        { id: "copilot", available: true, models: [{ id: "gpt-5", name: "GPT-5" }] },
+      ],
+    };
+    const bareNames = { default: "copilot", providers: [{ id: "copilot", available: true, models: ["gpt-5"] }] };
+    const { fetchImpl, calls } = mockFetch([() => Response.json(providers), () => Response.json(bareNames)]);
+
+    expect(await client(fetchImpl).getProviders()).toEqual(providers);
+    expect(calls[0]?.url).toBe("/api/v1/providers");
+    expect((await rejection(client(fetchImpl).getProviders())).kind).toBe("protocol");
+  });
+
   it("an ApiError response → api CounselError with message key and correlation id", async () => {
     const body = { code: "unauthenticated", message: "Missing or invalid token", correlationId: "req-7" };
     const { fetchImpl } = mockFetch([() => Response.json(body, { status: 401, headers: { "x-correlation-id": "req-7" } })]);

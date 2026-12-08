@@ -1,5 +1,7 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
 import {
   AgentsResponse,
   ApiError,
@@ -19,15 +21,19 @@ import { createMemoryStore } from "../src/auth/secretStore";
 import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { loadLibrary } from "../src/library/library";
+import { createModelCatalog, type ModelCatalog } from "../src/runner/copilot/models";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunnerRegistry } from "../src/runner/types";
+import { fakeCopilotSdk } from "./helpers/fakeCopilotSdk";
 import { DEVICE_CODE, fakeOAuth, LOGIN, testAuth, tokens, USER_CODE } from "./helpers/githubAuth";
 import { tempThreads, type TempThreads } from "./helpers/threads";
 
+const testDir = path.dirname(fileURLToPath(import.meta.url));
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
 const runner: AgentRunner = { run: () => Promise.resolve() };
 const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
 const library = loadLibrary(path.join(packageDir, "library"));
+const noModels: ModelCatalog = { list: () => Promise.resolve([]) };
 
 let app: FastifyInstance | undefined;
 let threads: TempThreads | undefined;
@@ -38,6 +44,7 @@ function makeApp(
   env: NodeJS.ProcessEnv = {},
   runners: RunnerRegistry = createRunnerRegistry({ mock: runner }),
   signIn: GitHubAuth = testAuth({ envToken: loadConfig(env).github.envToken }),
+  copilotModels: ModelCatalog = noModels,
 ): FastifyInstance {
   threads = tempThreads();
   github = signIn;
@@ -46,6 +53,7 @@ function makeApp(
     token: TOKEN,
     runners,
     auth: signIn,
+    copilotModels,
     catalog,
     library,
     threads: threads.store,
@@ -181,7 +189,7 @@ describe("GET /v1/providers", () => {
       providers: [
         { id: "mock", available: true, models: [] },
         { id: "copilot", available: false, models: [] },
-        { id: "anthropic", available: false, models: ["claude-test"] },
+        { id: "anthropic", available: false, models: [{ id: "claude-test", name: "claude-test" }] },
         { id: "openai", available: false, models: [] },
       ],
     });
@@ -197,7 +205,7 @@ describe("GET /v1/providers", () => {
       providers: [
         { id: "mock", available: false, models: [] },
         { id: "copilot", available: false, models: [] },
-        { id: "anthropic", available: true, models: ["claude-test"] },
+        { id: "anthropic", available: true, models: [{ id: "claude-test", name: "claude-test" }] },
         { id: "openai", available: false, models: [] },
       ],
     });
@@ -211,9 +219,59 @@ describe("GET /v1/providers", () => {
   ])("providers reports copilot available only when signed in: %s", async (_name, env, saved, registered, ready) => {
     const runners = createRunnerRegistry(registered ? { mock: runner, copilot: runner } : { mock: runner });
     const signIn = testAuth({ envToken: env.GITHUB_TOKEN, store: createMemoryStore(saved) });
-    const res = await makeApp(env, runners, signIn).inject({ method: "GET", url: "/v1/providers", headers: auth });
+    const list = vi.fn(() => Promise.resolve([{ id: "gpt-5", name: "GPT-5" }]));
+    const res = await makeApp(env, runners, signIn, { list }).inject({
+      method: "GET",
+      url: "/v1/providers",
+      headers: auth,
+    });
     const copilot = ProvidersResponse.parse(res.json()).providers.find((provider) => provider.id === "copilot");
-    expect(copilot).toEqual({ id: "copilot", available: ready, models: [] });
+    expect(copilot).toEqual({ id: "copilot", available: ready, models: ready ? [{ id: "gpt-5", name: "GPT-5" }] : [] });
+    expect(list).toHaveBeenCalledTimes(ready ? 1 : 0);
+  });
+
+  it("copilot lists the account's models, cached, and the env default", async () => {
+    const tmpParent = await fs.mkdtemp(path.join(testDir, ".tmp-models-"));
+    try {
+      const env = { GITHUB_TOKEN: "ghp_test", COUNSEL_COPILOT_MODEL: "o3-firm" };
+      const config = loadConfig(env);
+      const signIn = testAuth({ envToken: config.github.envToken });
+      const fake = fakeCopilotSdk({
+        models: [
+          { id: "gpt-5", name: "GPT-5", maxPromptTokens: 128_000 },
+          { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
+        ],
+      });
+      const copilotModels = createModelCatalog({
+        sdk: fake.sdk,
+        auth: signIn,
+        tmpParent,
+        defaultModel: config.providers.copilot.model,
+        log: { info: () => undefined, warn: () => undefined },
+      });
+      const a = makeApp(env, createRunnerRegistry({ mock: runner, copilot: runner }), signIn, copilotModels);
+
+      const listed: unknown[] = [];
+      for (let call = 0; call < 2; call += 1) {
+        const res = await a.inject({ method: "GET", url: "/v1/providers", headers: auth });
+        expect(res.body).not.toContain("ghp_test");
+        listed.push(ProvidersResponse.parse(res.json()).providers.find((provider) => provider.id === "copilot"));
+      }
+
+      const copilot = {
+        id: "copilot",
+        available: true,
+        models: [
+          { id: "gpt-5", name: "GPT-5" },
+          { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
+          { id: "o3-firm", name: "o3-firm" },
+        ],
+      };
+      expect(listed).toEqual([copilot, copilot]);
+      expect(fake.starts.map((start) => start.token)).toEqual(["ghp_test"]);
+    } finally {
+      await fs.rm(tmpParent, { recursive: true, force: true });
+    }
   });
 });
 
@@ -278,6 +336,7 @@ describe("GitHub sign-in routes", () => {
       token: TOKEN,
       runners: createRunnerRegistry({ mock: runner }),
       auth: signIn,
+      copilotModels: noModels,
       catalog,
       library,
       threads: threads.store,
@@ -378,6 +437,7 @@ describe("Library routes", () => {
       token: TOKEN,
       runners: createRunnerRegistry({ mock: runner }),
       auth: testAuth(),
+      copilotModels: noModels,
       catalog,
       library,
       threads: threads.store,

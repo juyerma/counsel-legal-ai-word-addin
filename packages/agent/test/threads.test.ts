@@ -57,6 +57,7 @@ function makeApp(logger?: FastifyServerOptions["logger"]): FastifyInstance {
     config: loadConfig({}),
     token: TOKEN,
     auth: testAuth(),
+    copilotModels: { list: () => Promise.resolve([]) },
     runners: createRunnerRegistry({ mock: createMockRunner(NO_DELAYS) }),
     catalog,
     library,

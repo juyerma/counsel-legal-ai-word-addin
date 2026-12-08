@@ -428,8 +428,8 @@ export function savedThread(runs: ThreadRunRecord[], init: Partial<Thread> = {})
 
 /**
  * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`, in the saved thread
- * `THREAD_ID`. It lists `agents` (the conformer by default), and no matters, Library documents or saved threads; it
- * accepts every suggestion status.
+ * `THREAD_ID`. It lists `agents` (the conformer by default), the mock and a signed-in Copilot with one model, and no
+ * matters, Library documents or saved threads; it accepts every suggestion status.
  */
 export function fakeService(agents: AgentInfo[] = [conformer]) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
@@ -447,7 +447,15 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     streamEvents: vi.fn<ApiClient["streamEvents"]>((runId, { signal }) => feed(runId).iterate(signal)),
     cancelRun: vi.fn<ApiClient["cancelRun"]>(() => Promise.resolve()),
     answerQuestion: vi.fn<ApiClient["answerQuestion"]>(() => Promise.resolve()),
-    getProviders: vi.fn<ApiClient["getProviders"]>(() => Promise.reject(new Error("unused"))),
+    getProviders: vi.fn<ApiClient["getProviders"]>(() =>
+      Promise.resolve({
+        default: "mock",
+        providers: [
+          { id: "mock", available: true, models: [] },
+          { id: "copilot", available: true, models: [{ id: "gpt-5", name: "GPT-5" }] },
+        ],
+      }),
+    ),
     getAgents: vi.fn<ApiClient["getAgents"]>(() => Promise.resolve({ agents })),
     getMatters: vi.fn<ApiClient["getMatters"]>(() => Promise.resolve({ matters: [] })),
     searchLibrary: vi.fn<ApiClient["searchLibrary"]>(() => Promise.resolve({ results: [] })),

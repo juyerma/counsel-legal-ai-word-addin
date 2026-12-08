@@ -11,6 +11,7 @@ import { registerLibraryRoutes } from "./routes/library";
 import { registerProviderRoutes } from "./routes/providers";
 import { registerThreadRoutes } from "./routes/threads";
 import { registerRunRoutes } from "./runs/routes";
+import type { ModelCatalog } from "./runner/copilot/models";
 import type { RunnerRegistry } from "./runner/types";
 import type { ThreadStore } from "./threads/threadStore";
 
@@ -20,6 +21,8 @@ export interface AppDeps {
   runners: RunnerRegistry;
   /** The GitHub sign-in Copilot runs with. */
   auth: GitHubAuth;
+  /** The Copilot models runs may name. */
+  copilotModels: ModelCatalog;
   catalog: AgentCatalog;
   library: Library;
   /** Where runs are saved as threads. */

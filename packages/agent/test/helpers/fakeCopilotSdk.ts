@@ -4,6 +4,7 @@ import type {
   CopilotSdk,
   CopilotSessionPort,
   CopilotStartOptions,
+  ModelSummary,
   StopOutcome,
 } from "../../src/runner/copilot/sdk";
 
@@ -37,7 +38,7 @@ export interface FakeCopilot {
   /** What each `start` was given. */
   readonly starts: CopilotStartOptions[];
   readonly sessions: FakeSession[];
-  /** The calls made on the SDK, in order: start, createSession, send, abort, disconnect, stop. */
+  /** The calls made on the SDK (start, createSession, send, abort, disconnect, listModels, stop), in order. */
   readonly calls: string[];
   /** Resolves once every turn started so far has finished its script; rejects if one threw. */
   turns(): Promise<void>;
@@ -46,12 +47,14 @@ export interface FakeCopilot {
 }
 
 /** A call the fake can fail (reject) or hang (never settle, unless released). */
-export type FakeCall = "start" | "session" | "abort" | "disconnect";
+export type FakeCall = "start" | "session" | "list" | "abort" | "disconnect";
 
 export interface FakeCopilotOptions {
   turn?: Turn;
   failAt?: FakeCall;
   hang?: FakeCall;
+  /** What `listModels` returns; none unless set. */
+  models?: ModelSummary[];
   /** What `stop` reports; "stopped" unless set. */
   stopOutcome?: StopOutcome;
 }
@@ -130,7 +133,10 @@ export function fakeCopilotSdk(opts: FakeCopilotOptions = {}): FakeCopilot {
       calls.push("createSession");
       return settle("session", createSession(options));
     },
-    listModels: () => Promise.resolve([]),
+    listModels() {
+      calls.push("listModels");
+      return settle("list", opts.models ?? []);
+    },
     stop() {
       calls.push("stop");
       return Promise.resolve(opts.stopOutcome ?? "stopped");

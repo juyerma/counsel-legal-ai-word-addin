@@ -14,6 +14,7 @@ import type { AgentCatalog, AgentDefinition } from "../catalog/agentCatalog";
 import type { AgentConfig } from "../config";
 import { sendApiError } from "../http/apiError";
 import type { Library, LibraryDocument } from "../library/library";
+import type { ModelCatalog } from "../runner/copilot/models";
 import type { AgentRunner, RunContext, RunnerRegistry } from "../runner/types";
 import { recordRun, type RunRecording } from "../threads/recorder";
 import type { ThreadStore } from "../threads/threadStore";
@@ -126,11 +127,24 @@ function streamEvents(run: Run, lastEventId: number, reply: FastifyReply, heartb
   if (res.destroyed) cleanup();
 }
 
+/** A Copilot run may name only a model Copilot lists; when it lists none, any model is left to the runtime to judge. */
+async function isKnownModel(copilotModels: ModelCatalog, model: string): Promise<boolean> {
+  const models = await copilotModels.list();
+  return models.length === 0 || models.some((listed) => listed.id === model);
+}
+
 export function registerRunRoutes(
   app: FastifyInstance,
-  deps: { config: AgentConfig; runners: RunnerRegistry; catalog: AgentCatalog; library: Library; threads: ThreadStore },
+  deps: {
+    config: AgentConfig;
+    runners: RunnerRegistry;
+    copilotModels: ModelCatalog;
+    catalog: AgentCatalog;
+    library: Library;
+    threads: ThreadStore;
+  },
 ): void {
-  const { config, runners, catalog, library, threads } = deps;
+  const { config, runners, copilotModels, catalog, library, threads } = deps;
   const store = createRunStore(config, app.log);
   /** Each run's thread recording, by run id, until it has written the run's final state. */
   const recordings = new Map<string, RunRecording>();
@@ -160,6 +174,11 @@ export function registerRunRoutes(
     const provider = runRequest.provider ?? config.defaultProvider;
     const runner = runners.get(provider);
     if (runner === undefined) return sendApiError(reply, 400, "provider_unavailable", "Provider is not available");
+    // Checked before the thread is created or the run recorded, so a refused model leaves nothing behind.
+    const { model } = runRequest;
+    if (provider === "copilot" && model !== undefined && !(await isKnownModel(copilotModels, model))) {
+      return sendApiError(reply, 400, "protocol_error", "Unknown model");
+    }
 
     const thread =
       runRequest.threadId === undefined

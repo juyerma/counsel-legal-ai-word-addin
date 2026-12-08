@@ -49,6 +49,7 @@ function start(
     config: loadConfig({}, { port, devTokenFile: tokenFile, threadsDir }),
     runners,
     auth,
+    copilotModels: { list: () => Promise.resolve([]) },
     catalog,
     library,
   });

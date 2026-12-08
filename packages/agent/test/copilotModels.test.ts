@@ -1,0 +1,207 @@
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createModelCatalog, type ModelCatalogDeps } from "../src/runner/copilot/models";
+import type { ModelSummary } from "../src/runner/copilot/sdk";
+import { fakeCopilotSdk, type FakeCopilot, type FakeCopilotOptions } from "./helpers/fakeCopilotSdk";
+
+const testDir = path.dirname(fileURLToPath(import.meta.url));
+
+const TOKEN = "ghu_counsel-test-token";
+const CREDENTIALS = ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+const MODELS: ModelSummary[] = [
+  { id: "gpt-5", name: "GPT-5", maxPromptTokens: 128_000 },
+  { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
+];
+const LISTED = [
+  { id: "gpt-5", name: "GPT-5" },
+  { id: "claude-sonnet-4.5", name: "Claude Sonnet 4.5" },
+];
+const TEN_MINUTES = 10 * 60_000;
+
+/** Only timers are faked: files and I/O stay real. */
+const FAKE_CLOCK: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout"] };
+
+let parent: string;
+
+beforeEach(async () => {
+  parent = await fs.mkdtemp(path.join(testDir, ".tmp-models-"));
+});
+
+afterEach(async () => {
+  vi.useRealTimers();
+  vi.unstubAllEnvs();
+  await fs.rm(parent, { recursive: true, force: true });
+});
+
+type LogLine = { level: "info" | "warn"; details: Record<string, unknown>; message: string };
+
+/** A sign-in whose token is `current`, or none while that is undefined. */
+function signIn(current: string | undefined): { current: string | undefined } & ModelCatalogDeps["auth"] {
+  const auth = {
+    current,
+    token: () => Promise.resolve(auth.current === undefined ? undefined : { token: auth.current }),
+  };
+  return auth;
+}
+
+function catalogOn(fake: FakeCopilot, deps: Partial<ModelCatalogDeps> = {}) {
+  const logs: LogLine[] = [];
+  const catalog = createModelCatalog({
+    sdk: fake.sdk,
+    auth: signIn(TOKEN),
+    tmpParent: parent,
+    log: {
+      info: (details, message) => logs.push({ level: "info", details, message }),
+      warn: (details, message) => logs.push({ level: "warn", details, message }),
+    },
+    ...deps,
+  });
+  return { catalog, logs };
+}
+
+/** The listing roots left under `parent`. */
+const roots = (): Promise<string[]> => fs.readdir(parent);
+
+/** Waits, a turn of the event loop at a time, until `condition` holds. */
+async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  for (let turn = 0; turn < 1_000; turn += 1) {
+    if (await condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("the condition never held");
+}
+
+describe("the Copilot model catalog", () => {
+  test("lists the account's models with a locked-down runtime, then stops it and deletes its root", async () => {
+    for (const name of CREDENTIALS) vi.stubEnv(name, `${name.toLowerCase()}-from-the-shell`);
+    vi.stubEnv("COPILOT_HOME", path.join(parent, "shell-copilot-home"));
+    const fake = fakeCopilotSdk({ models: MODELS });
+    const { catalog, logs } = catalogOn(fake);
+
+    expect(await catalog.list()).toEqual(LISTED);
+
+    const [start] = fake.starts;
+    expect(fake.starts).toHaveLength(1);
+    expect(start?.token).toBe(TOKEN);
+    expect(path.dirname(start?.baseDirectory ?? "")).toBe(await fs.realpath(parent));
+    expect(path.basename(start?.baseDirectory ?? "")).toMatch(/^counsel-copilot-/);
+    for (const name of [...CREDENTIALS, "COPILOT_HOME"]) expect(start?.env).not.toHaveProperty(name);
+    expect(start?.env?.COPILOT_TELEMETRY_DISABLED).toBe("true");
+    await until(async () => fake.calls.includes("stop") && (await roots()).length === 0);
+    expect(fake.calls).toEqual(["start", "listModels", "stop"]);
+    const details = { models: 2, durationMs: expect.any(Number) as number };
+    expect(logs).toEqual([{ level: "info", details, message: "Copilot models listed" }]);
+  });
+
+  test("the list is kept ten minutes for each token, with the configured default added once", async () => {
+    let now = 1_000_000;
+    const auth = signIn(TOKEN);
+    const fake = fakeCopilotSdk({ models: MODELS });
+    const { catalog } = catalogOn(fake, { auth, defaultModel: "o3-firm", now: () => now });
+    const withDefault = [...LISTED, { id: "o3-firm", name: "o3-firm" }];
+
+    expect(await catalog.list()).toEqual(withDefault);
+    now += TEN_MINUTES - 1;
+    expect(await catalog.list()).toEqual(withDefault);
+    expect(fake.starts).toHaveLength(1);
+
+    now += 1;
+    expect(await catalog.list()).toEqual(withDefault);
+    expect(fake.starts).toHaveLength(2);
+
+    auth.current = "ghu_another-account";
+    expect(await catalog.list()).toEqual(withDefault);
+    expect(fake.starts.map((start) => start.token)).toEqual([TOKEN, TOKEN, "ghu_another-account"]);
+
+    const listed = catalogOn(fakeCopilotSdk({ models: MODELS }), { defaultModel: "gpt-5" }).catalog;
+    expect(await listed.list()).toEqual(LISTED);
+  });
+
+  test("calls made while a listing is under way share it", async () => {
+    const fake = fakeCopilotSdk({ models: MODELS, hang: "list" });
+    const { catalog } = catalogOn(fake);
+
+    const first = catalog.list();
+    await until(() => fake.calls.includes("listModels"));
+    const second = catalog.list();
+    fake.release();
+
+    expect(await Promise.all([first, second])).toEqual([LISTED, LISTED]);
+    expect(fake.starts).toHaveLength(1);
+  });
+
+  test("signed out, the list is empty and no runtime starts", async () => {
+    const fake = fakeCopilotSdk({ models: MODELS });
+    const { catalog, logs } = catalogOn(fake, { auth: signIn(undefined), defaultModel: "o3-firm" });
+
+    expect(await catalog.list()).toEqual([]);
+    expect(fake.calls).toEqual([]);
+    expect(await roots()).toEqual([]);
+    expect(logs).toEqual([]);
+  });
+
+  test("a listing that fails is empty, logged by type, and tried again next time", async () => {
+    const cases: [FakeCopilotOptions, string, string[]][] = [
+      [{ failAt: "start" }, "runtime_start", ["start"]],
+      [{ failAt: "list" }, "list_models", ["start", "listModels", "stop"]],
+    ];
+    for (const [opts, errorType, calls] of cases) {
+      const fake = fakeCopilotSdk({ models: MODELS, ...opts });
+      const { catalog, logs } = catalogOn(fake, { defaultModel: "o3-firm" });
+
+      expect(await catalog.list()).toEqual([]);
+      await until(async () => fake.calls.length === calls.length && (await roots()).length === 0);
+      expect(fake.calls).toEqual(calls);
+      expect(logs).toEqual([{ level: "warn", details: { errorType }, message: "Copilot models unavailable" }]);
+
+      expect(await catalog.list()).toEqual([]);
+      expect(fake.starts).toHaveLength(2);
+    }
+  });
+
+  test("a listing still going after 20 seconds is given up as empty; its runtime is stopped once up", async () => {
+    vi.useFakeTimers(FAKE_CLOCK);
+    for (const hang of ["list", "start"] as const) {
+      const fake = fakeCopilotSdk({ models: MODELS, hang });
+      const { catalog, logs } = catalogOn(fake);
+      let listed: unknown;
+      const listing = catalog.list().then((models) => (listed = models));
+      await until(() => fake.calls.includes(hang === "list" ? "listModels" : "start"));
+
+      await vi.advanceTimersByTimeAsync(19_999);
+      expect(listed).toBeUndefined();
+      await vi.advanceTimersByTimeAsync(1);
+      await listing;
+
+      expect(listed).toEqual([]);
+      const details = { errorType: "timeout" };
+      expect(logs).toEqual([{ level: "warn", details, message: "Copilot models unavailable" }]);
+      await until(async () => (await roots()).length === 0);
+      if (hang === "list") {
+        expect(fake.calls).toEqual(["start", "listModels", "stop"]);
+      } else {
+        expect(fake.calls).toEqual(["start"]);
+        fake.release();
+        await until(() => fake.calls.includes("stop"));
+        expect(fake.calls).toEqual(["start", "stop"]);
+      }
+    }
+  });
+
+  test("a runtime that won't stop is logged by step, and its root is still deleted", async () => {
+    const fake = fakeCopilotSdk({ models: MODELS, stopOutcome: "failed" });
+    const { catalog, logs } = catalogOn(fake);
+
+    expect(await catalog.list()).toEqual(LISTED);
+    await until(async () => logs.length === 3 && (await roots()).length === 0);
+    expect(logs.slice(1)).toEqual(
+      ["stop", "forceStop"].map((step) => ({
+        level: "warn",
+        details: { step },
+        message: "Copilot model listing teardown step failed",
+      })),
+    );
+  });
+});
