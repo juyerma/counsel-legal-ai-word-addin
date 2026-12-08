@@ -35,6 +35,8 @@ const doc = snapshotOf([
 ]);
 const TOOL_NAMES = ["propose_edit", "propose_paragraph", "flag", "cite", "ask_question"];
 const CREDENTIALS = ["GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN", "ANTHROPIC_API_KEY", "OPENAI_API_KEY"];
+/** Would make the SDK spawn another binary than the runtime it pins. */
+const RUNTIME_PATH = "COPILOT_CLI_PATH";
 
 const NOT_SIGNED_IN = "Copilot isn't signed in on this machine. Sign in from Settings.";
 const BUSY = "Copilot is busy right now. Try again in a minute.";
@@ -128,6 +130,7 @@ const FAKE_CLOCK: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeou
 describe("the Copilot runner", () => {
   test("the session is locked down: empty mode, exact tools, never deferred, permissions, state, telemetry, env", async () => {
     for (const name of CREDENTIALS) vi.stubEnv(name, `${name.toLowerCase()}-from-the-shell`);
+    vi.stubEnv(RUNTIME_PATH, "/elsewhere/copilot");
     vi.stubEnv("COUNSEL_PROBE", "kept");
     let workingDirectoryExisted = false;
     const fake = fakeCopilotSdk({
@@ -144,7 +147,7 @@ describe("the Copilot runner", () => {
     expect(path.dirname(root)).toBe(await fs.realpath(parent));
     expect(path.basename(root)).toMatch(/^counsel-copilot-/);
     const env: NodeJS.ProcessEnv = { ...process.env, COPILOT_TELEMETRY_DISABLED: "true" };
-    for (const name of CREDENTIALS) delete env[name];
+    for (const name of [...CREDENTIALS, RUNTIME_PATH]) delete env[name];
     expect(env.COUNSEL_PROBE).toBe("kept");
     expect(started).toEqual({ token: TOKEN, baseDirectory: root, env });
     expect(clientOptions(started)).toEqual({
