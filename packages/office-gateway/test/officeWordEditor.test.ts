@@ -1352,3 +1352,65 @@ test("a failed reject after an inserted paragraph was removed reports it restore
     ["reject_recover", true],
   ]);
 });
+
+/** Word for Mac (16.120): `getText` ends every paragraph's text with its paragraph mark (probe). */
+const MAC = { paragraphMark: "\r" } as const;
+
+test("on Mac an inserted paragraph is verified, and applying it again is a conflict, not a second copy", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], ...MAC });
+  const editor = editorFor(fake);
+  const [r] = await editor.apply([insert()]);
+  // The tracked change's text is Word's, mark included, as is what Reject this run matches it against.
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { postText: NOTICE, fingerprints: [{ type: "Added", text: `${NOTICE}\r` }] },
+  });
+  const writes = fake.log.writes;
+  expect(await editor.apply([insert()])).toEqual([{ suggestionId: "i1", status: "conflict" }]);
+  expect(fake.log.writes).toBe(writes);
+  expect(fake.pids()).toEqual(["a", applied(r).record.pid, "p1"]);
+});
+
+test("on Mac an insert that landed before its sync failed is applied with a record Reject this run removes", async () => {
+  // Syncs: 1 locate, 2 read, 3 the next paragraph's text, 4 write: keeps the insert, then fails.
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 4, keepWrites: 1, ...MAC });
+  const editor = editorFor(fake);
+  const [r] = await editor.apply([insert()]);
+  expect(r).toMatchObject({ status: "applied", verified: false, record: { kind: "insertParagraph", postText: NOTICE } });
+  expect(await editor.rejectRun([applied(r).record])).toEqual({
+    restored: ["i1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.pids()).toEqual(["a", "p1"]);
+});
+
+test("on Mac a deleted paragraph is verified, and Reject this run restores it", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], ...MAC });
+  const editor = editorFor(fake);
+  const [r] = await editor.apply([remove()]);
+  expect(r).toMatchObject({ status: "applied", verified: true, record: { preText: PAYMENT, postText: "" } });
+  expect(await editor.rejectRun([applied(r).record])).toEqual({
+    restored: ["d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+});
+
+test("on Mac a text edit is verified, and Reject this run restores it", async () => {
+  const fake = createFakeWord({ paragraphs: [payment()], ...MAC });
+  const editor = editorFor(fake);
+  const [r] = await editor.apply([edit()]);
+  expect(r).toMatchObject({ status: "applied", verified: true, record: { preText: PAYMENT, postText: PAYMENT_45 } });
+  expect(await editor.rejectRun([applied(r).record])).toEqual({
+    restored: ["s1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+});

@@ -112,6 +112,20 @@ test("a missing id Counsel deleted is found again by the text it reads marked as
   expect(legacy.log.syncs).toBe(1);
 });
 
+test("on Mac, where getText ends with the paragraph mark, a missing id is found by its text or deleted text", async () => {
+  const paragraphs = [para("a", "Net 30."), { pid: "b2", text: "Net 45.", canonical: "" }, para("c2", "Net 60.")];
+  const { found } = await locate({ paragraphs, paragraphMark: "\r" }, [
+    { pid: "b", deletedText: "Net 45." },
+    { pid: "c", text: "Net 60." },
+  ]);
+  expect(found).toEqual(
+    new Map([
+      ["b", { id: "b2", ordinal: 1, refound: true }],
+      ["c", { id: "c2", ordinal: 2, refound: true }],
+    ]),
+  );
+});
+
 test("a paragraph another want names is ambiguous, even when it is the nearest", async () => {
   const paragraphs = [para("a", "Net 45."), para("b", "Net 60."), para("c", "Net 90."), para("d", "Net 90.")];
   const { found } = await locate({ paragraphs }, [

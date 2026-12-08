@@ -35,6 +35,15 @@ test("captures canonical text with getText options when supported and Paragraph.
   expect(legacy.log.textReads).toBe(NDA.length);
 });
 
+test.each(["\r", "\n"] as const)("drops the one paragraph mark (%j) getText ends with, as on Mac", async (mark) => {
+  // Word for Mac (16.120) reads "…Party.\r" where Paragraph.text and the web read "…Party.". Only the mark goes: a
+  // line break before it stays.
+  const paragraphs: FakeParagraph[] = [...NDA, { pid: "br", text: "Signed.\n" }, { pid: "empty", text: "" }];
+  const mac = open({ paragraphs, paragraphMark: mark });
+  const snapshot = await mac.doc.captureSnapshot();
+  expect(snapshot.paragraphs.map((p) => p.text)).toEqual(paragraphs.map((p) => p.canonical ?? p.text));
+});
+
 test("a paragraph proxy from a skip page that reaches another paragraph fails selectCitation instead of selecting it", async () => {
   const paragraphs = Array.from({ length: 1000 }, (_, i): FakeParagraph => ({ pid: `g${i}`, text: `Paragraph ${i}` }));
   const mismatch = {

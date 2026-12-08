@@ -67,6 +67,12 @@ export type FakeWordInit = {
    * rejecting it never changes text. Rejecting an inserted paragraph's insertion removes the paragraph either way.
    */
   rejectRestoresText?: boolean;
+  /**
+   * Like Word for Mac (16.120, probe), `getText` returns every paragraph's text followed by this paragraph mark
+   * (`"\r"` there; `"\n"` models a host that reports that), and a paragraph inserted or deleted whole is a tracked
+   * change whose text ends with it. `Paragraph.text` never has it. Default: no mark, as on the web.
+   */
+  paragraphMark?: "\r" | "\n";
 };
 
 export type TrackingMode = "Off" | "TrackAll" | "TrackMineOnly";
@@ -288,7 +294,7 @@ class World {
     if (next.tableNestingLevel !== undefined) p.tableNestingLevel = next.tableNestingLevel;
     this.paragraphs.splice(this.paragraphs.indexOf(next), 0, p);
     if (this.trackingMode !== "Off") {
-      const change = { type: "Added" as const, text };
+      const change = { type: "Added" as const, text: text + (this.init.paragraphMark ?? "") };
       this.#positions.set(change, { paragraph: p });
       p.trackedChanges = [change];
     }
@@ -301,6 +307,8 @@ class World {
     if (this.trackingMode === "Off") throw new Error("fake Word: Paragraph.delete() without tracking is not modelled");
     this.log.paragraphCalls.push(`${p.pid}.delete()`);
     this.write(p, 0, canonicalOf(p).length, "");
+    const deleted = p.trackedChanges?.at(-1);
+    if (deleted !== undefined) deleted.text += this.init.paragraphMark ?? "";
   }
 
   /** Sets one of `p`'s style fields; the other follows a paragraph that already has the style, as in Word. */
@@ -727,12 +735,16 @@ class FakeParagraphProxy {
     this.ctx.queue(() => this.ctx.world.deleteParagraph(this.model), true);
   }
 
-  /** The canonical text; with `includeTextMarkedAsDeleted`, `Paragraph.text` (hidden text isn't modelled). */
+  /**
+   * The canonical text; with `includeTextMarkedAsDeleted`, `Paragraph.text` (hidden text isn't modelled). Either
+   * ends with the `paragraphMark`, if any.
+   */
   getText(options?: { includeHiddenText?: boolean; includeTextMarkedAsDeleted?: boolean }): FakeClientResult<string> {
     this.ctx.world.log.getTextCalls.push(options);
     const result = new FakeClientResult<string>();
     const withDeletions = options?.includeTextMarkedAsDeleted === true;
-    this.ctx.queue(() => result.resolve(withDeletions ? this.model.text : canonicalOf(this.model)));
+    const mark = this.ctx.world.init.paragraphMark ?? "";
+    this.ctx.queue(() => result.resolve((withDeletions ? this.model.text : canonicalOf(this.model)) + mark));
     return result;
   }
 
