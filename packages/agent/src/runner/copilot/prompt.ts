@@ -10,8 +10,6 @@ import type { LibraryDocument } from "../../library/library";
 const HISTORY_RUNS = 10;
 /** An earlier run's answer is cut to this many characters. */
 const ANSWER_CHARS = 2000;
-/** A section's title, which comes from the document, is cut to this many characters. */
-const SECTION_TITLE_CHARS = 120;
 const BOUNDARY = /^[0-9a-f]{16}$/;
 const BOUNDARY_REMOVED = "[boundary removed]";
 /** Line breaks a paragraph's text may hold, Word's soft break (`\v`) among them. */
@@ -29,6 +27,10 @@ export interface SystemPromptInput {
   history: readonly ThreadRunRecord[];
   /** This run's code for its data markers, from `newBoundary`. */
   boundary: string;
+  /**
+   * Set when `paragraphs` is one section of the document. The prompt names the section by its first paragraph's id:
+   * `title` is document text, so the prompt never includes it outside the markers.
+   */
   section?: { index: number; total: number; title: string };
 }
 
@@ -54,8 +56,8 @@ function cut(text: string, max: number): string {
 /**
  * The system prompt for one run (or one section of it): the legal core; the agent's instructions; the document, the
  * sources and the thread's earlier runs, each between markers that carry the run's boundary; and, for a section,
- * which section it is. The document lists one paragraph per line as `[pid] text`, after a heading's `#` marks or a
- * list paragraph's number.
+ * which section it is, by its first paragraph's id. The document lists one paragraph per line as `[pid] text`, after
+ * a heading's `#` marks or a list paragraph's number.
  */
 export function buildSystemPrompt(input: SystemPromptInput): string {
   const { legalCore, agent, paragraphs, sources, history, boundary, section } = input;
@@ -97,7 +99,10 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
         `Counsel: ${answer.trim() === "" ? "(no answer)" : strike(cut(answer, ANSWER_CHARS))}`,
         ...(suggestions.length === 0
           ? []
-          : ["Suggestions:", ...suggestions.map(({ suggestion, status }) => `- ${oneLine(suggestion.title)} (${status})`)]),
+          : [
+              "Suggestions:",
+              ...suggestions.map(({ suggestion, status }) => `- ${oneLine(suggestion.title)} (${status})`),
+            ]),
       ].join("\n"),
     );
     parts.push(
@@ -106,10 +111,11 @@ export function buildSystemPrompt(input: SystemPromptInput): string {
   }
 
   if (section !== undefined) {
-    // The title is a heading from the document, so it is kept short and quoted.
-    const title = cut(oneLine(section.title), SECTION_TITLE_CHARS).replaceAll('"', "'");
+    const first = paragraphs[0];
+    if (first === undefined) throw new Error("A section needs at least one paragraph.");
+    const { index, total } = section;
     parts.push(
-      `You are reviewing section ${section.index} of ${section.total}, titled "${title}". ` +
+      `You are reviewing section ${index} of ${total}, starting at paragraph [${oneLine(first.pid)}]. ` +
         "Other sections are reviewed separately.",
     );
   }
