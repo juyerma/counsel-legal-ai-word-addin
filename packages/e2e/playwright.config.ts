@@ -10,7 +10,8 @@ export default defineConfig({
   testDir: "tests",
   globalSetup: "./globalSetup.ts",
   forbidOnly: !!process.env.CI,
-  reporter: "list",
+  // On CI, also an HTML report (with the traces of failed tests) for the workflow to upload.
+  reporter: process.env.CI ? [["list"], ["html", { open: "never" }]] : "list",
   use: {
     baseURL: paneUrl,
     // `dev:fake` serves the pane with a throwaway self-signed certificate.
