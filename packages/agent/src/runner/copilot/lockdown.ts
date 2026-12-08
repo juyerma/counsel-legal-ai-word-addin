@@ -40,7 +40,7 @@ export interface SessionInput {
   workingDirectory: string;
   /** Replaces the runtime's own system prompt entirely. */
   systemPrompt: string;
-  /** The only tools the session offers. */
+  /** Counsel's tools, the only ones the session offers. */
   tools: ToolDefinitions;
   token?: string;
   onEvent: (event: SessionEvent) => void;
@@ -49,14 +49,18 @@ export interface SessionInput {
 /**
  * A session that can do nothing but answer and call `tools`: Counsel's system prompt in place of the runtime's,
  * only `tools` offered, every other permission refused, no memory shared with other sessions and no telemetry.
+ * Throws if `tools` holds anything but Counsel's own tools.
  */
 export function sessionOptions(input: SessionInput): CreateSessionOptions {
   const { model, workingDirectory, systemPrompt, tools, token, onEvent } = input;
+  const names = tools.map((tool) => tool.name);
+  const foreign = names.filter((name) => !COUNSEL_TOOLS.includes(name));
+  if (foreign.length > 0) throw new Error(`A Copilot session offers only Counsel's tools, not ${foreign.join(", ")}.`);
   return {
     ...(model === undefined ? {} : { model }),
     workingDirectory,
     systemMessage: { mode: "replace", content: systemPrompt },
-    tools: { definitions: tools, availableTools: tools.map((tool) => tool.name) },
+    tools: { definitions: tools, availableTools: names },
     permissions: { onRequest: permissionHandler },
     state: { infiniteSessions: { enabled: true }, enableCrossSessionStore: false },
     github: { telemetryEnabled: false, ...(token === undefined ? {} : { token }) },

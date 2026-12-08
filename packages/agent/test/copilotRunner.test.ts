@@ -8,12 +8,18 @@ import type { GitHubAuth } from "../src/auth/githubAuth";
 import { loadAgentCatalog, type AgentDefinition } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
+import { sessionOptions } from "../src/runner/copilot/lockdown";
 import { clientOptions } from "../src/runner/copilot/sdk";
 import { createRunnerRegistry } from "../src/runner/registry";
 import { startAgent } from "../src/startAgent";
-import { fakeCopilotSdk, type FakeCopilot, type FakeSessionError } from "./helpers/fakeCopilotSdk";
+import {
+  fakeCopilotSdk,
+  type FakeCopilot,
+  type FakeCopilotOptions,
+  type FakeSessionError,
+} from "./helpers/fakeCopilotSdk";
 import { testAuth } from "./helpers/githubAuth";
-import { answerOf, harness, library, ofType, shapeOf } from "./helpers/runHarness";
+import { answerOf, harness, library, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { fixtureSnapshot, paragraph, snapshotOf } from "./helpers/snapshots";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -43,6 +49,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
   vi.unstubAllEnvs();
   await fs.rm(parent, { recursive: true, force: true });
 });
@@ -86,6 +93,38 @@ const failed = (code: ApiErrorCode, message: string): RunEvent => ({
 /** The run's root directories left under `parent`. */
 const roots = (): Promise<string[]> => fs.readdir(parent);
 
+/** Waits, a turn of the event loop at a time, until `condition` holds. */
+async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
+  for (let turn = 0; turn < 1_000; turn += 1) {
+    if (await condition()) return;
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  throw new Error("the condition never held");
+}
+
+/** Stops the run as the service does: the run is cancelled, which aborts its signal. */
+function stop(h: Harness): void {
+  h.ctx.emit({ type: "run.cancelled" });
+  h.abort();
+}
+
+/** Runs the fake clock a second at a time until `running` settles. */
+async function withClock(running: Promise<void>): Promise<void> {
+  let settled = false;
+  void running.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  for (let second = 0; second < 600 && !settled; second += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await running;
+}
+
+/** Only timers are faked: files and I/O stay real. */
+const FAKE_CLOCK: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout"] };
+
 describe("the Copilot runner", () => {
   test("the session is locked down: empty mode, exact tools, never deferred, permissions, state, telemetry, env", async () => {
     for (const name of CREDENTIALS) vi.stubEnv(name, `${name.toLowerCase()}-from-the-shell`);
@@ -128,9 +167,16 @@ describe("the Copilot runner", () => {
     expect(session.options.systemMessage).toMatchObject({
       content: expect.stringContaining(`[p1] ${PAYMENT}`) as string,
     });
-    expect(session.options.tools?.definitions?.map(({ name, defer }) => ({ name, defer }))).toEqual(
+    const definitions = session.options.tools?.definitions ?? [];
+    expect(definitions.map(({ name, defer }) => ({ name, defer }))).toEqual(
       TOOL_NAMES.map((name) => ({ name, defer: "never" })),
     );
+    const input = { workingDirectory: root, systemPrompt: LEGAL_CORE, onEvent: () => undefined };
+    const subset = sessionOptions({ ...input, tools: definitions.slice(2, 4) });
+    expect(subset.tools?.availableTools).toEqual(["flag", "cite"]);
+    expect(() =>
+      sessionOptions({ ...input, tools: [...definitions, { name: "run_terminal", handler: () => "done" }] }),
+    ).toThrow("not run_terminal");
     expect(workingDirectoryExisted).toBe(true);
 
     const approve = { kind: "approve-once" };
@@ -179,6 +225,8 @@ describe("the Copilot runner", () => {
             rationale: "Termination needs a notice period.",
           }),
         );
+        session.delta("I also flagged ", "message-2");
+        session.delta("the termination clause.", "message-2");
         session.idle();
       },
     });
@@ -196,6 +244,8 @@ describe("the Copilot runner", () => {
       "step:drafting:started",
       "suggestion",
       "suggestion",
+      "answer.delta",
+      "answer.delta",
       "step:thinking:done",
       "step:drafting:done",
       "run.completed",
@@ -205,7 +255,7 @@ describe("the Copilot runner", () => {
       "Thinking",
       "Drafting suggestions",
     ]);
-    expect(answerOf(h.events)).toBe("Payment is due in thirty days.");
+    expect(answerOf(h.events)).toBe("Payment is due in thirty days.\n\nI also flagged the termination clause.");
     expect(ofType(h.events, "citation")).toEqual([
       { type: "citation", citationId: "run-1-c1", pid: "p1", quote: "thirty (30) days" },
     ]);
@@ -447,6 +497,82 @@ describe("the Copilot runner", () => {
     expect(h.events.at(-1)).toEqual(failed("budget_exceeded", OUT_OF_TIME));
     expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
     expect(await roots()).toEqual([]);
+  });
+
+  test("Stop or the time limit ends a run whose runtime is starting or creating its session", async () => {
+    const phases = [
+      ["start", "start"],
+      ["session", "createSession"],
+    ] as const;
+    for (const [hang, call] of phases) {
+      for (const ending of ["stop", "timeout"] as const) {
+        const fake = fakeCopilotSdk({ hang });
+        const h = harness({ snapshot: doc });
+        const running = runnerOn(fake, { timeoutMs: ending === "timeout" ? 50 : 60_000 }).run(h.ctx);
+        await until(() => fake.calls.includes(call));
+        if (ending === "stop") stop(h);
+        await running;
+
+        expect(h.events).toEqual(
+          ending === "stop" ? [{ type: "run.cancelled" }] : [failed("budget_exceeded", OUT_OF_TIME)],
+        );
+        expect(await roots()).toEqual([]);
+        if (hang === "session") {
+          expect(fake.calls).toEqual(["start", "createSession", "stop"]);
+        } else {
+          // The runtime the run gave up on is stopped once it is up.
+          expect(fake.calls).toEqual(["start"]);
+          fake.release();
+          await until(() => fake.calls.includes("stop"));
+          expect(fake.calls).toEqual(["start", "stop"]);
+          await until(async () => (await roots()).length === 0);
+        }
+      }
+    }
+  });
+
+  test("a runtime or session that doesn't come up within a minute fails the run", async () => {
+    vi.useFakeTimers(FAKE_CLOCK);
+    const phases = [
+      ["start", "runtime_start_timeout", ["start"]],
+      ["session", "session_start_timeout", ["start", "createSession", "stop"]],
+    ] as const;
+    for (const [hang, errorType, calls] of phases) {
+      const fake = fakeCopilotSdk({ hang });
+      const h = harness({ snapshot: doc });
+      await withClock(runnerOn(fake, { timeoutMs: 600_000 }).run(h.ctx));
+
+      expect(h.events).toEqual([failed("provider_error", COULDNT_FINISH)]);
+      expect(h.logs.at(-1)?.details).toMatchObject({ errorType, durationMs: expect.any(Number) as number });
+      expect(fake.calls).toEqual(calls);
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("teardown stops the runtime and deletes the root when a step fails or hangs, and logs the step", async () => {
+    vi.useFakeTimers(FAKE_CLOCK);
+    const cases: [FakeCopilotOptions, string[]][] = [
+      [{ hang: "abort" }, ["abort"]],
+      [{ hang: "disconnect" }, ["disconnect"]],
+      [{ failAt: "abort" }, ["abort"]],
+      [{ failAt: "disconnect" }, ["disconnect"]],
+      [{ stopOutcome: "forced" }, ["stop"]],
+      [{ stopOutcome: "failed" }, ["stop", "forceStop"]],
+    ];
+    for (const [opts, steps] of cases) {
+      const fake = fakeCopilotSdk({ ...opts, turn: (session) => session.delta("Partial ") });
+      const h = harness({ snapshot: doc });
+      const running = runnerOn(fake).run(h.ctx);
+      await until(() => answerOf(h.events) !== "");
+      stop(h);
+      await withClock(running);
+
+      expect(fake.calls).toEqual(["start", "createSession", "send", "abort", "disconnect", "stop"]);
+      expect(await roots()).toEqual([]);
+      expect(h.logs.filter((entry) => entry.message === "Copilot teardown step failed")).toEqual(
+        steps.map((step) => ({ details: { runId: "run-1", step }, message: "Copilot teardown step failed" })),
+      );
+    }
   });
 
   test("the runtime failing to start fails the run and leaves no root", async () => {

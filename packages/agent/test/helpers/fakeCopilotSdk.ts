@@ -4,6 +4,7 @@ import type {
   CopilotSdk,
   CopilotSessionPort,
   CopilotStartOptions,
+  StopOutcome,
 } from "../../src/runner/copilot/sdk";
 
 type SessionErrorData = Extract<SessionEvent, { type: "session.error" }>["data"];
@@ -16,8 +17,8 @@ export type Turn = (session: FakeSession, prompt: string) => Promise<void> | voi
 /** One session as the runtime drives it: each method sends the session's `onEvent` what the runtime would. */
 export interface FakeSession {
   readonly options: CreateSessionOptions;
-  /** Streams part of the answer (`assistant.message_delta`). */
-  delta(text: string): void;
+  /** Streams part of the answer (`assistant.message_delta`) as part of the assistant message `messageId`. */
+  delta(text: string, messageId?: string): void;
   /** Streams reasoning and raw model output, which are not the answer. */
   thinking(text: string): void;
   idle(): void;
@@ -40,18 +41,39 @@ export interface FakeCopilot {
   readonly calls: string[];
   /** Resolves once every turn started so far has finished its script; rejects if one threw. */
   turns(): Promise<void>;
+  /** Lets the call held by `hang` succeed at last. */
+  release(): void;
+}
+
+/** A call the fake can fail (reject) or hang (never settle, unless released). */
+export type FakeCall = "start" | "session" | "abort" | "disconnect";
+
+export interface FakeCopilotOptions {
+  turn?: Turn;
+  failAt?: FakeCall;
+  hang?: FakeCall;
+  /** What `stop` reports; "stopped" unless set. */
+  stopOutcome?: StopOutcome;
 }
 
 /**
  * A Copilot SDK that never spawns the runtime: it records what it was given and plays each turn from a script. A
  * session's turn does nothing unless `turn` is given, so it never goes idle on its own.
  */
-export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session" } = {}): FakeCopilot {
+export function fakeCopilotSdk(opts: FakeCopilotOptions = {}): FakeCopilot {
   const starts: CopilotStartOptions[] = [];
   const sessions: FakeSession[] = [];
   const calls: string[] = [];
   const turns: Promise<void>[] = [];
   let events = 0;
+  let release = (): void => undefined;
+
+  /** `call`'s result as `opts` scripts it: `value`, a rejection, or a wait for `release`. */
+  function settle<T>(call: FakeCall, value: T): Promise<T> {
+    if (opts.failAt === call) return Promise.reject(new Error(`The fake runtime failed at ${call}.`));
+    if (opts.hang !== call) return Promise.resolve(value);
+    return new Promise((resolve) => (release = () => resolve(value)));
+  }
 
   function createSession(options: CreateSessionOptions): CopilotSessionPort {
     const sessionId = `session-${sessions.length + 1}`;
@@ -67,7 +89,7 @@ export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session"
     };
     const session: FakeSession = {
       options,
-      delta: (text) => send("assistant.message_delta", { messageId: "message-1", deltaContent: text }),
+      delta: (text, messageId = "message-1") => send("assistant.message_delta", { messageId, deltaContent: text }),
       thinking: (text) => {
         send("assistant.reasoning_delta", { reasoningId: "reasoning-1", deltaContent: text });
         send("assistant.streaming_delta", { totalResponseSizeBytes: text.length });
@@ -92,11 +114,11 @@ export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session"
       },
       abort() {
         calls.push("abort");
-        return Promise.resolve();
+        return settle("abort", undefined);
       },
       disconnect() {
         calls.push("disconnect");
-        return Promise.resolve();
+        return settle("disconnect", undefined);
       },
       advertisedTools: () =>
         Promise.resolve((options.tools?.definitions ?? []).map((definition) => definition.name).sort()),
@@ -106,13 +128,12 @@ export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session"
   const client: CopilotClientPort = {
     createSession(options) {
       calls.push("createSession");
-      if (opts.failAt === "session") return Promise.reject(new Error("The session couldn't be created."));
-      return Promise.resolve(createSession(options));
+      return settle("session", createSession(options));
     },
     listModels: () => Promise.resolve([]),
     stop() {
       calls.push("stop");
-      return Promise.resolve();
+      return Promise.resolve(opts.stopOutcome ?? "stopped");
     },
   };
 
@@ -121,8 +142,7 @@ export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session"
       start(options) {
         calls.push("start");
         starts.push(options);
-        if (opts.failAt === "start") return Promise.reject(new Error("The runtime didn't start."));
-        return Promise.resolve(client);
+        return settle("start", client);
       },
     },
     starts,
@@ -131,6 +151,7 @@ export function fakeCopilotSdk(opts: { turn?: Turn; failAt?: "start" | "session"
     turns: async () => {
       await Promise.all(turns);
     },
+    release: () => release(),
   };
   return fake;
 }

@@ -16,19 +16,24 @@ export type ModelSummary = { id: string; name: string; maxPromptTokens?: number 
 export interface CopilotSessionPort {
   /** Sends the lawyer's prompt; resolves once the runtime has accepted it, not when the turn ends. */
   send(prompt: string): Promise<void>;
+  /** Rejects rather than hang past a few seconds. */
   abort(): Promise<void>;
+  /** Rejects rather than hang past a few seconds. */
   disconnect(): Promise<void>;
   /** The names of the tools the session offers the model, sorted. */
   advertisedTools(): Promise<string[]>;
 }
+
+/** How a runtime stopped: cleanly; killed, as it didn't stop cleanly in time; or not at all, as the kill failed too. */
+export type StopOutcome = "stopped" | "forced" | "failed";
 
 /** A running Copilot runtime. */
 export interface CopilotClientPort {
   createSession(options: CreateSessionOptions): Promise<CopilotSessionPort>;
   /** The models the signed-in account may use: those its policy hasn't disabled. */
   listModels(): Promise<ModelSummary[]>;
-  /** Stops the runtime, forcing it if it doesn't stop cleanly. Never rejects. */
-  stop(): Promise<void>;
+  /** Stops the runtime, killing it if it doesn't stop cleanly in time. Never rejects. */
+  stop(): Promise<StopOutcome>;
 }
 
 export interface CopilotStartOptions {
@@ -40,9 +45,14 @@ export interface CopilotStartOptions {
 }
 
 export interface CopilotSdk {
+  /** Rejects, the runtime killed, if it fails to start or takes longer than a minute. */
   start(options: CopilotStartOptions): Promise<CopilotClientPort>;
 }
 
+/** How long a runtime gets to start before it is killed. */
+const START_TIMEOUT_MS = 60_000;
+/** How long a session gets to abort or disconnect. */
+const SESSION_CALL_TIMEOUT_MS = 5_000;
 /** How long a runtime gets to stop before it is killed. */
 const STOP_TIMEOUT_MS = 10_000;
 
@@ -83,8 +93,8 @@ function sessionPort(session: CopilotSession): CopilotSessionPort {
     async send(prompt) {
       await session.send({ prompt });
     },
-    abort: () => session.abort(),
-    disconnect: () => session.disconnect(),
+    abort: () => within(session.abort(), SESSION_CALL_TIMEOUT_MS),
+    disconnect: () => within(session.disconnect(), SESSION_CALL_TIMEOUT_MS),
     async advertisedTools() {
       await session.rpc.tools.initializeAndValidate();
       const { tools } = await session.rpc.tools.getCurrentMetadata();
@@ -109,9 +119,15 @@ function clientPort(client: CopilotClient): CopilotClientPort {
     async stop() {
       try {
         const errors = await within(client.stop(), STOP_TIMEOUT_MS);
-        if (errors.length > 0) await client.forceStop();
+        if (errors.length === 0) return "stopped";
       } catch {
-        await client.forceStop().catch(() => undefined);
+        // Killed below.
+      }
+      try {
+        await client.forceStop();
+        return "forced";
+      } catch {
+        return "failed";
       }
     },
   };
@@ -123,7 +139,7 @@ export function createCopilotSdk(): CopilotSdk {
     async start(options) {
       const client = new CopilotClient(clientOptions(options));
       try {
-        await client.start();
+        await within(client.start(), START_TIMEOUT_MS);
       } catch (error) {
         await client.forceStop().catch(() => undefined);
         throw error;
