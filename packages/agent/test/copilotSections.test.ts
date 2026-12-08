@@ -4,11 +4,18 @@ import { fileURLToPath } from "node:url";
 import type { ApiErrorCode, RunEvent, SnapshotParagraph, WordSnapshot } from "@counsel/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
+import { createRunRoot } from "../src/runner/copilot/lockdown";
 import { planSections, type Section } from "../src/runner/copilot/sections";
 import { fakeCopilotSdk, type FakeCopilot, type FakeSession } from "./helpers/fakeCopilotSdk";
 import { testAuth } from "./helpers/githubAuth";
 import { answerOf, harness, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { paragraph, snapshotOf } from "./helpers/snapshots";
+
+// Each run root is made as the runner makes it, unless a test says otherwise.
+vi.mock(import("../src/runner/copilot/lockdown"), async (importOriginal) => {
+  const lockdown = await importOriginal();
+  return { ...lockdown, createRunRoot: vi.fn(lockdown.createRunRoot) };
+});
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -30,8 +37,27 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  vi.useRealTimers();
+  vi.mocked(createRunRoot).mockReset();
   await fs.rm(parent, { recursive: true, force: true });
 });
+
+/** Only timers are faked: files and I/O stay real. */
+const FAKE_CLOCK: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout"] };
+
+/** Runs the fake clock a second at a time until `running` settles. */
+async function withClock(running: Promise<void>): Promise<void> {
+  let settled = false;
+  void running.then(
+    () => (settled = true),
+    () => (settled = true),
+  );
+  for (let second = 0; second < 600 && !settled; second += 1) {
+    await vi.advanceTimersByTimeAsync(1_000);
+    await new Promise((resolve) => setImmediate(resolve));
+  }
+  await running;
+}
 
 function runnerOn(fake: FakeCopilot, deps: Partial<Parameters<typeof createCopilotRunner>[0]> = {}) {
   return createCopilotRunner({
@@ -96,6 +122,9 @@ async function until(condition: () => boolean | Promise<boolean>): Promise<void>
   }
   throw new Error("the condition never held");
 }
+
+const isTerminal = (event: RunEvent): boolean =>
+  event.type === "run.completed" || event.type === "run.failed" || event.type === "run.cancelled";
 
 const failed = (code: ApiErrorCode, message: string): RunEvent => ({
   type: "run.failed",
@@ -520,5 +549,90 @@ describe("long documents in sections", () => {
     }
     expect(await roots()).toEqual([]);
     expect(h.logs.at(-1)).toMatchObject({ details: { errorType: "rate_limit", sections: 4 } });
+  });
+  test("a time limit reached while the sections tear down fails the run, and nothing more starts", async () => {
+    vi.useFakeTimers(FAKE_CLOCK);
+    const fake = fakeCopilotSdk({
+      hang: "disconnect",
+      turn: (session) => {
+        session.delta(`Section ${sectionOf(session) ?? 0} read.`);
+        session.idle();
+      },
+    });
+    const h = harness({ snapshot: longDocument(4), prompt: PROMPT });
+    const running = runnerOn(fake, { sectionTokens: 1_000, timeoutMs: 3_000 }).run(h.ctx);
+    // Every live section is done, and its session is still disconnecting when the time runs out.
+    await until(() => count(fake.calls, "disconnect") === 3);
+    await vi.advanceTimersByTimeAsync(3_000);
+    await withClock(running);
+
+    expect(fake.sessions.map(sectionOf).sort()).toEqual([1, 2, 3]);
+    expect(count(fake.calls, "start")).toBe(3);
+    expect(count(fake.calls, "stop")).toBe(3);
+    expect(answerOf(h.events)).toBe(
+      [1, 2, 3].map((index) => `Article ${index}\nSection ${index} read.`).join("\n\n"),
+    );
+    expect(h.events.at(-1)).toEqual(failed("budget_exceeded", OUT_OF_TIME));
+    expect(h.events.filter(isTerminal)).toHaveLength(1);
+    expect(await roots()).toEqual([]);
+    expect(h.logs.at(-1)?.details).toMatchObject({ sections: 4, errorType: "timeout" });
+  });
+
+  test("a run that fails or times out keeps the answers of the sections that finished", async () => {
+    for (const ending of ["error", "timeout"] as const) {
+      const fake = fakeCopilotSdk({
+        turn: async (session) => {
+          const index = sectionOf(session);
+          session.delta(`Section ${index ?? 0} read.`);
+          if (index === 3) {
+            session.idle();
+            return;
+          }
+          await until(() => shapeOf(h.events).includes("step:section-3:done"));
+          if (index === 2 && ending === "error") session.error({ errorType: "rate_limit", statusCode: 429 });
+        },
+      });
+      const h = harness({ snapshot: longDocument(3), prompt: PROMPT });
+      const timeoutMs = ending === "timeout" ? 500 : 60_000;
+      await runnerOn(fake, { sectionTokens: 1_000, timeoutMs }).run(h.ctx);
+      await fake.turns();
+
+      // Sections 1 and 2 never finished: only section 3's answer is written, before the run fails.
+      expect(answerOf(h.events)).toBe("Article 3\nSection 3 read.");
+      expect(shapeOf(h.events).slice(-1)).toEqual(["run.failed"]);
+      expect(h.events.at(-1)).toEqual(
+        ending === "error" ? failed("rate_limited", BUSY) : failed("budget_exceeded", OUT_OF_TIME),
+      );
+      expect(count(fake.calls, "start")).toBe(3);
+      expect(count(fake.calls, "abort")).toBe(2);
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("a section that throws halts the others, and the run rejects once every session is torn down", async () => {
+    const fake = fakeCopilotSdk({ turn: (session) => session.delta("Reading ") });
+    const lockdown = await vi.importActual<typeof import("../src/runner/copilot/lockdown")>(
+      "../src/runner/copilot/lockdown",
+    );
+    // Section 3's root can't be made, once sections 1 and 2 are under way.
+    vi.mocked(createRunRoot)
+      .mockImplementationOnce(lockdown.createRunRoot)
+      .mockImplementationOnce(lockdown.createRunRoot)
+      .mockImplementationOnce(async () => {
+        await until(() => count(fake.calls, "send") === 2);
+        throw new Error("The disk is full.");
+      });
+    const h = harness({ snapshot: longDocument(4), prompt: PROMPT });
+
+    // The route fails a run whose runner rejects with `server_error`.
+    await expect(runnerOn(fake, { sectionTokens: 1_000 }).run(h.ctx)).rejects.toThrow("The disk is full.");
+    await fake.turns();
+
+    expect(h.events.filter(isTerminal)).toEqual([]);
+    expect(fake.sessions.map(sectionOf).sort()).toEqual([1, 2]);
+    for (const call of ["start", "createSession", "send", "abort", "disconnect", "stop"]) {
+      expect(count(fake.calls, call)).toBe(2);
+    }
+    expect(await roots()).toEqual([]);
   });
 });

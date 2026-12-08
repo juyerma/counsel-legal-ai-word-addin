@@ -304,7 +304,8 @@ class CopilotRun {
    * Reviews each section in a session of its own, at most three at once, then looks for missing clauses. Suggestions
    * and citations are numbered across the sessions, and a suggestion two of them make is emitted once. A section's
    * answer is written whole once the section is done, under its title, in section order. A section that fails
-   * fails the run and halts the others.
+   * fails the run and halts the others; a run that fails or runs out of time first writes the answers of the
+   * sections that finished.
    */
   private async reviewSections(
     halt: AbortController,
@@ -315,13 +316,24 @@ class CopilotRun {
   ): Promise<void> {
     this.sections = sections.length;
     const shared: Shared = { ids: { suggestions: 0, citations: 0 }, kept: new Map() };
-    const parts = sections.map((section) => ({ section, text: "", done: false }));
-    let written = 0;
-    const writeDone = (): void => {
-      for (let part = parts[written]; part?.done === true; part = parts[written]) {
-        this.answer(part.text, part.section.title);
-        written += 1;
+    const parts = sections.map((section) => ({ section, text: "", done: false, written: false }));
+    /**
+     * Writes, in section order, the answers of the sections done and not yet written: up to the first section not
+     * done or, as the run stops (`past`), past it.
+     */
+    const writeAnswers = (past = false): void => {
+      for (const part of parts) {
+        if (!part.done && !past) return;
+        if (part.done && !part.written) {
+          part.written = true;
+          this.answer(part.text, part.section.title);
+        }
       }
+    };
+    /** Ends the run as a section that didn't finish says, keeping what the finished sections wrote. */
+    const endKeepingAnswers = (end: TurnEnd): void => {
+      writeAnswers(true);
+      this.end(end, halt.signal.reason as HaltReason | undefined);
     };
 
     const reviewSection = (part: (typeof parts)[number]): Promise<void> => {
@@ -343,10 +355,10 @@ class CopilotRun {
         if (end.kind === "idle") {
           this.step(step, "done");
           part.done = true;
-          writeDone();
+          writeAnswers();
           return;
         }
-        this.end(end, halt.signal.reason as HaltReason | undefined);
+        endKeepingAnswers(end);
         halt.abort("failed" satisfies HaltReason);
       });
     };
@@ -364,8 +376,15 @@ class CopilotRun {
       }
     };
     await Promise.all(Array.from({ length: Math.min(MAX_LIVE_SECTIONS, parts.length) }, worker));
-    if (thrown !== undefined) throw thrown.error;
-    if (halt.signal.aborted) return;
+    if (thrown !== undefined) {
+      writeAnswers(true);
+      throw thrown.error;
+    }
+    // Halted while no section was live (each was tearing down, say): the run ends as the halt's reason says.
+    if (halt.signal.aborted) {
+      endKeepingAnswers({ kind: "halted" });
+      return;
+    }
     await this.lookForMissingClauses(halt.signal, token, sources, shared, systemPrompt);
   }
 
@@ -440,13 +459,16 @@ class CopilotRun {
     let resolveEnded: (end: TurnEnd) => void = () => undefined;
     const ended = new Promise<TurnEnd>((resolve) => (resolveEnded = resolve));
     let over = false;
+    // The run's halt outlives the turn, with a run of several sessions: a turn that ends stops listening to it.
+    const halted = (): void => finish({ kind: "halted" });
     const finish = (end: TurnEnd): void => {
       if (over) return;
       over = true;
+      halt.removeEventListener("abort", halted);
       resolveEnded(end);
     };
     if (halt.aborted) return { kind: "halted" };
-    halt.addEventListener("abort", () => finish({ kind: "halted" }), { once: true });
+    halt.addEventListener("abort", halted, { once: true });
 
     let sent = false;
     /** The assistant message the answer's last text came from. */
@@ -466,30 +488,35 @@ class CopilotRun {
       }
     };
 
-    const workingDirectory = path.join(live.runtime.root, "work");
-    await mkdir(workingDirectory);
-    if (halt.aborted) return { kind: "halted" };
-    const started = await live.runtime.start(deps.sdk, token, STARTUP_LIMIT_MS, halt);
-    if (started.kind !== "done") return notStarted(started, "runtime_start");
-    const client = started.value;
+    try {
+      const workingDirectory = path.join(live.runtime.root, "work");
+      await mkdir(workingDirectory);
+      if (halt.aborted) return { kind: "halted" };
+      const started = await live.runtime.start(deps.sdk, token, STARTUP_LIMIT_MS, halt);
+      if (started.kind !== "done") return notStarted(started, "runtime_start");
+      const client = started.value;
 
-    const options = sessionOptions({
-      model: this.model,
-      workingDirectory,
-      systemPrompt: spec.systemPrompt,
-      tools: toSdkTools(spec.tools),
-      token,
-      onEvent,
-    });
-    const created = await race(client.createSession(options), STARTUP_LIMIT_MS, halt);
-    if (created.kind !== "done") return notStarted(created, "session_start");
-    live.session = created.value;
+      const options = sessionOptions({
+        model: this.model,
+        workingDirectory,
+        systemPrompt: spec.systemPrompt,
+        tools: toSdkTools(spec.tools),
+        token,
+        onEvent,
+      });
+      const created = await race(client.createSession(options), STARTUP_LIMIT_MS, halt);
+      if (created.kind !== "done") return notStarted(created, "session_start");
+      live.session = created.value;
 
-    spec.onSent();
-    sent = true;
-    // Not awaited: a halt ends the turn even while the runtime is still taking the prompt.
-    live.session.send(ctx.request.prompt).catch(() => finish({ kind: "broken", errorType: "send" }));
-    return ended;
+      spec.onSent();
+      sent = true;
+      // Not awaited: a halt ends the turn even while the runtime is still taking the prompt.
+      live.session.send(ctx.request.prompt).catch(() => finish({ kind: "broken", errorType: "send" }));
+      return ended;
+    } finally {
+      // A turn that never sent the prompt is over once it returns.
+      if (!sent) halt.removeEventListener("abort", halted);
+    }
   }
 
   /** Ends the run as the turn ended; a run already ended (Stop, a pane disconnect) gets nothing more. */
