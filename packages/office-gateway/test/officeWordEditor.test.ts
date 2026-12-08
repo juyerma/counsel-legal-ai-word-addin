@@ -1662,3 +1662,42 @@ test.each([
     commentsKept: [],
   });
 });
+
+/** A deletion already tracked in the paragraph before Counsel's delete, as in a redlined contract. */
+const EARLIER_DELETION = { type: "Deleted", text: "old " } as const;
+
+test("on Mac a paragraph that held a tracked deletion records only the delete's own one through the body", async () => {
+  // The earlier deletion is inside the paragraph but not in its text: only the deletion the delete made must read
+  // as the paragraph's text.
+  const fake = createFakeWord({ paragraphs: [clause(), { ...payment(), trackedChanges: [EARLIER_DELETION] }], ...MAC });
+  const editor = editorFor(fake);
+  const results = await editor.apply([insert(), remove()]);
+  expect(results[1]).toMatchObject({
+    status: "applied",
+    verified: true,
+    record: { fingerprints: [MAC_DELETION], keyCounts: { [`Deleted:${PAYMENT}\r`]: 1 } },
+  });
+  expect(await editor.rejectRun(results.map((r) => applied(r).record))).toEqual({
+    restored: ["i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [EARLIER_DELETION] });
+});
+
+test("a delete whose deletion can't be told apart through the body is applied, unverified", async () => {
+  // With every change left out of the paragraph's own list (wider than seen on Mac), its earlier deletion looks new
+  // too, so the new deletions don't read as its text: nothing is recorded as Counsel's, and the row says to check.
+  const fake = createFakeWord({
+    paragraphs: [clause(), { ...payment(), trackedChanges: [EARLIER_DELETION] }],
+    ...MAC,
+    omitAllParagraphChanges: true,
+  });
+  const [, r] = await editorFor(fake).apply([insert(), remove()]);
+  expect(r).toMatchObject({
+    status: "applied",
+    verified: false,
+    record: { kind: "deleteParagraph", fingerprints: [] },
+  });
+});

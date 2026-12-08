@@ -420,7 +420,7 @@ async function deleteBatch(
   await sync();
   const listed = fingerprintsOf(changesAfter);
   const landed = await deletedParagraphChanges(ctx, sync, paragraph, target, before, listed, textAfter());
-  const verified = textAfter() === "" && landed.read && (target.comment === undefined || commentId !== undefined);
+  const verified = textAfter() === "" && landed.found && (target.comment === undefined || commentId !== undefined);
   const commentIds = commentId === undefined ? [] : [commentId];
   state.result = paragraphApplied(target, verified, pid, {
     fingerprints: landed.fingerprints,
@@ -431,18 +431,20 @@ async function deleteBatch(
 
 /**
  * What deleting a paragraph wrote: `fingerprints` to record, among the paragraph's tracked `changes` (for the
- * record's counts); `read` is false when reading them through the body failed.
+ * record's counts); `found` is false when the deletion it made couldn't be told apart, through the paragraph's own
+ * list or the body.
  */
-type DeleteReadBack = { fingerprints: ChangeFingerprint[]; changes: ChangeFingerprint[]; read: boolean };
+type DeleteReadBack = { fingerprints: ChangeFingerprint[]; changes: ChangeFingerprint[]; found: boolean };
 
 /**
  * What deleting `target`'s paragraph wrote: the changes its own `getTrackedChanges()` `listed` beyond `before`.
- * When those hold no `Deleted` change though the paragraph reads `""` (`text`), the body's `Deleted` changes inside
- * it instead (`bodyChangesInside`: on Mac its own list can leave its deletion out), counted among every body change
- * inside it, but only when their texts, joined, are the paragraph's text before the delete (`baseText`, a trailing
- * paragraph mark allowed). `before` comes from the same list Mac gets wrong, so another change in the body could be
- * a co-author's. When the body read fails, the paragraph's own list stands, `read` false, and nothing is retried: the
- * delete landed either way.
+ * When those hold no `Deleted` change though the paragraph reads `""` (`text`), the body's changes inside it beyond
+ * `before` instead (`bodyChangesInside`: on Mac its own list can leave its deletion out): their `Deleted` changes,
+ * counted among every body change inside it, but only when their texts, joined, are the paragraph's text before the
+ * delete (`baseText`, a trailing paragraph mark allowed). `before` can come from the same list Mac gets wrong, so
+ * another new-looking change there could be a co-author's; a deletion the paragraph already held is in `before`
+ * and outside its text. Otherwise, or when the body read fails, the paragraph's own list stands, `found` false, and
+ * nothing is retried: the delete landed either way.
  */
 async function deletedParagraphChanges(
   ctx: Word.RequestContext,
@@ -453,17 +455,20 @@ async function deletedParagraphChanges(
   listed: ChangeFingerprint[],
   text: string,
 ): Promise<DeleteReadBack> {
-  const own = { fingerprints: newChanges(before, listed), changes: listed, read: true };
-  if (text !== "" || own.fingerprints.some((c) => c.type === "Deleted")) return own;
+  const own = { fingerprints: newChanges(before, listed), changes: listed };
+  const found = own.fingerprints.some((c) => c.type === "Deleted");
+  if (text !== "" || found) return { ...own, found };
   let inside: ChangeFingerprint[];
   try {
-    const found = await bodyChangesInside(ctx, sync, new Map([["deleted", paragraph]]));
-    inside = fingerprintsOf({ items: found.get("deleted") ?? [] });
+    const body = await bodyChangesInside(ctx, sync, new Map([["deleted", paragraph]]));
+    inside = fingerprintsOf({ items: body.get("deleted") ?? [] });
   } catch {
-    return { ...own, read: false };
+    return { ...own, found: false };
   }
-  const deleted = inside.filter((c) => c.type === "Deleted");
-  return joinedTextIs(deleted, target.baseText) ? { fingerprints: deleted, changes: inside, read: true } : own;
+  const deleted = newChanges(before, inside).filter((c) => c.type === "Deleted");
+  return joinedTextIs(deleted, target.baseText)
+    ? { fingerprints: deleted, changes: inside, found: true }
+    : { ...own, found: false };
 }
 
 /**
