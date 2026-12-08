@@ -1,9 +1,9 @@
 import { GitHubAuthStatus } from "@counsel/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GitHubOAuthError, type GitHubTokens, type PollResult } from "../src/auth/deviceFlow";
+import { GitHubOAuthError, type DeviceCode, type GitHubTokens, type PollResult } from "../src/auth/deviceFlow";
 import { createGitHubAuth, type GitHubAuth } from "../src/auth/githubAuth";
 import { createMemoryStore, SecretStoreUnavailable, type SecretStore } from "../src/auth/secretStore";
-import { DEVICE_CODE, fakeOAuth, LOGIN, tokens, USER_CODE, VERIFICATION_URI } from "./helpers/githubAuth";
+import { DEVICE, DEVICE_CODE, fakeOAuth, LOGIN, tokens, USER_CODE, VERIFICATION_URI } from "./helpers/githubAuth";
 
 const NOW = Date.parse("2026-12-08T12:00:00.000Z");
 const MINUTE = 60_000;
@@ -56,6 +56,38 @@ function steppedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[]
     },
   };
 }
+
+/** A memory store whose saves each wait until the test lets them go; `ops` lists the writes that finished. */
+function gatedStore(initial?: string): {
+  store: SecretStore;
+  ops: string[];
+  saving: () => Promise<void>;
+  release: () => void;
+} {
+  const inner = createMemoryStore(initial);
+  const gates: (() => void)[] = [];
+  const ops: string[] = [];
+  return {
+    store: {
+      ...inner,
+      async set(value) {
+        await new Promise<void>((resolve) => gates.push(resolve));
+        await inner.set(value);
+        ops.push("set");
+      },
+      async delete() {
+        await inner.delete();
+        ops.push("delete");
+      },
+    },
+    ops,
+    saving: () => vi.waitFor(() => expect(gates.length).toBeGreaterThan(0)),
+    release: () => gates.shift()?.(),
+  };
+}
+
+/** Lets anything a test just stopped run on, if it wrongly would. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 function saved(value: GitHubTokens & { login?: string }): string {
   return JSON.stringify(value);
@@ -193,18 +225,80 @@ describe("GitHub sign-in", () => {
   it("cancelling stops polling, and a code approved meanwhile isn't used", async () => {
     let answer: ((result: PollResult) => void) | undefined;
     const pollOnce = vi.fn(() => new Promise<PollResult>((resolve) => (answer = resolve)));
+    const login = vi.fn(() => Promise.resolve(LOGIN));
     const store = createMemoryStore();
-    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce }) });
+    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce, login }) });
 
     await auth.startDeviceFlow();
     await vi.waitFor(() => expect(pollOnce).toHaveBeenCalledTimes(1));
     expect(await auth.cancelDeviceFlow()).toEqual({ state: "signed_out" });
     answer?.({ kind: "token", tokens: tokens(NOW) });
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await settle();
 
     expect(pollOnce).toHaveBeenCalledTimes(1);
+    expect(login).not.toHaveBeenCalled();
     expect(await auth.status()).toEqual({ state: "signed_out" });
     expect(await store.get()).toBeUndefined();
+  });
+
+  it("cancelling while the device code is being requested leaves no attempt to poll", async () => {
+    let give: ((code: DeviceCode) => void) | undefined;
+    const requestDeviceCode = vi.fn(() => new Promise<DeviceCode>((resolve) => (give = resolve)));
+    const pollOnce = vi.fn(polls());
+    const { auth } = make({ oauth: fakeOAuth({ requestDeviceCode, pollOnce }) });
+
+    const starting = auth.startDeviceFlow();
+    await vi.waitFor(() => expect(requestDeviceCode).toHaveBeenCalled());
+    expect(await auth.cancelDeviceFlow()).toEqual({ state: "signed_out" });
+    give?.(DEVICE);
+
+    expect(await starting).toEqual({ state: "signed_out" });
+    await settle();
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(pollOnce).not.toHaveBeenCalled();
+  });
+
+  it("two sign-ins started together share one device code", async () => {
+    let give: (code: DeviceCode) => void = () => undefined;
+    const code = new Promise<DeviceCode>((resolve) => (give = resolve));
+    const requestDeviceCode = vi.fn(() => code);
+    const { auth } = make({ oauth: fakeOAuth({ requestDeviceCode }), sleep: steppedSleep().sleep });
+
+    const both = Promise.all([auth.startDeviceFlow(), auth.startDeviceFlow()]);
+    await vi.waitFor(() => expect(requestDeviceCode).toHaveBeenCalled());
+    give(DEVICE);
+
+    expect(await both).toEqual([pending, pending]);
+    expect(requestDeviceCode).toHaveBeenCalledTimes(1);
+  });
+
+  it("cancelling while the sign-in is being saved removes it again", async () => {
+    const { store, ops, saving, release } = gatedStore();
+    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce: polls({ kind: "token", tokens: tokens(NOW) }) }) });
+
+    await auth.startDeviceFlow();
+    await saving();
+    expect(await auth.cancelDeviceFlow()).toEqual({ state: "signed_out" });
+    release();
+
+    await vi.waitFor(() => expect(ops).toEqual(["set", "delete"]));
+    expect(await store.get()).toBeUndefined();
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+  });
+
+  it("closing while the sign-in is being saved keeps it for the next start", async () => {
+    const { store, ops, saving, release } = gatedStore();
+    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce: polls({ kind: "token", tokens: tokens(NOW) }) }) });
+
+    await auth.startDeviceFlow();
+    await saving();
+    auth.close();
+    release();
+    await vi.waitFor(() => expect(ops).toEqual(["set"]));
+    await settle();
+
+    expect(ops).toEqual(["set"]);
+    expect(await make({ store }).auth.status()).toEqual({ state: "signed_in", login: LOGIN, saved: true });
   });
 
   it("close stops polling", async () => {
@@ -229,6 +323,17 @@ describe("GitHub sign-in", () => {
     expect(await auth.signOut()).toEqual({ state: "signed_out" });
     expect(await store.get()).toBeUndefined();
     expect(await auth.token()).toBeUndefined();
+  });
+
+  it.each([
+    ["no refresh token", { accessToken: "ghu_access-1", expiresAt: NOW - 1, login: LOGIN }],
+    ["an expired refresh token", { ...tokens(NOW - 9 * HOUR), refreshExpiresAt: NOW - 1 }],
+  ])("an expired sign-in with %s is dropped: signed out, and the store emptied", async (_name, saving) => {
+    const store = createMemoryStore(saved(saving));
+    const { auth } = make({ store });
+
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
   });
 
   it("an unreadable saved sign-in counts as signed out and is deleted", async () => {
@@ -267,6 +372,23 @@ describe("GitHub sign-in", () => {
     expect(await stored(inner)).toEqual({ ...tokens(NOW, 2), login: LOGIN });
     expect(await auth.token()).toEqual(first);
     expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("signing out while refreshed tokens are being saved ends signed out, with no token", async () => {
+    const { store, saving, release } = gatedStore(saved({ ...tokens(NOW - 7 * HOUR), login: LOGIN }));
+    const refresh = vi.fn(() => Promise.resolve(tokens(NOW, 2)));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    const token = auth.token();
+    await saving();
+    const signingOut = auth.signOut();
+    await vi.waitFor(async () => expect(await auth.status()).toEqual({ state: "signed_out" }));
+    release();
+
+    expect(await signingOut).toEqual({ state: "signed_out" });
+    expect(await token).toBeUndefined();
+    expect(await store.get()).toBeUndefined();
+    expect(await auth.status()).toEqual({ state: "signed_out" });
   });
 
   it.each([

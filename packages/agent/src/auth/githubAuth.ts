@@ -3,7 +3,6 @@ import { z } from "zod";
 import { GitHubOAuthError, type createGitHubOAuth, type DeviceCode, type GitHubTokens } from "./deviceFlow";
 import type { SecretStore } from "./secretStore";
 
-
 export interface GitHubAuth {
   status(): Promise<GitHubAuthStatus>;
   /** Pending; polls in the background until done. */
@@ -208,8 +207,9 @@ export function createGitHubAuth(deps: {
         await Promise.race([sleep(interval * 1000), current.stopped]);
         if (attempt !== current) return;
         if (now() >= current.expiresAt) return end(current, "expired");
-        // An attempt cancelled meanwhile ignores the answer: `end` and `complete` act only on the current one.
         const result = await oauth.pollOnce(current.code.deviceCode);
+        // Cancelled or closed while GitHub answered: the answer, even a token, is dropped without another request.
+        if (attempt !== current) return;
         switch (result.kind) {
           case "pending":
             break;
