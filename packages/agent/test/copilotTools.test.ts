@@ -34,6 +34,7 @@ const doc = snapshotOf([
   paragraph("p2", 1, "Fees are due within thirty (30) days; disputed fees within thirty (30) days of resolution."),
   paragraph("p3", 2, "Notices go to:\vLegal Department\v1 Main Street, Seattle."),
   paragraph("p4", 3, "Attn:\vLegal and Attn:\vLegal again."),
+  paragraph("p5", 4, ""),
 ]);
 
 const payIn15 = {
@@ -70,8 +71,8 @@ function setup(opts: { harness?: HarnessOptions; allowQuestions?: boolean; only?
 
 const suggestionsOf = (h: Harness): Suggestion[] => ofType(h.events, "suggestion").map((event) => event.suggestion);
 
-/** A refusal for `reason`, whatever its hint. */
-const refusal = (reason: string): unknown => expect.objectContaining({ ok: false, reason });
+/** A refusal for `reason`, with a hint for the model. */
+const refusal = (reason: string): unknown => ({ ok: false, reason, hint: expect.any(String) as string });
 
 /** Resolves once every pending promise callback has run. */
 const settle = (): Promise<void> => new Promise((resolve) => setImmediate(resolve));
@@ -140,15 +141,14 @@ describe("Counsel's tools", () => {
 
   test("unknown pid, missing quote and ambiguous find return reasons the model can use", async () => {
     const { h, call } = setup();
-    const hinted = (reason: string): unknown => ({ ok: false, reason, hint: expect.any(String) as string });
     const missing = "sixty (60) days";
 
-    expect(await call("propose_edit", { ...payIn15, pid: "p9" })).toEqual(hinted("unknown_pid"));
-    expect(await call("propose_edit", { ...payIn15, find: missing })).toEqual(hinted("not_found"));
+    expect(await call("propose_edit", { ...payIn15, pid: "p9" })).toEqual(refusal("unknown_pid"));
+    expect(await call("propose_edit", { ...payIn15, find: missing })).toEqual(refusal("not_found"));
     expect(await call("flag", { pid: "p1", quote: missing, title: "Notice", rationale: "Short." })).toEqual(
-      hinted("quote_not_found"),
+      refusal("quote_not_found"),
     );
-    expect(await call("cite", { pid: "p1", quote: missing })).toEqual(hinted("quote_not_found"));
+    expect(await call("cite", { pid: "p1", quote: missing })).toEqual(refusal("quote_not_found"));
     expect(await call("propose_edit", { ...payIn15, pid: "p2" })).toEqual({
       ok: false,
       reason: "ambiguous",
@@ -239,6 +239,27 @@ describe("Counsel's tools", () => {
     expect(flag?.quote).toBe("Legal Department\v1 Main");
     expect(ofType(h.events, "citation")[0]?.quote).toBe("go to:\vLegal");
     expect(applyOps(second?.baseText ?? "", second?.ops ?? [])).toBe("Attn:\vLegal and Attn:\vCounsel again.");
+  });
+
+  test("a paragraph or a replacement holding a line break is refused before it is built", async () => {
+    const { h, call } = setup();
+    const lineBreak = { ok: false, reason: "line_break", hint: "Propose one paragraph per call, with no line breaks." };
+
+    for (const separator of ["\n", "\r", "\r\n", "\v", "\f", "\u0085", "\u2028", "\u2029"]) {
+      const text = `Invoices are sent by post.${separator}Receipts are sent by email.`;
+      const insert = { kind: "insert", pid: "p1", text, title: "Invoices", rationale: "Why." };
+      expect(await call("propose_paragraph", insert)).toEqual(lineBreak);
+      expect(await call("propose_edit", { ...payIn15, replace: `fifteen (15)${separator}days` })).toEqual(lineBreak);
+    }
+    expect(h.events).toEqual([]);
+  });
+
+  test("a suggestion the contract refuses still tells the model what to do", async () => {
+    const { h, call } = setup();
+    // A paragraph suggestion quotes its paragraph's first words, and an empty paragraph has none.
+    const deletion = { kind: "delete", pid: "p5", title: "Drop the empty paragraph", rationale: "Why." };
+    expect(await call("propose_paragraph", deletion)).toEqual(refusal("invalid_suggestion"));
+    expect(h.events).toEqual([]);
   });
 
   test("a guarded edit is refused with its reason and never emitted", async () => {
@@ -348,9 +369,23 @@ describe("Counsel's tools", () => {
     const queued = call("ask_question", question);
     await settle();
     h.abort();
-    expect(await asked).toEqual({ ok: false, reason: "cancelled" });
-    expect(await queued).toEqual({ ok: false, reason: "cancelled" });
+    expect(await asked).toEqual(refusal("cancelled"));
+    expect(await queued).toEqual(refusal("cancelled"));
     expect(ofType(h.events, "question")).toHaveLength(1);
+  });
+
+  test("ask_question replies questions_unavailable while another round is open", async () => {
+    const { h, call } = setup();
+    const playbook = { id: "firm-mutual-nda-playbook", label: "Mutual NDA playbook" };
+    void h.ctx.ask([
+      { questionId: "source-1", prompt: "Which playbook should I use?", options: [playbook], allowFreeText: false },
+    ]);
+
+    expect(await call("ask_question", question)).toEqual(refusal("questions_unavailable"));
+    expect(ofType(h.events, "question").map((asked) => asked.questionId)).toEqual(["source-1"]);
+    expect(h.logs.map((entry) => entry.details)).toEqual([
+      { runId: "run-1", tool: "ask_question", reason: "questions_unavailable" },
+    ]);
   });
 
   test("the 61st tool call returns budget and emits nothing", async () => {
@@ -365,8 +400,8 @@ describe("Counsel's tools", () => {
     expect(state).toMatchObject({ toolCalls: 62, suggestions: 0, citations: 1 });
   });
 
-  test("the 41st suggestion returns budget, and citations go on", async () => {
-    const { h, call } = setup();
+  test("after the 40th suggestion every tool returns budget", async () => {
+    const { h, state, call } = setup();
     const flag = { pid: "p1", quote: "thirty (30) days", title: "Payment terms", rationale: "Check." };
     for (let i = 0; i < 40; i += 1) expect(await call("flag", flag)).toMatchObject({ ok: true });
 
@@ -374,7 +409,11 @@ describe("Counsel's tools", () => {
     expect(await call("propose_edit", payIn15)).toEqual(refusal("budget"));
     const deletion = { kind: "delete", pid: "p2", title: "Drop", rationale: "Why." };
     expect(await call("propose_paragraph", deletion)).toEqual(refusal("budget"));
-    expect(await call("cite", { pid: "p1", quote: "thirty (30) days" })).toEqual({ ok: true, id: "run-1-c1" });
-    expect(suggestionsOf(h)).toHaveLength(40);
+    expect(await call("cite", { pid: "p1", quote: "thirty (30) days" })).toEqual(refusal("budget"));
+    expect(await call("ask_question", question)).toEqual(refusal("budget"));
+    expect(ofType(h.events, "suggestion")).toHaveLength(40);
+    expect(ofType(h.events, "citation")).toEqual([]);
+    expect(ofType(h.events, "question")).toEqual([]);
+    expect(state).toMatchObject({ suggestions: 40, citations: 0, toolCalls: 45 });
   });
 });
