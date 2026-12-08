@@ -108,8 +108,10 @@ function queueScan(
  * keep their order. Not placed after the last paragraph or next to a table. A conflict when any of the
  * `INSERT_SCAN` paragraphs on its side already reads its text (an earlier apply landed), or when the anchor was
  * found again by its text and no longer reads it; an anchor found by its id may have changed, as an insert writes
- * over nobody's text. The insert is its own sync; the anchor's list, level and style follow in later ones
- * (`layOut`), so a failure there leaves it applied, unverified, and its record.
+ * over nobody's text. The insert is its own sync; the anchor's style, then its list and level, follow in later
+ * ones (`layOut`), so a failure there leaves it applied, unverified, and its record. Verified also needs the new
+ * paragraph to read back in the anchor's list at its level, and in its style (or "List Paragraph", which joining a
+ * list gives it on Mac).
  */
 async function insertBatch(
   ctx: Word.RequestContext,
@@ -141,7 +143,7 @@ async function insertBatch(
   doc.load("changeTrackingMode");
   const checks = [located, ...(placed ? [placed] : [])].map(queueIdentityCheck);
   const anchorText = queueCanonicalText(anchor, caps);
-  anchor.load("style,styleBuiltIn,isListItem,tableNestingLevel");
+  anchor.load("style,styleBuiltIn,tableNestingLevel");
   const list = anchor.listOrNullObject.load("id");
   const listItem = anchor.listItemOrNullObject.load("level");
   const control = anchor.parentContentControlOrNullObject.load("cannotEdit");
@@ -193,26 +195,31 @@ async function insertBatch(
   doc.changeTrackingMode = userMode;
   const comment =
     target.comment === undefined ? undefined : created.getRange("Whole").insertComment(target.comment).load("id");
-  created.load("uniqueLocalId,style,styleBuiltIn,isListItem");
+  created.load("uniqueLocalId,style,styleBuiltIn");
   const createdList = created.listOrNullObject.load("id");
   const createdItem = created.listItemOrNullObject.load("level");
   state.write = { target, pid: (after ? reference : anchor).uniqueLocalId, before: [] };
   await sync();
   const commentId = comment?.id;
 
-  // 5. Give it the anchor's list, level and style.
-  const from = listPlace(created.isListItem, createdList, createdItem);
-  const laidOut = await layOut(sync, created, from, listPlace(anchor.isListItem, list, listItem), anchor);
+  // 5. Give it the anchor's style, then the anchor's list and level.
+  const to = listPlace(list, listItem);
+  const layout = await layOut(sync, created, listPlace(createdList, createdItem), to, anchor);
 
-  // 6. Read back the new paragraph and the anchor.
+  // 6. Read back the new paragraph, its style and list, and the anchor.
   const text = queueCanonicalText(created, caps);
   const changes = created.getTrackedChanges().load("type,text");
+  created.load("style,styleBuiltIn");
+  createdList.load("id");
+  createdItem.load("level");
   const anchorAfter = queueCanonicalText(anchor, caps);
   await sync();
   // The paragraph is new: every tracked change in it is Counsel's.
   const landed = fingerprintsOf(changes);
   const verified =
-    laidOut &&
+    layout !== undefined &&
+    samePlace(listPlace(createdList, createdItem), to) &&
+    styledAs(created, anchor, layout.listCalled) &&
     text() === target.text &&
     anchorAfter() === live &&
     (target.comment === undefined || commentId !== undefined);
@@ -227,49 +234,71 @@ async function insertBatch(
 /** The list a paragraph is in and its level there; `undefined` when it isn't a list item. */
 type ListPlace = { id: number; level: number } | undefined;
 
-function listPlace(isListItem: boolean, list: Word.List, item: Word.ListItem): ListPlace {
-  return isListItem ? { id: list.id, level: item.level } : undefined;
+/** From a paragraph's loaded `listOrNullObject` and `listItemOrNullObject`. */
+function listPlace(list: Word.List, item: Word.ListItem): ListPlace {
+  return list.isNullObject || item.isNullObject ? undefined : { id: list.id, level: item.level };
+}
+
+function samePlace(a: ListPlace, b: ListPlace): boolean {
+  return a === undefined || b === undefined ? a === b : a.id === b.id && a.level === b.level;
+}
+
+function hasStyleOf(paragraph: Word.Paragraph, anchor: Word.Paragraph): boolean {
+  return anchor.styleBuiltIn === "Other"
+    ? paragraph.style === anchor.style
+    : paragraph.styleBuiltIn === anchor.styleBuiltIn;
 }
 
 /**
- * Moves the paragraph just inserted (`created`, now in the list `from`, with the style it took on) to the anchor's
- * list and level (`to`), then gives it the anchor's style, in syncs after the insert's and in the user's tracking
- * mode (the paragraph is a tracked insertion already). `false` when a sync failed; nothing is retried. Word for
- * Mac (16.120) fails `detachFromList` on a paragraph inserted in the same sync, and `attachToList` resets the style
- * to "List Paragraph" (probes): leaving a list gets a sync of its own, and the style is set last, after any list
- * change, else only when it differs.
+ * Whether the new paragraph reads in the anchor's style, or in "List Paragraph" once a list call ran: on Word for
+ * Mac (16.120) `attachToList` sets it, and setting the style back would take the paragraph out of the list (probes).
+ */
+function styledAs(created: Word.Paragraph, anchor: Word.Paragraph, listCalled: boolean): boolean {
+  return hasStyleOf(created, anchor) || (listCalled && created.styleBuiltIn === "ListParagraph");
+}
+
+/**
+ * Gives the paragraph just inserted (`created`, in the list `now` and the style it took on) the anchor's style,
+ * then the anchor's list and level (`to`), in syncs after the insert's and in the user's tracking mode (the
+ * paragraph is a tracked insertion already). On Word for Mac (16.120, probes) a paragraph inserted before a list
+ * item doesn't take on its list, `attachToList` sets "List Paragraph", and setting a list item's style takes it out
+ * of its list. So the style goes first, when it differs, and never after a list call, and the list is placed from
+ * what the paragraph reads once styled: attached when in no list; its level set when in the anchor's list; out of
+ * another list (or any, when the anchor is in none) in a sync of its own, then attached. `undefined` when a sync
+ * failed, and nothing is retried; otherwise whether a list call ran.
  */
 async function layOut(
   sync: Sync,
   created: Word.Paragraph,
-  from: ListPlace,
+  now: ListPlace,
   to: ListPlace,
   anchor: Word.Paragraph,
-): Promise<boolean> {
+): Promise<{ listCalled: boolean } | undefined> {
+  const styled = hasStyleOf(created, anchor);
+  if (styled && now === undefined && to === undefined) return { listCalled: false };
   try {
-    let listChanged = false;
+    if (!styled) {
+      if (anchor.styleBuiltIn === "Other") created.style = anchor.style;
+      else created.styleBuiltIn = anchor.styleBuiltIn;
+    }
+    const list = created.listOrNullObject.load("id");
+    const item = created.listItemOrNullObject.load("level");
+    await sync();
+    let from = listPlace(list, item);
+    let listCalled = false;
     if (from !== undefined && from.id !== to?.id) {
       created.detachFromList();
       await sync();
-      listChanged = true;
+      from = undefined;
+      listCalled = true;
     }
-    if (to !== undefined && from?.id !== to.id) {
-      created.attachToList(to.id, to.level);
-      listChanged = true;
-    } else if (to !== undefined && from !== undefined && from.level !== to.level) {
-      created.listItemOrNullObject.level = to.level;
-      listChanged = true;
-    }
-    const custom = anchor.styleBuiltIn === "Other";
-    const styled = custom ? created.style === anchor.style : created.styleBuiltIn === anchor.styleBuiltIn;
-    if (listChanged || !styled) {
-      if (custom) created.style = anchor.style;
-      else created.styleBuiltIn = anchor.styleBuiltIn;
-      await sync();
-    }
-    return true;
+    if (to === undefined || (from !== undefined && from.level === to.level)) return { listCalled };
+    if (from === undefined) created.attachToList(to.id, to.level);
+    else created.listItemOrNullObject.level = to.level;
+    await sync();
+    return { listCalled: true };
   } catch {
-    return false;
+    return undefined;
   }
 }
 

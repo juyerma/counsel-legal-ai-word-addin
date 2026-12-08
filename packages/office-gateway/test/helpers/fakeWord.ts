@@ -75,13 +75,18 @@ export type FakeWordInit = {
    */
   paragraphMark?: "\r" | "\n";
   /**
-   * Lists as on Word for Mac (16.120, probes): `detachFromList()` on a paragraph inserted earlier in the same sync
-   * fails it with a `GeneralException` (the commands before it ran), and `attachToList` sets the paragraph's style
-   * to "List Paragraph".
+   * Lists as on Word for Mac (16.120, probes): a paragraph inserted before a list item doesn't take on its list;
+   * `attachToList` sets the paragraph's style to "List Paragraph"; setting a list item's style takes it out of its
+   * list; and `detachFromList()` on a paragraph inserted earlier in the same sync fails it with a
+   * `GeneralException` (the commands before it ran).
    */
   macLists?: boolean;
   /** Every `detachFromList()` fails its sync with a `GeneralException`; the commands before it ran. */
   failDetachFromList?: boolean;
+  /** Word takes list writes but ignores their level: `attachToList` attaches at level 0, `ListItem.level` stays. */
+  ignoreListLevels?: boolean;
+  /** Word takes style writes but leaves the paragraph's style as it was. */
+  ignoreStyles?: boolean;
 };
 
 export type TrackingMode = "Off" | "TrackAll" | "TrackMineOnly";
@@ -294,13 +299,13 @@ class World {
 
   /**
    * Inserts a paragraph reading `text` before `next`. Like Word, which splits `next` to make room, it takes on
-   * `next`'s style, list and table. Under tracking, its text is an `Added` change.
+   * `next`'s style, list (not with `macLists`) and table. Under tracking, its text is an `Added` change.
    */
   insertParagraph(next: FakeParagraph, text: string): FakeParagraph {
     const p: FakeParagraph = { pid: `new${++this.#paragraphCount}`, text };
     if (next.styleBuiltIn !== undefined) p.styleBuiltIn = next.styleBuiltIn;
     if (next.style !== undefined) p.style = next.style;
-    if (next.list) p.list = { ...next.list };
+    if (next.list && this.init.macLists !== true) p.list = { ...next.list };
     if (next.tableNestingLevel !== undefined) p.tableNestingLevel = next.tableNestingLevel;
     this.paragraphs.splice(this.paragraphs.indexOf(next), 0, p);
     if (this.trackingMode !== "Off") {
@@ -321,20 +326,25 @@ class World {
     if (deleted !== undefined) deleted.text += this.init.paragraphMark ?? "";
   }
 
-  /** Sets one of `p`'s style fields; the other follows a paragraph that already has the style, as in Word. */
+  /**
+   * Sets one of `p`'s style fields; the other follows a paragraph that already has the style, as in Word. With
+   * `macLists`, a list item leaves its list.
+   */
   setStyle(p: FakeParagraph, field: "style" | "styleBuiltIn", value: string): void {
+    this.#paragraphWrite(`${p.pid}.${field} = ${value}`);
+    if (this.init.ignoreStyles === true) return;
     const other = field === "style" ? "styleBuiltIn" : "style";
     const like = this.paragraphs.find((q) => q !== p && paragraphField(q, field) === value);
     p[field] = value;
     p[other] = like === undefined ? (field === "style" ? "Other" : value) : String(paragraphField(like, other));
-    this.#paragraphWrite(`${p.pid}.${field} = ${value}`);
+    if (this.init.macLists === true) delete p.list;
   }
 
   /** Word numbers the item; the fake leaves `listString` empty. */
   attachToList(p: FakeParagraph, listId: number, level: number): void {
     // As Word documents: it fails on a paragraph that is already a list item.
     if (p.list) throw officeError("InvalidArgument", "fake Word: attachToList on a list item");
-    p.list = { id: listId, level, listString: "" };
+    p.list = { id: listId, level: this.init.ignoreListLevels === true ? 0 : level, listString: "" };
     if (this.init.macLists === true) {
       p.style = "List Paragraph";
       p.styleBuiltIn = "ListParagraph";
@@ -352,8 +362,9 @@ class World {
   }
 
   setListLevel(p: FakeParagraph, level: number): void {
-    if (!p.list) throw officeError("InvalidArgument", "fake Word: setting the level of a paragraph not in a list");
-    p.list = { ...p.list, level };
+    // As on Mac (probe), where the paragraph's listItem isn't found.
+    if (!p.list) throw officeError("ItemNotFound", "fake Word: setting the level of a paragraph not in a list");
+    if (this.init.ignoreListLevels !== true) p.list = { ...p.list, level };
     this.#paragraphWrite(`${p.pid}.listItem.level = ${level}`);
   }
 

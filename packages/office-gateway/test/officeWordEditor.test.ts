@@ -912,10 +912,11 @@ test("an inserted paragraph copies the anchor's style and list", async () => {
     style: "List Paragraph",
     list: { id: 7, level: 1 },
   });
+  // The style first: on Mac, setting a style after a list call takes the paragraph out of the list.
   expect(fake.log.paragraphCalls).toEqual([
     "h.insertParagraph(Before)",
-    `${added}.listItem.level = 1`,
     `${added}.styleBuiltIn = ListParagraph`,
+    `${added}.listItem.level = 1`,
   ]);
 });
 
@@ -933,11 +934,8 @@ test("an inserted paragraph leaves a list it inherited from the next paragraph",
   const added = applied((await editorFor(fake).apply([insert()]))[0]).record.pid;
   expect(fake.paragraph(added).list).toBeUndefined();
   expect(fake.paragraph("l").list).toEqual({ level: 0, listString: "1." });
-  expect(fake.log.paragraphCalls).toEqual([
-    "l.insertParagraph(Before)",
-    `${added}.detachFromList()`,
-    `${added}.styleBuiltIn = Normal`,
-  ]);
+  // Its style is already the anchor's, and nothing is styled after a list call.
+  expect(fake.log.paragraphCalls).toEqual(["l.insertParagraph(Before)", `${added}.detachFromList()`]);
 });
 
 test("an insert before a list item takes the anchor's list, and none from the paragraph before", async () => {
@@ -1417,12 +1415,40 @@ test("on Mac a text edit is verified, and Reject this run restores it", async ()
   expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
 });
 
+test("on Mac an insert after 4.2 is styled first, then numbered at 4.2's level", async () => {
+  // Probes: the new paragraph doesn't take on the "5." heading's list; attachToList makes it "List Paragraph"; and
+  // setting a style after that takes it out of the list again, so the style goes first.
+  const heading: FakeParagraph = {
+    pid: "h",
+    text: "Fees and Payment",
+    styleBuiltIn: "Heading1",
+    style: "Heading 1",
+    list: { id: 7, level: 0, listString: "5." },
+  };
+  const fake = createFakeWord({
+    paragraphs: [clause({ list: { id: 7, level: 1, listString: "4.2" } }), heading],
+    ...MAC,
+  });
+  const [r] = await editorFor(fake).apply([insert()]);
+  // Its style is "List Paragraph" only because it joined the list: still verified.
+  expect(r).toMatchObject({ status: "applied", verified: true });
+  const added = applied(r).record.pid;
+  expect(fake.paragraph(added)).toMatchObject({
+    list: { id: 7, level: 1 },
+    styleBuiltIn: "ListParagraph",
+    style: "List Paragraph",
+  });
+  expect(fake.log.paragraphCalls).toEqual([
+    "h.insertParagraph(Before)",
+    `${added}.styleBuiltIn = Normal`,
+    `${added}.attachToList(7, 1)`,
+  ]);
+});
+
 test.each([
-  // The probe's document: the next paragraph is in the anchor's list, a level up.
-  ["in the anchor's list at another level", { id: 7, level: 0, listString: "3." }, ["listItem.level = 1"]],
   ["in another list", { id: 9, level: 0, listString: "a." }, ["detachFromList()", "attachToList(7, 1)"]],
   ["in no list", undefined, ["attachToList(7, 1)"]],
-] as const)("on Mac an insert after a list item takes its list, level and style: the next paragraph is %s", async (
+] as const)("an insert after a list item is styled, then put in its list: the next paragraph is %s", async (
   _,
   list,
   listCalls,
@@ -1430,17 +1456,26 @@ test.each([
   const next: FakeParagraph = { pid: "n", text: "Next.", styleBuiltIn: "ListParagraph", style: "List Paragraph" };
   const fake = createFakeWord({
     paragraphs: [clause({ list: { id: 7, level: 1, listString: "2.1" } }), { ...next, ...(list ? { list } : {}) }],
-    ...MAC,
   });
   const [r] = await editorFor(fake).apply([insert()]);
   expect(r).toMatchObject({ status: "applied", verified: true });
   const added = applied(r).record.pid;
   expect(fake.paragraph(added)).toMatchObject({ styleBuiltIn: "Normal", style: "Normal", list: { id: 7, level: 1 } });
-  // Never detachFromList in the insert's own sync; the style last, as attachToList resets it.
+  // Leaving a list is a sync of its own; nothing is styled after a list call.
   expect(fake.log.paragraphCalls).toEqual([
     "n.insertParagraph(Before)",
-    ...[...listCalls, "styleBuiltIn = Normal"].map((call) => `${added}.${call}`),
+    ...["styleBuiltIn = Normal", ...listCalls].map((call) => `${added}.${call}`),
   ]);
+});
+
+test.each([
+  ["level", { ignoreListLevels: true }, clause({ list: { id: 7, level: 1, listString: "2.1" } })],
+  ["style", { ignoreStyles: true }, clause({ styleBuiltIn: "Other", style: "Clause Body" })],
+] as const)("an insert Word didn't give the anchor's %s is applied, unverified", async (_, init, anchor) => {
+  // Word took every write, but the read-back shows the new paragraph isn't laid out as the anchor.
+  const fake = createFakeWord({ paragraphs: [anchor, payment()], ...init });
+  const [r] = await editorFor(fake).apply([insert()]);
+  expect(r).toMatchObject({ status: "applied", verified: false, record: { postText: NOTICE } });
 });
 
 test("an insert whose list Word won't change stays applied, unverified, with its comment; Reject removes it", async () => {
