@@ -10,8 +10,8 @@ changes, only when the lawyer clicks Apply.
 ![Office.js](https://img.shields.io/badge/Office.js-Word_add--in-2B579A)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
 
-> **Status.** Milestones M0–M3 are built: 959 unit tests and 26 end-to-end tests pass, and the add-in has been
-> checked by hand in Word for Mac 16.120 and Word on the web. The model today is a **deterministic mock runner**:
+> **Status.** Milestones M0–M3 are built: 959 unit tests and 26 end-to-end tests pass, and the core flows have
+> been checked by hand in Word for Mac 16.120 and Word on the web. The model today is a **deterministic mock runner**:
 > scripted agents that read the real document, so everything is demoable without API keys. **Next is M4**,
 > GitHub Copilot as the real model runner; its security gate passed on 2026-12-08, and the runner itself isn't
 > built yet. See [Roadmap](#roadmap).
@@ -196,9 +196,9 @@ The safety properties that follow from it:
 - **Reject touches only Counsel's changes.** Counsel records the tracked changes each Apply created. Reject this run
   rejects those and only those, keeps any comment the lawyer replied to, and leaves a change alone (and says so) if
   it can no longer tell it apart from someone else's.
-- **Re-find by text.** Word gives paragraphs new ids when a document reopens. Apply, Show, highlights, citations and
-  Reject this run then find each paragraph by its exact text, nearest its old position, and treat ambiguity as a
-  conflict.
+- **Re-find by text.** Word may give paragraphs new ids when a document reopens (Microsoft documents them as
+  session-scoped). Apply, Show, highlights, citations and Reject this run then find each paragraph by its exact
+  text, nearest its old position, and treat ambiguity as a conflict.
 - **Nothing is written without a click.** There is no auto-apply mode. Locked content controls are detected and
   refused.
 
@@ -234,6 +234,9 @@ The safety properties that follow from it:
 - **Decisions on the record.** 24 architecture decision records, a tradeoffs index giving what each choice costs if
   it's wrong, and a progress log with test counts and the manual-check scripts. Lint forbids `eval`, `new Function`,
   `innerHTML` and `dangerouslySetInnerHTML`.
+- **How it was built.** Design first, then a written plan per milestone, implemented with AI coding agents (Claude
+  Opus 5.5): every task test-driven and code-reviewed before the next one started, a whole-branch review before
+  each merge, and the checks in real Word run by hand.
 
 ## Getting started
 
@@ -300,7 +303,7 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 │   └── e2e/              Playwright tests on the fake host
 ├── probe/                Office.js platform probe (M0, throwaway)
 ├── scripts/              sample .docx generator
-└── docs/                 development guide, screenshots
+└── docs/                 decisions, tradeoffs, progress, development guide, screenshots
 ```
 
 ## Roadmap
@@ -310,7 +313,7 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 | M0 | Office.js platform probe on Word and Outlook (web, Mac); Copilot SDK spike | Done |
 | M1 | Monorepo, contracts, gateway, agent service, a mock Ask run with citations | Done |
 | M2 | The complete Word thread: suggestions, tracked changes, rebase and conflicts, Reject this run | Done |
-| M3 | Agents, Library and matters, clarifying questions, paragraph inserts and deletes, saved threads and History | Done; checked in Word for Mac 16.120 and Word on the web |
+| M3 | Agents, Library and matters, clarifying questions, paragraph inserts and deletes, saved threads and History | Done; core flows checked by hand in Word for Mac 16.120 and Word on the web |
 | M4 | GitHub Copilot as the model runner | Next: gate passed 2026-12-08, runner not built |
 | M5 | Outlook: a legal brief of received mail, suggested changes in drafts | Not started |
 | M6 | Hardening and release | Not started |
@@ -318,7 +321,7 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 ## Documentation
 
 - [Development guide](docs/development.md)
-- [Platform probe](probe/README.md)
+- [Platform probe](probe/README.md): the Office.js checks run in real Word and Outlook before building
 
 ## License
 
