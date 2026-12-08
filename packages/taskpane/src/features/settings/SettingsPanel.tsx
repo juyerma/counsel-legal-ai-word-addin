@@ -63,7 +63,10 @@ type CopilotAccountProps = {
   noticeId: string;
 };
 
-/** Copilot's account on this machine, under its runner: while Copilot isn't signed in, a line that says so. */
+/**
+ * Copilot's account on this machine, under its runner while it is chosen: while Copilot isn't signed in, a line that
+ * says so.
+ */
 function CopilotAccount({ copilot, noticeId }: CopilotAccountProps) {
   const styles = useStyles();
   if (copilot === undefined || copilot.available) return null;
@@ -135,9 +138,16 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
     onClose();
   };
 
+  const copilotChosen = runner.provider === "copilot";
   const signedOut = copilot?.available === false;
-  const models = copilot?.models ?? [];
-  const model = models.find((listed) => listed.id === runner.model);
+  const listedModels = copilot?.models ?? [];
+  const chosenModel = runner.model;
+  // A model kept while the service lists none is shown by its id, so the list shows what runs send.
+  const models =
+    chosenModel === undefined || listedModels.some((listed) => listed.id === chosenModel)
+      ? listedModels
+      : [...listedModels, { id: chosenModel, name: chosenModel }];
+  const model = models.find((listed) => listed.id === chosenModel);
   return (
     <section className={styles.root} aria-labelledby={titleId} onKeyDown={closeOnEscape}>
       <div className={styles.header}>
@@ -155,13 +165,13 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
             <Radio
               value="copilot"
               label={t("settings.runner.copilot")}
-              aria-describedby={signedOut ? noticeId : undefined}
+              aria-describedby={copilotChosen && signedOut ? noticeId : undefined}
             />
           </RadioGroup>
         </Field>
-        <CopilotAccount copilot={copilot} noticeId={noticeId} />
+        {copilotChosen && <CopilotAccount copilot={copilot} noticeId={noticeId} />}
       </div>
-      {runner.provider === "copilot" && copilot !== undefined && (
+      {copilotChosen && copilot !== undefined && (
         <Field label={t("settings.model")}>
           <Dropdown
             className={styles.model}

@@ -501,7 +501,7 @@ describe("thread store", () => {
   });
 
   it("a failed cancel that can't reach the service doesn't blame Copilot", async () => {
-    const ctx = setupThread();
+    const ctx = setupThread({ runner: () => ({ provider: "copilot" }) });
     const { done } = await startStreaming(ctx);
     const unreachable = createApiClient({
       baseUrl: "/api/v1",

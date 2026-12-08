@@ -183,6 +183,25 @@ describe("Settings", () => {
     await settle(() => feed("run-2").push([1, completed]));
   });
 
+  test("an empty model list keeps the saved model, and shows it", async () => {
+    // Signed out, or the service couldn't list the models: it doesn't know them, and takes any model.
+    const storage = memoryStore();
+    storage.set(RUNNER_KEY, JSON.stringify({ provider: "copilot", model: "gpt-5" }));
+    const { api, feed } = await renderApp(storage, signedOut);
+
+    await settle(() => fireEvent.click(settingsButton()));
+    expect(saved(storage)).toEqual({ provider: "copilot", model: "gpt-5" });
+    expect(modelField()?.textContent).toBe("gpt-5");
+    await settle(() => fireEvent.click(modelField() ?? document.body));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["Default", "gpt-5"]);
+    await settle(() => fireEvent.keyDown(modelField() ?? document.body, { key: "Escape" }));
+
+    await settle(() => fireEvent.click(back()));
+    await ask();
+    expect(sent(api, 0)).toMatchObject({ provider: "copilot", model: "gpt-5" });
+    await settle(() => feed().push([1, completed]));
+  });
+
   test("when the runners can't load, the choice stays and the model list is hidden", async () => {
     const storage = memoryStore();
     storage.set(RUNNER_KEY, JSON.stringify({ provider: "copilot", model: "gpt-5" }));
@@ -209,11 +228,12 @@ describe("Settings", () => {
   test("a Copilot run that fails signed out says so and points to Settings", async () => {
     const { api, feed } = await renderApp(memoryStore(), signedOut);
     await settle(() => fireEvent.click(settingsButton()));
-    // Copilot can be chosen signed out, and says what it needs.
-    const hint = screen.getByText(SIGN_IN_FIRST);
-    expect(runner(COPILOT).getAttribute("aria-describedby")).toContain(hint.id);
+    expect(screen.queryByText(SIGN_IN_FIRST)).toBeNull();
+    // Copilot can be chosen signed out, and then says what it needs.
     await settle(() => fireEvent.click(runner(COPILOT)));
     expect(runner(COPILOT).checked).toBe(true);
+    const hint = screen.getByText(SIGN_IN_FIRST);
+    expect(runner(COPILOT).getAttribute("aria-describedby")).toContain(hint.id);
     expect(modelField()?.textContent).toBe("Default");
 
     await settle(() => fireEvent.click(back()));

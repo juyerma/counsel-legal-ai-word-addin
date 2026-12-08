@@ -20,7 +20,10 @@ export type SettingsState = {
   setProvider(provider: RunnerProvider): void;
   /** Chooses Copilot's model; undefined for its default. */
   setModel(model: string | undefined): void;
-  /** Copilot's models as the service lists them: a chosen model no longer among them falls back to the default. */
+  /**
+   * Copilot's models as the service lists them: a chosen model no longer among them falls back to the default. An
+   * empty list (signed out, or the models couldn't be listed) says nothing about the model, which stays chosen.
+   */
   modelsListed(models: readonly ModelInfo[]): void;
 };
 
@@ -56,7 +59,8 @@ export function createSettingsStore(storage: KeyValueStore = createLocalStore())
       },
       modelsListed(models) {
         const { model } = get().runner;
-        if (model !== undefined && !models.some((listed) => listed.id === model)) get().setModel(undefined);
+        if (model === undefined || models.length === 0) return;
+        if (!models.some((listed) => listed.id === model)) get().setModel(undefined);
       },
     };
   });
