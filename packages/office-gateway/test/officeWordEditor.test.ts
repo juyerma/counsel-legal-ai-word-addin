@@ -12,7 +12,7 @@ import type {
 } from "../src/word/editor/editorPort";
 import { createOfficeWordEditor } from "../src/word/editor/officeWordEditor";
 import type { WordRunMetrics } from "../src/word/runWord";
-import { createFakeWord, type FakeParagraph, type FakeWord } from "./helpers/fakeWord";
+import { createFakeWord, type FakeParagraph, type FakeWord, type FakeWordInit } from "./helpers/fakeWord";
 import { wordCaps } from "./helpers/wordFixtures";
 
 const PAYMENT = "Customer shall pay each invoice within thirty (30) days of receipt.";
@@ -1526,4 +1526,88 @@ test("an insert whose list Word won't change stays applied, unverified, with its
   });
   expect(fake.pids()).toEqual(["a", "l"]);
   expect(fake.comments()).toEqual([]);
+});
+
+/**
+ * Word for Mac (16.120): once a paragraph insertion is tracked earlier in the body, a wholly deleted paragraph's own
+ * getTrackedChanges() leaves out its deletion, while Body.getTrackedChanges() lists it.
+ */
+const MAC_DELETION = { type: "Deleted", text: `${PAYMENT}\r` } as const;
+
+test("on Mac a paragraph deleted after an insert records its deletion from the body's changes inside it", async () => {
+  // Two paragraphs read the same text: each record counts only the deletion inside its own paragraph.
+  const fake = createFakeWord({ paragraphs: [clause(), payment("p0"), payment()], ...MAC });
+  const targets = [insert(), remove({ suggestionId: "d0", pid: "p0" }), remove()];
+  const [, first, second] = await editorFor(fake).apply(targets);
+  for (const [r, pid] of [[first, "p0"], [second, "p1"]] as const) {
+    expect(r).toMatchObject({
+      status: "applied",
+      verified: true,
+      record: { pid, fingerprints: [MAC_DELETION], keyCounts: { [`Deleted:${PAYMENT}\r`]: 1 } },
+    });
+  }
+});
+
+test("on Mac Reject this run claims a deleted paragraph's deletion from the body's changes inside it", async () => {
+  const fake = createFakeWord({ paragraphs: [clause(), payment("p0"), payment()], ...MAC });
+  const editor = editorFor(fake);
+  const targets = [insert(), remove({ suggestionId: "d0", pid: "p0" }), remove()];
+  const records = (await editor.apply(targets)).map((r) => applied(r).record);
+  expect(await editor.rejectRun(records)).toEqual({
+    restored: ["i1", "d0", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.pids()).toEqual(["a", "p0", "p1"]);
+  for (const pid of ["p0", "p1"]) expect(fake.paragraph(pid)).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+});
+
+test("on Mac Reject this run restores a paragraph whose delete was saved without fingerprints", async () => {
+  // Saved before this fix: the record holds no fingerprints. The paragraph reads "" and, with its deletions, the
+  // record's text, so the deletion inside it whose text that is (with the paragraph mark) is claimed.
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], ...MAC });
+  const editor = editorFor(fake);
+  const [inserted, deleted] = (await editor.apply([insert(), remove()])).map((r) => applied(r).record);
+  if (inserted === undefined || deleted === undefined) throw new Error("expected two records");
+  const saved = { ...deleted, fingerprints: [], keyCounts: {} };
+  expect(await editor.rejectRun([inserted, saved])).toEqual({
+    restored: ["i1", "d1"],
+    leftAlone: [],
+    unverified: [],
+    commentsKept: [],
+  });
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: PAYMENT, trackedChanges: [] });
+
+  // One whose paragraph doesn't read its text, with deletions, is left alone.
+  const other = createFakeWord({ paragraphs: [clause(), payment()], ...MAC });
+  const otherEditor = editorFor(other);
+  const [, gone] = (await otherEditor.apply([insert(), remove()])).map((r) => applied(r).record);
+  if (gone === undefined) throw new Error("expected a record");
+  const writes = other.log.writes;
+  expect(
+    await otherEditor.rejectRun([{ ...gone, preText: PAYMENT_45, fingerprints: [], keyCounts: {} }]),
+  ).toEqual({ restored: [], leftAlone: ["d1"], unverified: [], commentsKept: [] });
+  expect(other.log.writes).toBe(writes);
+});
+
+test("on Mac a delete that landed before its sync failed records its deletion from the body", async () => {
+  // The insert takes syncs 1–5. The delete: 6 locate, 7 read, 8 write (keeps the delete, then fails).
+  const fake = createFakeWord({ paragraphs: [clause(), payment()], failOnSync: 8, ...MAC });
+  const [, r] = await editorFor(fake).apply([insert(), remove()]);
+  expect(r).toMatchObject({ status: "applied", verified: false, record: { fingerprints: [MAC_DELETION] } });
+});
+
+test("on Mac a failed reject re-reads a deleted paragraph's deletion through the body", async () => {
+  // Nothing is rejected before the sync fails, so Reject this run fails: the deletion is still in the body, though
+  // the paragraph's own list leaves it out.
+  const init: FakeWordInit = { paragraphs: [clause(), payment()], keepWrites: 0, ...MAC };
+  const fake = createFakeWord(init);
+  const editor = editorFor(fake);
+  const records = (await editor.apply([insert(), remove()])).map((r) => applied(r).record);
+  // Reject: 1 locate, 2 read, 3 the body's changes, 4 their places, 5 write.
+  init.failOnSync = fake.log.syncs + 5;
+  await expect(editor.rejectRun(records)).rejects.toMatchObject({ kind: "office" });
+  expect(fake.pids()).toEqual(["a", records[0]?.pid, "p1"]);
+  expect(fake.paragraph("p1")).toMatchObject({ canonical: "", trackedChanges: [MAC_DELETION] });
 });

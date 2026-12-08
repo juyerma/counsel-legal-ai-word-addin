@@ -10,6 +10,7 @@ import { queueCanonicalText } from "../canonicalText";
 import { locateParagraphs, queueIdentityCheck } from "../locate";
 import { runWord, type RunWordDeps } from "../runWord";
 import {
+  bodyChangesInside,
   failed,
   fingerprintsOf,
   locateGroup,
@@ -412,11 +413,11 @@ async function deleteBatch(
   await sync();
   const commentId = comment?.id;
 
-  // 3. Read the same paragraph back.
+  // 3. Read the same paragraph back: its deletion through the body when its own list leaves it out (Mac).
   const textAfter = queueCanonicalText(paragraph, caps);
   const changesAfter = paragraph.getTrackedChanges().load("type,text");
   await sync();
-  const landed = fingerprintsOf(changesAfter);
+  const landed = await deletedParagraphChanges(ctx, sync, paragraph, before, fingerprintsOf(changesAfter), textAfter());
   const verified = textAfter() === "" && (target.comment === undefined || commentId !== undefined);
   const commentIds = commentId === undefined ? [] : [commentId];
   state.result = paragraphApplied(target, verified, pid, {
@@ -424,6 +425,26 @@ async function deleteBatch(
     commentIds,
     changes: landed,
   });
+}
+
+/**
+ * A paragraph's tracked changes after deleting it, as `listed` by its own `getTrackedChanges()`; but when that holds
+ * no `Deleted` change beyond `before` though the paragraph reads `""` (`text`), the body's changes inside it, if
+ * they do (`bodyChangesInside`: on Mac the paragraph's own list can leave its deletion out).
+ */
+async function deletedParagraphChanges(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  paragraph: Word.Paragraph,
+  before: ChangeFingerprint[],
+  listed: ChangeFingerprint[],
+  text: string,
+): Promise<ChangeFingerprint[]> {
+  const deletes = (changes: ChangeFingerprint[]) => newChanges(before, changes).some((c) => c.type === "Deleted");
+  if (text !== "" || deletes(listed)) return listed;
+  const found = await bodyChangesInside(ctx, sync, new Map([["deleted", paragraph]]));
+  const inside = fingerprintsOf({ items: found.get("deleted") ?? [] });
+  return deletes(inside) ? inside : listed;
 }
 
 /**
@@ -476,10 +497,11 @@ async function recoverParagraph(
           });
         }
         if (text() !== "") return failure;
+        const deleted = await deletedParagraphChanges(ctx, sync, paragraph, w.before, landed, "");
         return paragraphApplied(target, false, w.pid, {
-          fingerprints: newChanges(w.before, landed),
+          fingerprints: newChanges(w.before, deleted),
           commentIds,
-          changes: landed,
+          changes: deleted,
         });
       },
       runDeps,

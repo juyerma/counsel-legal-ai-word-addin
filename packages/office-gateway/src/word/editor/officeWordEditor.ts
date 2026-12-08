@@ -2,11 +2,12 @@ import { applyOps, type TextOp } from "@counsel/shared";
 import type { Capabilities } from "../../capabilities";
 import { toCounselError } from "../../errors";
 import type { WriteQueue } from "../../queue/writeQueue";
-import { queueCanonicalText } from "../canonicalText";
+import { queueCanonicalText, queueTextWithDeletions, withoutParagraphMark } from "../canonicalText";
 import { locateParagraphs, locateParagraphsOrText, queueIdentityCheck, type LocatedParagraph } from "../locate";
 import { runWord, type RunWordDeps, type WordRunMetrics } from "../runWord";
 import { escapeWordSearch } from "../searchEscape";
 import {
+  bodyChangesInside,
   failed,
   fingerprintsOf,
   locateGroup,
@@ -421,7 +422,7 @@ function appliedResult(
 }
 
 /** Every tracked change in the collection, of any type, so indexes match `items`. */
-function changesOf(changes: Word.TrackedChangeCollection): Change[] {
+function changesOf(changes: Pick<Word.TrackedChangeCollection, "items">): Change[] {
   return changes.items.map((change) => ({ type: String(change.type), text: change.text }));
 }
 
@@ -442,8 +443,11 @@ type RejectState = {
   outcomes: RejectOutcome[];
   /** Per record: a comment of it was kept because the lawyer replied to it. */
   kept: boolean[];
-  /** Each paragraph's canonical text and tracked changes before rejecting. */
-  before: Map<string, { text: string; changes: Change[] }>;
+  /**
+   * Each paragraph's canonical text and tracked changes before rejecting; `viaBody` when the changes are the body's
+   * inside it (`bodyChangesInside`), as for a paragraph Counsel deleted whose own list lacks its deletion.
+   */
+  before: Map<string, { text: string; changes: Change[]; viaBody?: true }>;
   /** The records whose writes were queued, in queue order; set once the write sync is queued. */
   queued?: QueuedReject[];
 };
@@ -520,6 +524,28 @@ async function rejectBatch(
     read.check();
     state.before.set(pid, { text: read.text(), changes: changesOf(read.changes) });
   }
+  // A paragraph Counsel deleted whose own list can't give a delete record's changes (on Mac it can leave the
+  // deletion out), or holding a delete record saved without any: its changes are the body's inside it.
+  const viaBody = new Map(
+    [...reads].flatMap(([pid, read]) => {
+      const before = state.before.get(pid);
+      const deleted = before !== undefined && records.some((r) => r.pid === pid && readsViaBody(r, before));
+      return deleted ? [[pid, read.paragraph] as const] : [];
+    }),
+  );
+  const withDeletions = new Map([...viaBody].map(([pid, paragraph]) => [pid, queueTextWithDeletions(paragraph, caps)]));
+  const inside = await bodyChangesInside(ctx, sync, viaBody);
+  for (const [pid, items] of inside) {
+    const before = state.before.get(pid);
+    if (before) state.before.set(pid, { text: before.text, changes: changesOf({ items }), viaBody: true });
+  }
+  // A delete record saved without fingerprints gets them from its paragraph's deletion, or is left alone.
+  const claimable = records.flatMap((r, index) => {
+    const changes = state.before.get(r.pid)?.changes;
+    const saved = inside.has(r.pid) && savedWithout(r);
+    const record = saved ? withSavedDeletion(r, changes, withDeletions.get(r.pid)?.()) : r;
+    return record === undefined ? [] : [{ index, record }];
+  });
 
   // 2. Per paragraph, claim the changes of the records whose changes can be told apart from anyone else's; the
   // rest, every record in a locked paragraph, and an inserted paragraph holding someone else's comment are left
@@ -528,10 +554,11 @@ async function rejectBatch(
   for (const [pid, read] of reads) {
     const before = state.before.get(pid);
     if (!before || (!read.control.isNullObject && read.control.cannotEdit)) continue;
-    const mine = records.filter((r) => r.pid === pid);
-    const clear = new Set(unambiguousRecords(before.changes, mine));
+    const items = inside.get(pid) ?? read.changes.items;
+    const mine = claimable.filter((c) => c.record.pid === pid);
+    const clear = new Set(unambiguousRecords(before.changes, mine.map((c) => c.record)));
     const used = new Set<number>();
-    for (const record of mine) {
+    for (const { index, record } of mine) {
       if (removesOthersComments(record, (read.comments?.items ?? []).map((c) => c.id))) continue;
       const claimed = clear.has(record) ? claimChanges(before.changes, record.fingerprints, used) : undefined;
       if (claimed === undefined) continue;
@@ -539,10 +566,10 @@ async function rejectBatch(
       const ids = new Set(record.commentIds);
       const comments = (read.comments?.items ?? []).filter((c) => ids.has(c.id));
       candidates.push({
-        index: records.indexOf(record),
+        index,
         record,
         pid: read.paragraph.uniqueLocalId,
-        changes: claimed.flatMap((k) => read.changes.items[k] ?? []),
+        changes: claimed.flatMap((k) => items[k] ?? []),
         comments,
         commentIds: comments.map((c) => c.id),
         replies: comments.map((c) => c.replies.load("id")),
@@ -592,6 +619,39 @@ async function rejectBatch(
   }
 }
 
+/** A delete record saved before deletions were read through the body: it has no fingerprints. */
+function savedWithout(record: AppliedRecord): boolean {
+  return record.kind === "deleteParagraph" && record.fingerprints.length === 0;
+}
+
+/**
+ * Whether a record's changes must be read from the body's changes inside its paragraph: a delete record whose
+ * paragraph reads `""` (deleted), and whose fingerprints the paragraph's own list can't give, or that has none.
+ */
+function readsViaBody(record: AppliedRecord, before: { text: string; changes: Change[] }): boolean {
+  if (record.kind !== "deleteParagraph" || before.text !== "") return false;
+  return savedWithout(record) || claimChanges(before.changes, record.fingerprints, new Set()) === undefined;
+}
+
+/**
+ * A delete record saved without fingerprints, given them from the `Deleted` changes inside its paragraph
+ * (`changes`): when the paragraph reads, with its deletions, exactly the record's text (`withDeletions`), and those
+ * changes' texts, joined, are that text (a trailing paragraph mark allowed). `undefined` otherwise: it is left
+ * alone, as a record that can't be told apart from someone else's.
+ */
+function withSavedDeletion(
+  record: RejectRecord,
+  changes: Change[] | undefined,
+  withDeletions: string | undefined,
+): RejectRecord | undefined {
+  const deleted = (changes ?? []).filter((c) => c.type === "Deleted");
+  const joined = deleted.map((c) => c.text).join("");
+  if (withDeletions !== record.preText || deleted.length === 0) return undefined;
+  if (joined !== record.preText && withoutParagraphMark(joined) !== record.preText) return undefined;
+  const fingerprints = deleted.map(({ text }): ChangeFingerprint => ({ type: "Deleted", text }));
+  return { ...record, fingerprints, keyCounts: keyCountsOf(fingerprints, changes ?? []) };
+}
+
 /**
  * One paragraph's rejected records. When it read exactly as they left it, it must now read as before them, or the
  * text wasn't restored; once the lawyer has edited it since, there is nothing to compare.
@@ -630,15 +690,21 @@ async function recoverReject(
       const commented = new Set(queued.filter((q) => q.commentIds.length > 0).map((q) => q.record.pid));
       const reads = queueRejectReads(found, commented, caps);
       if (reads.size > 0) await sync();
+      for (const read of reads.values()) read.check();
+      // A paragraph whose changes were read through the body before rejecting is read the same way again.
+      const viaBody = new Map(
+        [...reads].flatMap(([pid, read]) => (before.get(pid)?.viaBody ? [[pid, read.paragraph] as const] : [])),
+      );
+      const inside = await bodyChangesInside(ctx, sync, viaBody);
 
       const gone = new Map<string, Map<string, number>>();
       for (const [pid, read] of reads) {
-        read.check();
         const counts = new Map<string, number>();
         const count = (change: Change, n: number) =>
           counts.set(fingerprintKey(change), (counts.get(fingerprintKey(change)) ?? 0) + n);
         for (const change of before.get(pid)?.changes ?? []) count(change, 1);
-        for (const change of changesOf(read.changes)) count(change, -1);
+        const items = inside.get(pid);
+        for (const change of items ? changesOf({ items }) : changesOf(read.changes)) count(change, -1);
         gone.set(pid, counts);
       }
       let landed = false;

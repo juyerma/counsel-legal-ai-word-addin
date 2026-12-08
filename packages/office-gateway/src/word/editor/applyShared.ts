@@ -66,7 +66,7 @@ export function writeFailure(target: ApplyTarget, code: string | undefined): App
     : failed(target, "office_error");
 }
 
-export function fingerprintsOf(changes: Word.TrackedChangeCollection): ChangeFingerprint[] {
+export function fingerprintsOf(changes: Pick<Word.TrackedChangeCollection, "items">): ChangeFingerprint[] {
   return changes.items.flatMap((change): ChangeFingerprint[] => {
     const type = String(change.type);
     return type === "Added" || type === "Deleted" ? [{ type, text: change.text }] : [];
@@ -82,4 +82,36 @@ export function newChanges(before: ChangeFingerprint[], after: ChangeFingerprint
     unmatched.splice(i, 1);
     return false;
   });
+}
+
+/** How a tracked change's range lies within a paragraph's whole range (`Range.compareLocationWith`). */
+const INSIDE = new Set<string>(["Inside", "InsideStart", "InsideEnd", "Equal"]);
+
+/**
+ * For each paragraph (keyed as given), the body's tracked changes whose range lies inside its whole range, in body
+ * order, with `type` and `text` loaded. Word for Mac (16.120) can leave a wholly deleted paragraph's deletion out of
+ * `Paragraph.getTrackedChanges()` once a paragraph insertion is tracked earlier in the body, while
+ * `Body.getTrackedChanges()` lists it (seen in real Word). Two syncs, the first of which also sends whatever the
+ * caller queued; none for no paragraphs.
+ */
+export async function bodyChangesInside(
+  ctx: Word.RequestContext,
+  sync: Sync,
+  paragraphs: Map<string, Word.Paragraph>,
+): Promise<Map<string, Word.TrackedChange[]>> {
+  if (paragraphs.size === 0) return new Map();
+  const changes = ctx.document.body.getTrackedChanges().load("type,text");
+  await sync();
+  const wholes = [...paragraphs].map(([key, paragraph]) => [key, paragraph.getRange("Whole")] as const);
+  const places = changes.items.map((change) => {
+    const range = change.getRange();
+    return { change, relations: new Map(wholes.map(([key, whole]) => [key, range.compareLocationWith(whole)])) };
+  });
+  if (places.length > 0) await sync();
+  return new Map(
+    [...paragraphs.keys()].map((key) => [
+      key,
+      places.flatMap(({ change, relations }) => (INSIDE.has(String(relations.get(key)?.value)) ? [change] : [])),
+    ]),
+  );
 }

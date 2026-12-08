@@ -78,8 +78,9 @@ export type FakeWordInit = {
    * Lists as on Word for Mac (16.120, probes): a paragraph inserted before a list item doesn't take on its list;
    * `attachToList` sets the paragraph's style to "List Paragraph"; setting a list item's style takes it out of its
    * list; `detachFromList()` on a paragraph inserted earlier in the same sync fails it with a `GeneralException`
-   * (the commands before it ran); and the object `insertParagraph` returned misreads its list
-   * (`staleInsertedParagraph`).
+   * (the commands before it ran); the object `insertParagraph` returned misreads its list
+   * (`staleInsertedParagraph`); and a wholly deleted paragraph's own `getTrackedChanges()` leaves out its
+   * deletion while a tracked paragraph insertion is earlier in the body (`body.getTrackedChanges()` still lists it).
    */
   macLists?: boolean;
   /**
@@ -236,6 +237,8 @@ class World {
   readonly #anchors = new Set<Anchor>();
   readonly #deletions = new Map<FakeParagraph, Deletion[]>();
   readonly #positions = new WeakMap<TrackedChangeModel, ChangePosition>();
+  /** The `Deleted` changes `Paragraph.delete()` made, each covering its whole paragraph. */
+  readonly #paragraphDeletions = new WeakSet<TrackedChangeModel>();
   #commentCount = 0;
   #paragraphCount = 0;
   trackingMode: TrackingMode;
@@ -331,7 +334,30 @@ class World {
     this.log.paragraphCalls.push(`${p.pid}.delete()`);
     this.write(p, 0, canonicalOf(p).length, "");
     const deleted = p.trackedChanges?.at(-1);
-    if (deleted !== undefined) deleted.text += this.init.paragraphMark ?? "";
+    if (deleted !== undefined) {
+      deleted.text += this.init.paragraphMark ?? "";
+      this.#paragraphDeletions.add(deleted);
+    }
+  }
+
+  /** Whether `change` inserted or deleted its whole paragraph. */
+  coversParagraph(change: TrackedChangeModel): boolean {
+    const position = this.#positions.get(change);
+    return this.#paragraphDeletions.has(change) || (position !== undefined && "paragraph" in position);
+  }
+
+  /**
+   * Whether `p`'s own `getTrackedChanges()` leaves `change` out: with `macLists`, its whole-paragraph deletion,
+   * while a paragraph inserted as a tracked change is earlier in the body (Mac, 16.120).
+   */
+  omitsFromParagraph(p: FakeParagraph, change: TrackedChangeModel): boolean {
+    if (this.init.macLists !== true || !this.#paragraphDeletions.has(change)) return false;
+    return this.paragraphs.slice(0, this.paragraphs.indexOf(p)).some((q) =>
+      (q.trackedChanges ?? []).some((c) => {
+        const position = this.#positions.get(c);
+        return position !== undefined && "paragraph" in position;
+      }),
+    );
   }
 
   /**
@@ -847,7 +873,9 @@ class FakeParagraphProxy {
     const range = new FakeRange(this.ctx);
     this.ctx.queue(() => {
       const end = location === "Start" ? 0 : canonicalOf(this.model).length;
-      range.resolve({ paragraphs: [this.model], text: "", anchor: this.ctx.world.anchor(this.model, 0, end) });
+      const anchor = this.ctx.world.anchor(this.model, 0, end);
+      const whole = location === "Whole" ? { paragraph: true as const } : {};
+      range.resolve({ paragraphs: [this.model], text: "", anchor, ...whole });
     });
     return range;
   }
@@ -895,7 +923,16 @@ class FakeParagraphCollection {
  * A range's paragraphs and text; a range inside one paragraph also has a live `anchor`, which is its text. `whole`:
  * the body's whole range, logged as `"Whole"`.
  */
-type RangeSpec = { paragraphs: FakeParagraph[]; text: string; anchor?: Anchor; whole?: true };
+type RangeSpec = {
+  paragraphs: FakeParagraph[];
+  text: string;
+  anchor?: Anchor;
+  whole?: true;
+  /** A paragraph's whole range (`Paragraph.getRange("Whole")`). */
+  paragraph?: true;
+  /** A tracked change's range: `true` when the change inserted or deleted its whole paragraph. */
+  change?: { wholeParagraph: boolean };
+};
 
 function rangeText(spec: RangeSpec): string {
   return spec.anchor ? anchorText(spec.anchor) : spec.text;
@@ -995,6 +1032,33 @@ class FakeRange {
       const { paragraph, start, end } = this.#anchor;
       this.ctx.world.write(paragraph, start, end, "");
     }, true);
+  }
+
+  /**
+   * Only a tracked change's range against a paragraph's whole range is modelled, by paragraph: "Equal" for a change
+   * that inserted or deleted that whole paragraph, "Inside" for another change within it, "ContainsStart",
+   * "ContainsEnd" or "Contains" for one spanning it and others, else "Before" or "After".
+   */
+  compareLocationWith(range: FakeRange): FakeClientResult<string> {
+    const result = new FakeClientResult<string>();
+    this.ctx.queue(() => {
+      const change = this.#resolved;
+      const other = range.#resolved;
+      const target = other.paragraphs[0];
+      if (change.change === undefined || other.paragraph !== true || target === undefined) {
+        throw new Error("fake Word: compareLocationWith is modelled only for a tracked change and a paragraph");
+      }
+      const { paragraphs } = this.ctx.world;
+      const at = paragraphs.indexOf(target);
+      const first = paragraphs.indexOf(change.paragraphs[0] ?? target);
+      const last = first + change.paragraphs.length - 1;
+      if (at === -1 || first === -1) throw officeError("ItemNotFound", "fake Word: the range is gone");
+      if (last < at) return result.resolve("Before");
+      if (first > at) return result.resolve("After");
+      if (first === at && last === at) return result.resolve(change.change.wholeParagraph ? "Equal" : "Inside");
+      result.resolve(first === at ? "ContainsStart" : last === at ? "ContainsEnd" : "Contains");
+    });
+    return result;
   }
 
   insertComment(text: string): FakeCommentProxy {
@@ -1199,7 +1263,9 @@ class FakeTrackedChange {
   }
 
   getRange(): FakeRange {
-    return new FakeRange(this.ctx, { paragraphs: this.spec.paragraphs, text: this.spec.text });
+    const wholeParagraph = this.ctx.world.coversParagraph(this.spec.model);
+    const { paragraphs, text } = this.spec;
+    return new FakeRange(this.ctx, { paragraphs, text, change: { wholeParagraph } });
   }
 
   reject(): void {
@@ -1232,7 +1298,8 @@ class FakeTrackedChangeCollection {
             }),
           ),
         )
-        .filter((spec) => this.scope === undefined || spec.paragraphs.includes(this.scope));
+        .filter((spec) => this.scope === undefined || spec.paragraphs.includes(this.scope))
+        .filter((spec) => this.scope === undefined || !this.ctx.world.omitsFromParagraph(this.scope, spec.model));
       this.#items = pageOf(all, load).map((spec) => {
         const change = new FakeTrackedChange(this.ctx, spec);
         change.setLoaded(load.select);

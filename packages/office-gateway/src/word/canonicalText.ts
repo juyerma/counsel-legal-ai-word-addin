@@ -5,7 +5,7 @@ import type { Capabilities } from "../capabilities";
  * `getText` returns with `\r` (probe), which `Paragraph.text` and the web never have. A host reporting the mark as
  * `\n` loses that instead. Every read Counsel compares goes through here, so both sides of a comparison agree.
  */
-function withoutParagraphMark(text: string): string {
+export function withoutParagraphMark(text: string): string {
   return text.endsWith("\r") || text.endsWith("\n") ? text.slice(0, -1) : text;
 }
 
