@@ -1,10 +1,12 @@
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import Fastify, { type FastifyInstance, type FastifyServerOptions } from "fastify";
+import type { GitHubAuth } from "./auth/githubAuth";
 import type { AgentCatalog } from "./catalog/agentCatalog";
 import type { AgentConfig } from "./config";
 import { sendApiError } from "./http/apiError";
 import type { Library } from "./library/library";
 import { registerAgentRoutes } from "./routes/agents";
+import { registerAuthRoutes } from "./routes/auth";
 import { registerLibraryRoutes } from "./routes/library";
 import { registerProviderRoutes } from "./routes/providers";
 import { registerThreadRoutes } from "./routes/threads";
@@ -16,6 +18,8 @@ export interface AppDeps {
   config: AgentConfig;
   token: string;
   runners: RunnerRegistry;
+  /** The GitHub sign-in Copilot runs with. */
+  auth: GitHubAuth;
   catalog: AgentCatalog;
   library: Library;
   /** Where runs are saved as threads. */
@@ -83,6 +87,7 @@ export function buildApp(deps: AppDeps): FastifyInstance {
   app.setNotFoundHandler((_request, reply) => sendApiError(reply, 404, "protocol_error", "Unknown endpoint"));
 
   app.get("/v1/health", () => ({ ok: true }));
+  registerAuthRoutes(app, deps);
   registerProviderRoutes(app, deps);
   registerAgentRoutes(app, deps);
   registerLibraryRoutes(app, deps);

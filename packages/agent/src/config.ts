@@ -1,6 +1,7 @@
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { ProviderId } from "@counsel/shared";
+import { DEFAULT_GITHUB_CLIENT_ID } from "./auth/githubApp";
 
 /** The `packages/agent` directory, derived from this module's location rather than the working directory. */
 export const packageDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -13,8 +14,19 @@ export interface AgentConfig {
   /** Where saved threads live, one `<id>.json` file each. */
   threadsDir: string;
   defaultProvider: ProviderId;
+  /** Signing in to GitHub, whose token Copilot runs with. */
+  github: {
+    /** The GitHub App the device flow signs in to. */
+    clientId: string;
+    baseUrl: string;
+    apiBaseUrl: string;
+    /** `GITHUB_TOKEN`: when set, it is used instead of a sign-in from the pane. */
+    envToken?: string;
+    /** Where the sign-in is kept: the OS keychain, or memory (lost on restart) for tests and CI. */
+    secretStore: "keychain" | "memory";
+  };
   providers: {
-    copilot?: { token: string; model?: string };
+    copilot: { model?: string };
     anthropic?: { apiKey: string; model: string };
     openai?: { apiKey: string; model: string };
   };
@@ -29,14 +41,32 @@ function read(env: NodeJS.ProcessEnv, name: string): string | undefined {
   return value ? value : undefined;
 }
 
-function readProviders(env: NodeJS.ProcessEnv): AgentConfig["providers"] {
-  const providers: AgentConfig["providers"] = {};
+function readUrl(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  const value = read(env, name);
+  if (value === undefined) return undefined;
+  const protocol = URL.canParse(value) ? new URL(value).protocol : undefined;
+  if (protocol !== "http:" && protocol !== "https:") throw new Error(`${name} must be an http(s) URL.`);
+  return value;
+}
 
-  const githubToken = read(env, "GITHUB_TOKEN");
-  if (githubToken) {
-    const model = read(env, "COUNSEL_COPILOT_MODEL");
-    providers.copilot = model ? { token: githubToken, model } : { token: githubToken };
+function readGitHub(env: NodeJS.ProcessEnv): AgentConfig["github"] {
+  const secretStore = read(env, "COUNSEL_SECRET_STORE") ?? "keychain";
+  if (secretStore !== "keychain" && secretStore !== "memory") {
+    throw new Error("COUNSEL_SECRET_STORE must be one of: keychain, memory.");
   }
+  const envToken = read(env, "GITHUB_TOKEN");
+  return {
+    clientId: read(env, "COUNSEL_GITHUB_CLIENT_ID") ?? DEFAULT_GITHUB_CLIENT_ID,
+    baseUrl: readUrl(env, "COUNSEL_GITHUB_URL") ?? "https://github.com",
+    apiBaseUrl: readUrl(env, "COUNSEL_GITHUB_API_URL") ?? "https://api.github.com",
+    ...(envToken !== undefined && { envToken }),
+    secretStore,
+  };
+}
+
+function readProviders(env: NodeJS.ProcessEnv): AgentConfig["providers"] {
+  const copilotModel = read(env, "COUNSEL_COPILOT_MODEL");
+  const providers: AgentConfig["providers"] = { copilot: copilotModel ? { model: copilotModel } : {} };
 
   const anthropicKey = read(env, "ANTHROPIC_API_KEY");
   const anthropicModel = read(env, "COUNSEL_ANTHROPIC_MODEL");
@@ -69,6 +99,7 @@ export function loadConfig(env: NodeJS.ProcessEnv, overrides: Partial<AgentConfi
     devTokenFile: tokenFile ? path.resolve(repoRoot, tokenFile) : path.join(repoRoot, ".counsel", "dev-token"),
     threadsDir: threadsDir ? path.resolve(repoRoot, threadsDir) : path.join(repoRoot, ".counsel", "threads"),
     defaultProvider: defaultProvider.data,
+    github: readGitHub(env),
     providers: readProviders(env),
     paneDisconnectMs: 30_000,
     heartbeatMs: 15_000,

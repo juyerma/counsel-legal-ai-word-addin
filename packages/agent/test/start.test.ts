@@ -13,6 +13,7 @@ import { createRunnerRegistry } from "../src/runner/registry";
 import type { RunnerRegistry } from "../src/runner/types";
 import { handleShutdownSignals } from "../src/shutdown";
 import { startAgent, type RunningAgent } from "../src/startAgent";
+import { testAuth } from "./helpers/githubAuth";
 import { startRequest } from "./helpers/snapshots";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -39,10 +40,15 @@ afterEach(async () => {
   await fs.rm(dir, { recursive: true, force: true });
 });
 
-function start(port: number, runners: RunnerRegistry = createRunnerRegistry({})): Promise<RunningAgent> {
+function start(
+  port: number,
+  runners: RunnerRegistry = createRunnerRegistry({}),
+  auth = testAuth(),
+): Promise<RunningAgent> {
   return startAgent({
     config: loadConfig({}, { port, devTokenFile: tokenFile, threadsDir }),
     runners,
+    auth,
     catalog,
     library,
   });
@@ -110,6 +116,21 @@ describe("startAgent", () => {
     await agent.stop();
     agent = undefined;
     expect((await saved()).runs).toMatchObject([{ runId, status: "failed", error: { code: "unavailable" } }]);
+  });
+
+  it("stop ends a GitHub sign-in in progress", async () => {
+    const auth = testAuth();
+    agent = await start(0, undefined, auth);
+    const token = await fs.readFile(tokenFile, "utf8");
+    const res = await fetch(`http://127.0.0.1:${portOf(agent)}/v1/auth/github/device`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}` },
+    });
+    expect(await res.json()).toMatchObject({ state: "pending" });
+
+    await agent.stop();
+    agent = undefined;
+    expect(await auth.status()).toEqual({ state: "signed_out" });
   });
 
   it("stop leaves a token file this process did not write", async () => {

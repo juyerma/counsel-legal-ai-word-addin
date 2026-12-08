@@ -12,6 +12,7 @@ import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunContext } from "../src/runner/types";
 import type { QuestionSpec } from "../src/runs/questions";
 import type { ThreadStore } from "../src/threads/threadStore";
+import { testAuth } from "./helpers/githubAuth";
 import { paragraph, snapshotOf, startRequest as makeStartRequest } from "./helpers/snapshots";
 import { tempThreads, type TempThreads } from "./helpers/threads";
 
@@ -53,6 +54,7 @@ async function start(
   const started = buildApp({
     config: loadConfig({}, { heartbeatMs: 60_000, paneDisconnectMs: 60_000, ...overrides }),
     token: TOKEN,
+    auth: testAuth(),
     runners: createRunnerRegistry({ mock: runner }),
     catalog,
     library,

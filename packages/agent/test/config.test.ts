@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import { generateDevToken, removeDevToken, writeDevToken } from "../src/auth/devToken";
+import { DEFAULT_GITHUB_CLIENT_ID } from "../src/auth/githubApp";
 import { loadConfig } from "../src/config";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
@@ -16,7 +17,13 @@ describe("loadConfig", () => {
       devTokenFile: path.join(repoRoot, ".counsel", "dev-token"),
       threadsDir: path.join(repoRoot, ".counsel", "threads"),
       defaultProvider: "mock",
-      providers: {},
+      github: {
+        clientId: DEFAULT_GITHUB_CLIENT_ID,
+        baseUrl: "https://github.com",
+        apiBaseUrl: "https://api.github.com",
+        secretStore: "keychain",
+      },
+      providers: { copilot: {} },
       paneDisconnectMs: 30000,
       heartbeatMs: 15000,
       runRetentionMs: 600000,
@@ -38,10 +45,9 @@ describe("loadConfig", () => {
     expect(loadConfig({ COUNSEL_THREADS_DIR: " " }).threadsDir).toBe(path.join(repoRoot, ".counsel", "threads"));
   });
 
-  it("a provider entry exists only when its key (and, for Anthropic/OpenAI, its model) is set", () => {
+  it("an Anthropic or OpenAI entry exists only when its key and model are set; Copilot's needs neither", () => {
     const config = loadConfig({
       COUNSEL_PROVIDER: "openai",
-      GITHUB_TOKEN: "gh-test",
       COUNSEL_COPILOT_MODEL: "",
       ANTHROPIC_API_KEY: "sk-ant-test",
       COUNSEL_ANTHROPIC_MODEL: "",
@@ -50,12 +56,36 @@ describe("loadConfig", () => {
     });
     expect(config.defaultProvider).toBe("openai");
     expect(config.providers).toStrictEqual({
-      copilot: { token: "gh-test" },
+      copilot: {},
       openai: { apiKey: "sk-oai-test", model: "gpt-test" },
     });
-    expect(loadConfig({ GITHUB_TOKEN: "gh-test", COUNSEL_COPILOT_MODEL: "gpt-c" }).providers).toStrictEqual({
-      copilot: { token: "gh-test", model: "gpt-c" },
+    expect(loadConfig({ COUNSEL_COPILOT_MODEL: "gpt-c" }).providers).toStrictEqual({ copilot: { model: "gpt-c" } });
+  });
+
+  it("GitHub sign-in settings come from the environment; GITHUB_TOKEN is kept apart from Copilot's settings", () => {
+    const config = loadConfig({
+      COUNSEL_GITHUB_CLIENT_ID: "Iv23-test",
+      COUNSEL_GITHUB_URL: "http://127.0.0.1:4010",
+      COUNSEL_GITHUB_API_URL: "http://127.0.0.1:4010/api",
+      GITHUB_TOKEN: "gh-test",
+      COUNSEL_SECRET_STORE: "memory",
     });
+    expect(config.github).toStrictEqual({
+      clientId: "Iv23-test",
+      baseUrl: "http://127.0.0.1:4010",
+      apiBaseUrl: "http://127.0.0.1:4010/api",
+      envToken: "gh-test",
+      secretStore: "memory",
+    });
+    expect(config.providers).toStrictEqual({ copilot: {} });
+  });
+
+  it.each([
+    ["COUNSEL_SECRET_STORE", "file"],
+    ["COUNSEL_GITHUB_URL", "github.com"],
+    ["COUNSEL_GITHUB_API_URL", "ftp://api.github.com"],
+  ])("rejects %s=%s", (name, value) => {
+    expect(() => loadConfig({ [name]: value })).toThrow(name);
   });
 
   it("rejects an unknown COUNSEL_PROVIDER", () => {

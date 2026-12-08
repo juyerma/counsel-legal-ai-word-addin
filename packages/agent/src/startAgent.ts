@@ -5,13 +5,16 @@ import { createThreadStore } from "./threads/threadStore";
 
 export interface RunningAgent {
   app: FastifyInstance;
-  /** Closes the app, then removes the token file if it still holds this instance's token. */
+  /**
+   * Ends any GitHub sign-in in progress and closes the app, then removes the token file if it still holds this
+   * instance's token.
+   */
   stop(): Promise<void>;
 }
 
-/** Saves threads under `config.threadsDir`. */
+/** Saves threads under `config.threadsDir`. The agent owns `auth` from here on and closes it when it stops. */
 export async function startAgent(deps: Omit<AppDeps, "token" | "threads">): Promise<RunningAgent> {
-  const { config } = deps;
+  const { config, auth } = deps;
   const token = generateDevToken();
   // The store logs through the app's logger, which exists only once the app is built.
   const threads = createThreadStore({
@@ -27,6 +30,7 @@ export async function startAgent(deps: Omit<AppDeps, "token" | "threads">): Prom
     await writeDevToken(config.devTokenFile, token);
   } catch (error) {
     app.log.error({ errCode: (error as NodeJS.ErrnoException).code }, "startup failed");
+    auth.close();
     await app.close();
     throw error;
   }
@@ -38,6 +42,7 @@ export async function startAgent(deps: Omit<AppDeps, "token" | "threads">): Prom
     async stop() {
       if (stopped) return;
       stopped = true;
+      auth.close();
       try {
         await app.close();
       } finally {

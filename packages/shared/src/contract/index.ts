@@ -1,4 +1,5 @@
 export * from "./agents";
+export * from "./auth";
 export * from "./edits";
 export * from "./errors";
 export * from "./events";

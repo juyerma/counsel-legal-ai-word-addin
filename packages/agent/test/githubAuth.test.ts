@@ -1,0 +1,318 @@
+import { GitHubAuthStatus } from "@counsel/shared";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GitHubOAuthError, type GitHubTokens, type PollResult } from "../src/auth/deviceFlow";
+import { createGitHubAuth, type GitHubAuth } from "../src/auth/githubAuth";
+import { createMemoryStore, SecretStoreUnavailable, type SecretStore } from "../src/auth/secretStore";
+import { DEVICE_CODE, fakeOAuth, LOGIN, tokens, USER_CODE, VERIFICATION_URI } from "./helpers/githubAuth";
+
+const NOW = Date.parse("2026-12-08T12:00:00.000Z");
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+let clock = NOW;
+const auths: GitHubAuth[] = [];
+
+afterEach(() => {
+  for (const auth of auths.splice(0)) auth.close();
+  clock = NOW;
+});
+
+type Deps = Parameters<typeof createGitHubAuth>[0];
+type Warning = { details: Record<string, unknown>; message: string };
+
+/** A sign-in on the test clock that polls every millisecond unless given a sleep, recording its warnings. */
+function make(deps: Partial<Deps> = {}): { auth: GitHubAuth; warnings: Warning[] } {
+  const warnings: Warning[] = [];
+  const auth = createGitHubAuth({
+    oauth: fakeOAuth(),
+    store: createMemoryStore(),
+    now: () => clock,
+    sleep: () => new Promise((resolve) => setTimeout(resolve, 1)),
+    log: { warn: (details, message) => warnings.push({ details, message }) },
+    ...deps,
+  });
+  auths.push(auth);
+  return { auth, warnings };
+}
+
+/** Poll answers in order, then `pending`. */
+function polls(...results: PollResult[]): (deviceCode: string) => Promise<PollResult> {
+  return () => Promise.resolve(results.shift() ?? { kind: "pending" });
+}
+
+/** A sleep that waits until the test lets it go, recording how long each wait was meant to be. */
+function steppedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[]; step: () => Promise<void> } {
+  const waiting: (() => void)[] = [];
+  const waits: number[] = [];
+  return {
+    sleep: (ms) => {
+      waits.push(ms);
+      return new Promise((resolve) => waiting.push(resolve));
+    },
+    waits,
+    step: async () => {
+      await vi.waitFor(() => expect(waiting.length).toBeGreaterThan(0));
+      waiting.shift()?.();
+    },
+  };
+}
+
+function saved(value: GitHubTokens & { login?: string }): string {
+  return JSON.stringify(value);
+}
+
+async function stored(store: SecretStore): Promise<unknown> {
+  const value = await store.get();
+  return value === undefined ? undefined : JSON.parse(value);
+}
+
+const pending = {
+  state: "pending",
+  userCode: USER_CODE,
+  verificationUri: VERIFICATION_URI,
+  expiresAt: "2026-12-08T12:15:00.000Z",
+};
+
+describe("GitHub sign-in", () => {
+  it("GITHUB_TOKEN wins and the state is env; sign out does nothing", async () => {
+    const store = createMemoryStore(saved({ ...tokens(NOW), login: LOGIN }));
+    const requestDeviceCode = vi.fn();
+    const { auth } = make({ envToken: "ghp_from-env", store, oauth: fakeOAuth({ requestDeviceCode }) });
+
+    expect(await auth.status()).toEqual({ state: "env" });
+    expect(await auth.token()).toEqual({ token: "ghp_from-env" });
+    expect(await auth.signOut()).toEqual({ state: "env" });
+    expect(await auth.startDeviceFlow()).toEqual({ state: "env" });
+    expect(await auth.status()).toEqual({ state: "env" });
+    expect(requestDeviceCode).not.toHaveBeenCalled();
+    expect(await stored(store)).toEqual({ ...tokens(NOW), login: LOGIN });
+  });
+
+  it("device flow: pending with code and URL, then signed in with the login", async () => {
+    const store = createMemoryStore();
+    const { sleep, waits, step } = steppedSleep();
+    const pollOnce = vi.fn(
+      polls({ kind: "pending" }, { kind: "slow_down", interval: 10 }, { kind: "token", tokens: tokens(NOW) }),
+    );
+    const { auth } = make({ store, sleep, oauth: fakeOAuth({ pollOnce }) });
+
+    const started = await auth.startDeviceFlow();
+    expect(started).toEqual(pending);
+    expect(GitHubAuthStatus.parse(started)).toEqual(started);
+    await step();
+    await step();
+    expect(await auth.status()).toEqual(pending);
+    await step();
+
+    const signedIn = { state: "signed_in", login: LOGIN, saved: true };
+    await vi.waitFor(async () => expect(await auth.status()).toEqual(signedIn));
+    expect(waits).toEqual([5000, 5000, 10000]);
+    expect(pollOnce.mock.calls).toEqual([[DEVICE_CODE], [DEVICE_CODE], [DEVICE_CODE]]);
+    expect(await stored(store)).toEqual({ ...tokens(NOW), login: LOGIN });
+    expect(await auth.token()).toEqual({ token: "ghu_access-1", expiresIn: 8 * 3600 });
+  });
+
+  it.each([
+    ["denied", { kind: "denied" }],
+    ["expired", { kind: "expired" }],
+  ] as const)("a %s attempt ends signed out with its error, and a new attempt clears it", async (error, result) => {
+    const { auth } = make({ oauth: fakeOAuth({ pollOnce: polls(result) }) });
+
+    await auth.startDeviceFlow();
+
+    await vi.waitFor(async () => expect(await auth.status()).toEqual({ state: "signed_out", error }));
+    expect(await auth.startDeviceFlow()).toEqual(pending);
+  });
+
+  it("network blips and GitHub outages while polling are retried", async () => {
+    const pollOnce = vi.fn(
+      polls(
+        { kind: "failed", code: "network_error" },
+        { kind: "failed", code: "http_502" },
+        { kind: "token", tokens: tokens(NOW) },
+      ),
+    );
+    const { auth, warnings } = make({ oauth: fakeOAuth({ pollOnce }) });
+
+    await auth.startDeviceFlow();
+
+    await vi.waitFor(async () => expect((await auth.status()).state).toBe("signed_in"));
+    expect(pollOnce).toHaveBeenCalledTimes(3);
+    expect(warnings.map((warning) => warning.details)).toEqual([{ code: "network_error" }, { code: "http_502" }]);
+  });
+
+  it("a network failure that outlasts the code ends the attempt as expired", async () => {
+    const pollOnce = vi.fn(() => {
+      clock += 5 * MINUTE;
+      return Promise.resolve<PollResult>({ kind: "failed", code: "network_error" });
+    });
+    const { auth } = make({ oauth: fakeOAuth({ pollOnce }) });
+
+    await auth.startDeviceFlow();
+
+    await vi.waitFor(async () => expect(await auth.status()).toEqual({ state: "signed_out", error: "expired" }));
+    expect(pollOnce).toHaveBeenCalledTimes(3);
+  });
+
+  it("any other polling failure ends the attempt as failed", async () => {
+    const { auth, warnings } = make({
+      oauth: fakeOAuth({ pollOnce: polls({ kind: "failed", code: "incorrect_client_credentials" }) }),
+    });
+
+    await auth.startDeviceFlow();
+
+    await vi.waitFor(async () => expect(await auth.status()).toEqual({ state: "signed_out", error: "failed" }));
+    expect(warnings.map((warning) => warning.details)).toEqual([{ code: "incorrect_client_credentials" }]);
+  });
+
+  it("a device code GitHub won't give ends signed out with failed", async () => {
+    const refused = new GitHubOAuthError("GitHub's device code request", "http_404");
+    const requestDeviceCode = vi.fn(() => Promise.reject(refused));
+    const { auth, warnings } = make({ oauth: fakeOAuth({ requestDeviceCode }) });
+
+    expect(await auth.startDeviceFlow()).toEqual({ state: "signed_out", error: "failed" });
+    expect(warnings.map((warning) => warning.details)).toEqual([{ code: "http_404" }]);
+  });
+
+  it("a failed account lookup still signs in, without a login", async () => {
+    const store = createMemoryStore();
+    const login = vi.fn(() => Promise.reject(new GitHubOAuthError("GitHub's user lookup", "http_403")));
+    const { auth, warnings } = make({
+      store,
+      oauth: fakeOAuth({ pollOnce: polls({ kind: "token", tokens: tokens(NOW) }), login }),
+    });
+
+    await auth.startDeviceFlow();
+
+    await vi.waitFor(async () => expect(await auth.status()).toEqual({ state: "signed_in", saved: true }));
+    expect(login).toHaveBeenCalledWith("ghu_access-1");
+    expect(await stored(store)).toEqual(tokens(NOW));
+    expect(warnings.map((warning) => warning.details)).toEqual([{ code: "http_403" }]);
+  });
+
+  it("cancelling stops polling, and a code approved meanwhile isn't used", async () => {
+    let answer: ((result: PollResult) => void) | undefined;
+    const pollOnce = vi.fn(() => new Promise<PollResult>((resolve) => (answer = resolve)));
+    const store = createMemoryStore();
+    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce }) });
+
+    await auth.startDeviceFlow();
+    await vi.waitFor(() => expect(pollOnce).toHaveBeenCalledTimes(1));
+    expect(await auth.cancelDeviceFlow()).toEqual({ state: "signed_out" });
+    answer?.({ kind: "token", tokens: tokens(NOW) });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(pollOnce).toHaveBeenCalledTimes(1);
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
+  });
+
+  it("close stops polling", async () => {
+    const pollOnce = vi.fn(polls());
+    const { auth } = make({ oauth: fakeOAuth({ pollOnce }) });
+
+    await auth.startDeviceFlow();
+    await vi.waitFor(() => expect(pollOnce).toHaveBeenCalled());
+    auth.close();
+    const polled = pollOnce.mock.calls.length;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(pollOnce).toHaveBeenCalledTimes(polled);
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+  });
+
+  it("signing out forgets the saved sign-in", async () => {
+    const store = createMemoryStore(saved({ ...tokens(NOW), login: LOGIN }));
+    const { auth } = make({ store });
+
+    expect(await auth.status()).toEqual({ state: "signed_in", login: LOGIN, saved: true });
+    expect(await auth.signOut()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
+    expect(await auth.token()).toBeUndefined();
+  });
+
+  it("an unreadable saved sign-in counts as signed out and is deleted", async () => {
+    const store = createMemoryStore('{"accessToken":');
+    const { auth, warnings } = make({ store });
+
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
+    expect(warnings).toHaveLength(1);
+  });
+
+  it("two concurrent token() calls refresh once and save before returning", async () => {
+    const inner = createMemoryStore(saved({ ...tokens(NOW - 7 * HOUR), login: LOGIN }));
+    const order: string[] = [];
+    const store: SecretStore = {
+      ...inner,
+      async set(value) {
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        await inner.set(value);
+        order.push("saved");
+      },
+    };
+    const refresh = vi.fn(() => Promise.resolve(tokens(NOW, 2)));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+    const returned = (result: unknown) => {
+      order.push("returned");
+      return result;
+    };
+
+    const [first, second] = await Promise.all([auth.token().then(returned), auth.token().then(returned)]);
+
+    expect(refresh.mock.calls).toEqual([["ghr_refresh-1"]]);
+    expect(first).toEqual({ token: "ghu_access-2", expiresIn: 8 * 3600 });
+    expect(second).toEqual(first);
+    expect(order).toEqual(["saved", "returned", "returned"]);
+    expect(await stored(inner)).toEqual({ ...tokens(NOW, 2), login: LOGIN });
+    expect(await auth.token()).toEqual(first);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ["GitHub refuses the refresh token", NOW + HOUR, 1],
+    ["the refresh token has expired", NOW - 1, 0],
+  ])("a dead refresh token signs out: %s", async (_name, refreshExpiresAt, refreshes) => {
+    const store = createMemoryStore(saved({ ...tokens(NOW - 7 * HOUR), refreshExpiresAt }));
+    const refresh = vi.fn(() => Promise.reject(new GitHubOAuthError("GitHub's token refresh", "bad_refresh_token")));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.token()).toBeUndefined();
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
+    expect(refresh).toHaveBeenCalledTimes(refreshes);
+  });
+
+  it("a refresh that fails for another reason keeps the sign-in, using the token until it expires", async () => {
+    const store = createMemoryStore(saved(tokens(NOW - 7 * HOUR)));
+    const refresh = vi.fn(() => Promise.reject(new GitHubOAuthError("GitHub's token refresh", "network_error")));
+    const { auth, warnings } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.token()).toEqual({ token: "ghu_access-1", expiresIn: 3600 });
+    clock += HOUR;
+    expect(await auth.token()).toBeUndefined();
+
+    expect(refresh).toHaveBeenCalledTimes(2);
+    expect(await auth.status()).toEqual({ state: "signed_in", saved: true });
+    expect(await stored(store)).toEqual(tokens(NOW - 7 * HOUR));
+    expect(warnings.map((warning) => warning.details)).toEqual([{ code: "network_error" }, { code: "network_error" }]);
+  });
+
+  it("an unusable keychain keeps the sign-in in memory with saved: false", async () => {
+    const unavailable = () => Promise.reject(new SecretStoreUnavailable());
+    const keychain: SecretStore = { kind: "keychain", get: unavailable, set: unavailable, delete: unavailable };
+    const { auth, warnings } = make({
+      store: keychain,
+      oauth: fakeOAuth({ pollOnce: polls({ kind: "token", tokens: tokens(NOW) }) }),
+    });
+
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    await auth.startDeviceFlow();
+
+    const signedIn = { state: "signed_in", login: LOGIN, saved: false };
+    await vi.waitFor(async () => expect(await auth.status()).toEqual(signedIn));
+    expect(await auth.token()).toEqual({ token: "ghu_access-1", expiresIn: 8 * 3600 });
+    expect(warnings.map((warning) => warning.details)).toEqual([{ store: "keychain" }, { store: "keychain" }]);
+    expect(await auth.signOut()).toEqual({ state: "signed_out" });
+  });
+});

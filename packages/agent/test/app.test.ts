@@ -3,6 +3,7 @@ import { Writable } from "node:stream";
 import {
   AgentsResponse,
   ApiError,
+  GitHubAuthStatus,
   LibraryDoc,
   LibrarySearchResponse,
   MattersResponse,
@@ -10,13 +11,17 @@ import {
   ThreadsResponse,
 } from "@counsel/shared";
 import type { FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/app";
+import type { PollResult } from "../src/auth/deviceFlow";
+import type { GitHubAuth } from "../src/auth/githubAuth";
+import { createMemoryStore } from "../src/auth/secretStore";
 import { loadAgentCatalog } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { loadLibrary } from "../src/library/library";
 import { createRunnerRegistry } from "../src/runner/registry";
 import type { AgentRunner, RunnerRegistry } from "../src/runner/types";
+import { DEVICE_CODE, fakeOAuth, LOGIN, testAuth, tokens, USER_CODE } from "./helpers/githubAuth";
 import { tempThreads, type TempThreads } from "./helpers/threads";
 
 const TOKEN = "dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc";
@@ -26,21 +31,47 @@ const library = loadLibrary(path.join(packageDir, "library"));
 
 let app: FastifyInstance | undefined;
 let threads: TempThreads | undefined;
+let github: GitHubAuth | undefined;
 
+/** An app whose GitHub sign-in takes `GITHUB_TOKEN` from `env`, as the service's does. */
 function makeApp(
   env: NodeJS.ProcessEnv = {},
   runners: RunnerRegistry = createRunnerRegistry({ mock: runner }),
+  signIn: GitHubAuth = testAuth({ envToken: loadConfig(env).github.envToken }),
 ): FastifyInstance {
   threads = tempThreads();
-  app = buildApp({ config: loadConfig(env), token: TOKEN, runners, catalog, library, threads: threads.store });
+  github = signIn;
+  app = buildApp({
+    config: loadConfig(env),
+    token: TOKEN,
+    runners,
+    auth: signIn,
+    catalog,
+    library,
+    threads: threads.store,
+  });
   return app;
 }
 
 const auth = { authorization: `Bearer ${TOKEN}` };
 
+/** A logger stream that keeps every line written to it. */
+function captureLogs(): { stream: Writable; text: () => string } {
+  let text = "";
+  const stream = new Writable({
+    write(chunk: Buffer, _encoding, done) {
+      text += chunk.toString();
+      done();
+    },
+  });
+  return { stream, text: () => text };
+}
+
 afterEach(async () => {
   await app?.close();
   app = undefined;
+  github?.close();
+  github = undefined;
   threads?.remove();
   threads = undefined;
 });
@@ -171,6 +202,107 @@ describe("GET /v1/providers", () => {
       ],
     });
   });
+
+  it.each<[string, NodeJS.ProcessEnv, string | undefined, boolean, boolean]>([
+    ["signed out", {}, undefined, true, false],
+    ["signed in", {}, JSON.stringify({ ...tokens(Date.now()), login: LOGIN }), true, true],
+    ["using GITHUB_TOKEN", { GITHUB_TOKEN: "ghp_test" }, undefined, true, true],
+    ["signed in, but no Copilot runner", { GITHUB_TOKEN: "ghp_test" }, undefined, false, false],
+  ])("providers reports copilot available only when signed in: %s", async (_name, env, saved, registered, ready) => {
+    const runners = createRunnerRegistry(registered ? { mock: runner, copilot: runner } : { mock: runner });
+    const signIn = testAuth({ envToken: env.GITHUB_TOKEN, store: createMemoryStore(saved) });
+    const res = await makeApp(env, runners, signIn).inject({ method: "GET", url: "/v1/providers", headers: auth });
+    const copilot = ProvidersResponse.parse(res.json()).providers.find((provider) => provider.id === "copilot");
+    expect(copilot).toEqual({ id: "copilot", available: ready, models: [] });
+  });
+});
+
+describe("GitHub sign-in routes", () => {
+  it.each([
+    ["GET", "/v1/auth/github"],
+    ["POST", "/v1/auth/github/device"],
+    ["DELETE", "/v1/auth/github/device"],
+    ["DELETE", "/v1/auth/github"],
+  ] as const)("%s %s needs the dev token", async (method, url) => {
+    expectApiError(await makeApp().inject({ method, url }), 401, "unauthenticated");
+  });
+
+  it("signs in with the device flow, cancels and signs out", async () => {
+    const a = makeApp();
+    const get = async () =>
+      GitHubAuthStatus.parse((await a.inject({ method: "GET", url: "/v1/auth/github", headers: auth })).json());
+
+    expect(await get()).toEqual({ state: "signed_out" });
+    const started = await a.inject({ method: "POST", url: "/v1/auth/github/device", headers: auth });
+    expect(started.statusCode).toBe(200);
+    expect(GitHubAuthStatus.parse(started.json())).toMatchObject({ state: "pending", userCode: USER_CODE });
+    const cancelled = await a.inject({ method: "DELETE", url: "/v1/auth/github/device", headers: auth });
+    expect(GitHubAuthStatus.parse(cancelled.json())).toEqual({ state: "signed_out" });
+
+    const signedOut = await a.inject({ method: "DELETE", url: "/v1/auth/github", headers: auth });
+    expect(GitHubAuthStatus.parse(signedOut.json())).toEqual({ state: "signed_out" });
+  });
+
+  it.each<[string, NodeJS.ProcessEnv, string | undefined]>([
+    ["signed in", {}, JSON.stringify(tokens(Date.now()))],
+    ["using GITHUB_TOKEN", { GITHUB_TOKEN: "ghp_test" }, undefined],
+  ])("POST /v1/auth/github/device is 409 when %s", async (_name, env, saved) => {
+    const signIn = testAuth({ envToken: env.GITHUB_TOKEN, store: createMemoryStore(saved) });
+    const res = await makeApp(env, undefined, signIn).inject({
+      method: "POST",
+      url: "/v1/auth/github/device",
+      headers: auth,
+    });
+    expectApiError(res, 409, "protocol_error");
+  });
+
+  it("no auth route or log line contains a token or device code", async () => {
+    const logs = captureLogs();
+    const warnings: unknown[] = [];
+    const pollOnce = vi.fn(
+      (): Promise<PollResult> =>
+        Promise.resolve(
+          pollOnce.mock.calls.length === 1
+            ? { kind: "failed", code: "network_error" }
+            : { kind: "token", tokens: tokens(Date.now()) },
+        ),
+    );
+    const signIn = testAuth({
+      oauth: fakeOAuth({ pollOnce }),
+      log: { warn: (details, message) => warnings.push({ details, message }) },
+    });
+    threads = tempThreads();
+    github = signIn;
+    app = buildApp({
+      config: loadConfig({}),
+      token: TOKEN,
+      runners: createRunnerRegistry({ mock: runner }),
+      auth: signIn,
+      catalog,
+      library,
+      threads: threads.store,
+      logger: { stream: logs.stream },
+    });
+    const a = app;
+    const bodies: string[] = [];
+    const call = async (method: "GET" | "POST" | "DELETE", url: string) => {
+      const res = await a.inject({ method, url, headers: auth });
+      bodies.push(res.body);
+      return GitHubAuthStatus.parse(res.json());
+    };
+
+    expect(await call("POST", "/v1/auth/github/device")).toMatchObject({ state: "pending", userCode: USER_CODE });
+    await vi.waitFor(async () => expect(await call("GET", "/v1/auth/github")).toMatchObject({ state: "signed_in" }));
+    expect(await call("GET", "/v1/auth/github")).toEqual({ state: "signed_in", login: LOGIN, saved: true });
+    expect(await call("DELETE", "/v1/auth/github")).toEqual({ state: "signed_out" });
+
+    const secrets = [DEVICE_CODE, "ghu_access", "ghr_refresh"];
+    for (const secret of secrets) expect(bodies.join("\n")).not.toContain(secret);
+    expect(warnings).toEqual([{ details: { code: "network_error" }, message: expect.any(String) as string }]);
+    const logged = `${logs.text()}\n${JSON.stringify(warnings)}`;
+    expect(logged).toContain("/v1/auth/github");
+    for (const secret of [...secrets, USER_CODE, LOGIN]) expect(logged).not.toContain(secret);
+  });
 });
 
 describe("GET /v1/agents", () => {
@@ -245,6 +377,7 @@ describe("Library routes", () => {
       config: loadConfig({}),
       token: TOKEN,
       runners: createRunnerRegistry({ mock: runner }),
+      auth: testAuth(),
       catalog,
       library,
       threads: threads.store,

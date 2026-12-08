@@ -26,6 +26,7 @@ import { Run } from "../src/runs/run";
 import { createSnapshotIndex } from "../src/runs/snapshotIndex";
 import { recordRun } from "../src/threads/recorder";
 import type { ThreadStore } from "../src/threads/threadStore";
+import { testAuth } from "./helpers/githubAuth";
 import { library, NO_DELAYS } from "./helpers/runHarness";
 import { northwindLike, startRequest } from "./helpers/snapshots";
 import { tempThreads, type TempThreads } from "./helpers/threads";
@@ -55,6 +56,7 @@ function makeApp(logger?: FastifyServerOptions["logger"]): FastifyInstance {
   app = buildApp({
     config: loadConfig({}),
     token: TOKEN,
+    auth: testAuth(),
     runners: createRunnerRegistry({ mock: createMockRunner(NO_DELAYS) }),
     catalog,
     library,
