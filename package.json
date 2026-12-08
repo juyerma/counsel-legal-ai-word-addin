@@ -2,6 +2,14 @@
   "name": "counsel",
   "version": "0.0.0",
   "private": true,
+  "description": "An AI legal assistant for Microsoft Word: agents review a contract and suggest edits the lawyer applies as tracked changes.",
+  "license": "MIT",
+  "author": "Julien Yerma",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/juyerma/counsel-legal-ai-word-addin.git"
+  },
+  "homepage": "https://github.com/juyerma/counsel-legal-ai-word-addin#readme",
   "type": "module",
   "workspaces": [
     "packages/*"
