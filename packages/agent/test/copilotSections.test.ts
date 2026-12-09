@@ -331,6 +331,38 @@ describe("long documents in sections", () => {
     expect(await roots()).toEqual([]);
   });
 
+  test("with a selection, only the sections holding it are reviewed, each told of it, and nothing more", async () => {
+    const fake = fakeCopilotSdk({
+      turn: (session) => {
+        session.delta(`Section ${sectionOf(session)} reviewed.`);
+        session.idle();
+      },
+    });
+    const snapshot = { ...longDocument(5), selectedPids: ["a4-1", "a2-5", "a2-6", "a9-9"] };
+    const h = harness({ snapshot, prompt: PROMPT });
+    await runnerOn(fake, { sectionTokens: 1_000 }).run(h.ctx);
+    await fake.turns();
+
+    expect(fake.sessions.map(sectionOf).sort()).toEqual([2, 4]);
+    expect(count(fake.calls, "start")).toBe(2);
+    const prompts = new Map(fake.sessions.map((session) => [sectionOf(session), promptOf(session)]));
+    expect(prompts.get(2)).toContain(
+      "The lawyer has selected [a2-5] to [a2-6]; focus on them unless the message says otherwise.",
+    );
+    expect(prompts.get(4)).toContain("The lawyer has selected [a4-1]; focus on it unless the message says otherwise.");
+    const labels = [...new Set(ofType(h.events, "agent.step").map((step) => step.label))];
+    expect(labels.sort()).toEqual(
+      ["Read the whole document · 500 paragraphs", "Reviewing section 2 of 5", "Reviewing section 4 of 5"].sort(),
+    );
+    expect(answerOf(h.events)).toBe("Article 2\nSection 2 reviewed.\n\nArticle 4\nSection 4 reviewed.");
+    expect(h.events.at(-1)).toEqual({
+      type: "run.completed",
+      stats: { toolCalls: 0, citations: 0, edits: 0, findings: 0 },
+    });
+    expect(h.logs.at(-1)?.details).toMatchObject({ sections: 2 });
+    expect(await roots()).toEqual([]);
+  });
+
   test("the same suggestion from two sections is kept once", async () => {
     const firstDone = deferred();
     const replies: unknown[] = [];

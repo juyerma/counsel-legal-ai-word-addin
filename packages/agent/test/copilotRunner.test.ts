@@ -410,6 +410,19 @@ describe("the Copilot runner", () => {
     expect(ofType(clean.h.events, "warning")).toEqual([]);
   });
 
+  test("tells Copilot which paragraphs the lawyer selected", async () => {
+    const fake = fakeCopilotSdk({ turn: (session) => session.idle() });
+    const h = harness({ snapshot: { ...doc, selectedPids: ["p2"] }, prompt: "Tighten this." });
+    await runnerOn(fake).run(h.ctx);
+    await fake.turns();
+
+    expect(one(fake.sessions).options.systemMessage).toMatchObject({
+      content: expect.stringContaining(
+        "The lawyer has selected [p2]; focus on it unless the message says otherwise.",
+      ) as string,
+    });
+  });
+
   test("a required source still missing ends the run without starting Copilot", async () => {
     const base = catalog.get("nda-review");
     if (base === undefined) throw new Error("the catalog has no nda-review");

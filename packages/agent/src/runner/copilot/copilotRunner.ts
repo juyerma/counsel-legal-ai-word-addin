@@ -16,7 +16,7 @@ import type { AgentRunner, RunContext } from "../types";
 import { createRunRoot, sessionOptions } from "./lockdown";
 import type { PromptLimits } from "./models";
 import { errorTypeOf, kindOf, problemOf, type CopilotProblem, type ProblemKind } from "./problems";
-import { buildSystemPrompt, newBoundary, type SystemPromptInput } from "./prompt";
+import { buildSystemPrompt, newBoundary, selectionIn, type SystemPromptInput } from "./prompt";
 import { CopilotRuntime, race, type Raced } from "./runtime";
 import { toSdkTools, type CopilotSdk, type CopilotSessionPort } from "./sdk";
 import { estimateTokens, needsSections, outlineOf, planSections, sectionLimit, type Section } from "./sections";
@@ -231,7 +231,10 @@ class CopilotRun {
     }
   }
 
-  /** Checks the sign-in and settles the required sources, warning of planted instructions, then hands over to Copilot. */
+  /**
+   * Checks the sign-in and settles the required sources, warning of instructions planted in them or the document, then
+   * hands over to Copilot.
+   */
   private async prepare(): Promise<void> {
     const { ctx, deps } = this;
     const status = await deps.auth.status();
@@ -270,31 +273,49 @@ class CopilotRun {
     await this.review(signedIn.token, gathered.sources);
   }
 
-  /** Reviews the document in one session or, when its system prompt would be too long for one, in sections. */
+  /**
+   * Reviews the document in one session or, when its system prompt would be too long for one, in sections. Every
+   * prompt names the paragraphs the lawyer selected.
+   */
   private async review(token: string, sources: LibraryDocument[]): Promise<void> {
     const { ctx, deps } = this;
     const boundary = newBoundary();
     const { legalCore } = deps;
+    const { selectedPids } = ctx.request.snapshot;
     const systemPrompt: SystemPromptFor = (input) =>
-      buildSystemPrompt({ legalCore, agent: ctx.agent, sources, history: ctx.history, boundary, ...input });
+      buildSystemPrompt({
+        legalCore,
+        agent: ctx.agent,
+        sources,
+        history: ctx.history,
+        boundary,
+        selectedPids,
+        ...input,
+      });
     const whole = systemPrompt({ paragraphs: ctx.snapshot.paragraphs });
-    const sections = await this.sectionsFor(whole);
+    const selection = selectionIn(ctx.snapshot.paragraphs, selectedPids, boundary);
+    const sections = await this.sectionsFor(whole, selection);
     if (ctx.signal.aborted) return;
     await this.withinTime((halt) =>
       sections === undefined
         ? this.reviewWhole(halt.signal, token, sources, whole)
-        : this.reviewSections(halt, token, sources, sections, systemPrompt),
+        : this.reviewSections(halt, token, sources, sections, systemPrompt, selection.size > 0),
     );
   }
 
-  /** The document's sections when `prompt`, its whole system prompt, is too long for one session; else undefined. */
-  private async sectionsFor(prompt: string): Promise<Section[] | undefined> {
+  /**
+   * The sections to review when `prompt`, the document's whole system prompt, is too long for one session; else
+   * undefined. With a `selection`, only the sections that hold part of it.
+   */
+  private async sectionsFor(prompt: string, selection: ReadonlySet<string>): Promise<Section[] | undefined> {
     const { deps, model } = this;
     const maxPromptTokens =
       deps.sectionTokens === undefined && model !== undefined ? await deps.models?.promptLimit(model) : undefined;
     if (!needsSections(estimateTokens(prompt), sectionLimit(deps.sectionTokens, maxPromptTokens))) return undefined;
     const sections = planSections(this.ctx.snapshot.paragraphs);
-    return sections.length > 1 ? sections : undefined;
+    if (sections.length <= 1) return undefined;
+    if (selection.size === 0) return sections;
+    return sections.filter(({ paragraphs }) => paragraphs.some(({ pid }) => selection.has(pid)));
   }
 
   /** Runs `work` with a signal that aborts when the run ends or runs out of time, with that as its reason. */
@@ -333,11 +354,11 @@ class CopilotRun {
   }
 
   /**
-   * Reviews each section in a session of its own, at most three at once, then looks for missing clauses. Suggestions
-   * and citations are numbered across the sessions, and a suggestion two of them make is emitted once. A section's
-   * answer is written whole once the section is done, under its title, in section order. A section that fails
-   * fails the run and halts the others; a run that fails or runs out of time first writes the answers of the
-   * sections that finished.
+   * Reviews each section in a session of its own, at most three at once, then, unless the lawyer `selected` part of
+   * the document, looks for missing clauses. Suggestions and citations are numbered across the sessions, and a
+   * suggestion two of them make is emitted once. A section's answer is written whole once the section is done, under
+   * its title, in section order. A section that fails fails the run and halts the others; a run that fails or runs
+   * out of time first writes the answers of the sections that finished.
    */
   private async reviewSections(
     halt: AbortController,
@@ -345,6 +366,7 @@ class CopilotRun {
     sources: LibraryDocument[],
     sections: Section[],
     systemPrompt: SystemPromptFor,
+    selected: boolean,
   ): Promise<void> {
     this.sections = sections.length;
     const shared: Shared = { ids: { suggestions: 0, citations: 0 }, kept: new Map() };
@@ -417,6 +439,11 @@ class CopilotRun {
     // Halted while no section was live (each was tearing down, say): the run ends as the halt's reason says.
     if (halt.signal.aborted) {
       await endKeepingAnswers({ kind: "halted" });
+      return;
+    }
+    // The lawyer asked about what they selected, not about what the whole document lacks.
+    if (selected) {
+      this.complete();
       return;
     }
     await this.lookForMissingClauses(halt.signal, token, sources, shared, systemPrompt);
@@ -675,8 +702,9 @@ class CopilotRun {
  * Runs agents on GitHub Copilot, locked down (see `sessionOptions`): each session in a runtime of its own, under a
  * root of its own that is deleted when the session ends. The run checks the sign-in, settles the agent's required
  * sources, then streams the model's answer while its tool calls emit suggestions and citations. A document whose
- * system prompt would be too long for one session is reviewed in sections, then checked for missing clauses (see
- * `reviewSections`). Logs carry the run's id, model, counts, duration and error type only.
+ * system prompt would be too long for one session is reviewed in sections, then checked for missing clauses; with a
+ * selection, only the sections that hold it are reviewed (see `reviewSections`). Logs carry the run's id, model,
+ * counts, duration and error type only.
  */
 export function createCopilotRunner(deps: CopilotRunnerDeps): AgentRunner {
   return { run: (ctx) => new CopilotRun(ctx, deps).run() };
