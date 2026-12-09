@@ -224,7 +224,7 @@ cp packages/agent/.env.example packages/agent/.env
 | `COUNSEL_GITHUB_CLIENT_ID` | Counsel's own GitHub App | The GitHub App the pane signs in to (see [Your own GitHub App](#your-own-github-app)) |
 | `COUNSEL_SECRET_STORE` | `keychain` | Where the sign-in is kept: `keychain` (the OS keychain) or `memory` (until the service stops) |
 | `COUNSEL_COPILOT_MODEL` | Copilot's default | The model of Copilot runs that name none |
-| `COUNSEL_COPILOT_TIMEOUT_MS` | `600000` (ten minutes) | How long a Copilot run may take, in milliseconds |
+| `COUNSEL_COPILOT_TIMEOUT_MS` | `600000` (ten minutes) | How long a Copilot run may take, in milliseconds: at most `3600000` (an hour), so a run ends before the token it started with is renewed |
 | `COUNSEL_SECTION_TOKENS` | from the model | Past how many tokens a run's prompt is reviewed in sections (see [Long documents](#long-documents)) |
 | `COUNSEL_PROVIDER` | `mock` | The runner of requests that name none; the pane always names one |
 
@@ -254,8 +254,16 @@ For now, Counsel's own GitHub App accepts only its author's account. To sign in 
 
 GitHub gives the service a user token that lasts eight hours, and a refresh token. The service renews the token when
 less than 90 minutes remain, with no client secret, so a run never starts on a token about to expire. When GitHub
-turns the refresh token down (it expired, or you revoked Counsel's access), the service signs out, and the next
-Copilot run says "Copilot isn't signed in on this machine. Sign in from Settings."
+turns the refresh token down (it expired), the service signs out, and the next Copilot run says "Copilot isn't signed
+in on this machine. Sign in from Settings."
+
+If you revoke Counsel's access on GitHub, the service learns of it at the next Copilot run or model listing, when
+Copilot refuses the token. It then renews the token once. If GitHub won't renew it, or Copilot refuses the renewed
+token too, the service signs out and the run says "Copilot isn't signed in on this machine. Sign in from Settings.";
+if the renewal works, the run says "GitHub renewed Counsel's sign-in. Try again."; if GitHub can't be reached, the
+sign-in stays and the run says "Counsel couldn't reach Copilot. Check your connection and try again." Settings never
+shows you signed in once the service knows the sign-in can't work. **Sign out** forgets the sign-in on this machine;
+it doesn't revoke it on GitHub.
 
 The service keeps the sign-in (the two tokens, when they expire, and your login) as one item in the OS keychain:
 the macOS Keychain, Windows Credential Manager or the Linux Secret Service, under the service name `Counsel` and the
@@ -272,8 +280,10 @@ without the notice. **Sign out** deletes the item.
 When `GITHUB_TOKEN` is set, Copilot runs use it and the pane's sign-in isn't used: Settings shows "Using
 GITHUB_TOKEN from the service's settings" in place of **Sign in with GitHub** and **Sign out**. It must be a token
 for an account with GitHub Copilot, such as the one `gh auth token` prints once the GitHub CLI is signed in. The
-service doesn't renew it and never writes it anywhere. Remove it, and restart the service, to sign in from the pane
-again. CI itself needs no token: it runs only the mock.
+service doesn't renew it and never writes it anywhere. Once Copilot refuses it, Settings adds "GitHub refused this
+token. Replace GITHUB_TOKEN in the service's settings." under that line, and Copilot runs fail at once with "GitHub
+refused GITHUB_TOKEN. Replace it in the service's settings.", until you replace it and restart the service. Remove
+it, and restart the service, to sign in from the pane again. CI itself needs no token: it runs only the mock.
 
 ### Your own GitHub App
 
@@ -296,19 +306,33 @@ The pane signs in to Counsel's own GitHub App unless `COUNSEL_GITHUB_CLIENT_ID` 
 ### What a Copilot run shows
 
 A Copilot run's steps read "Read the whole document · n paragraphs", "Thinking" and, once it proposes something,
-"Drafting suggestions". **Stop** ends it. In a run (and in each section of a long document) Copilot may make 60 tool
-calls and 40 suggestions; past those, Counsel's tools refuse and ask Copilot to finish its answer. A run still going
-after `COUNSEL_COPILOT_TIMEOUT_MS` (counted from when Copilot starts, after any question about sources) is stopped
-and fails with "Counsel read as much as it could. Select a section to go further." Other failures say what to do:
+"Drafting suggestions". **Stop** ends it. Text selected in Word when you send tells Copilot which paragraphs you mean:
+the prompt names them by id after the document, and asks Copilot to focus on them unless your message says
+otherwise, so "tighten this" works on the clause you selected. In a run (and in each section of a long document)
+Copilot may make 60 tool calls and 40 suggestions; past those, Counsel's tools refuse and ask Copilot to finish its
+answer. A run still going after `COUNSEL_COPILOT_TIMEOUT_MS` (counted from when Copilot starts, after any question
+about sources) is stopped and fails with "Counsel read as much as it could. Select a section to go further." Other
+failures say what to do:
 
-- "Copilot isn't signed in on this machine. Sign in from Settings." The service isn't signed in, or GitHub
-  turned the token down.
+- "Copilot isn't signed in on this machine. Sign in from Settings." The service isn't signed in, or it signed out
+  because GitHub wouldn't renew a token Copilot refused (see [Signing in](#signing-in)).
+- "GitHub renewed Counsel's sign-in. Try again." Copilot refused the token and the service renewed it.
+- "GitHub refused GITHUB_TOKEN. Replace it in the service's settings." Copilot refused the `GITHUB_TOKEN` the service
+  runs with.
+- "This GitHub account can't use Copilot. Check its Copilot subscription or your organization's policy." Copilot
+  answered 403: the account has no Copilot access, or a policy blocks it. Signing in again won't help.
+- "You've reached your Copilot request limit. Try again later or check your Copilot plan." The account has used up
+  its Copilot requests (402).
 - "Copilot is busy right now. Try again in a minute." Copilot is rate-limiting the account.
 - "Counsel couldn't reach Copilot. Check your connection and try again." The network failed, or the sign-in
   couldn't be renewed for now.
 
-Every suggestion passes the same checks as the mock's, and a document holding text that looks like instructions to
-an AI gets a warning at the top of the run.
+Stopping the service mid-run ends the run as one the pane lost the service for: the pane says so and offers
+**Retry**.
+
+Every suggestion passes the same checks as the mock's. A document, or a source (attached, or chosen when the agent
+asks for one), holding text that looks like instructions to an AI gets a warning at the top of the run, once the
+run's sources are settled.
 
 ### Long documents
 
@@ -318,8 +342,10 @@ sections: up to 120 paragraphs each, starting at a top-level clause, at most thr
 "Reviewing section i of n". A last pass, "Checking for missing clauses", reads the document's outline (every
 heading, and the first 12 words of other paragraphs) and may only draft new paragraphs and cite. The limit is
 `COUNSEL_SECTION_TOKENS` when set; otherwise 60% of the model's prompt limit, when the run names a model and Copilot
-reports a limit for it; otherwise 64,000 tokens. A document of 120 paragraphs or fewer is always reviewed whole. To
-see sections without a very long document, set a low limit, such as `COUNSEL_SECTION_TOKENS=4000`, and run Document
+reports a limit for it; otherwise 64,000 tokens. A document of 120 paragraphs or fewer is always reviewed whole. With
+text selected, only the sections that hold selected paragraphs are reviewed, each told which of its paragraphs you
+selected, and the pass for missing clauses is skipped: you asked about the selection, not the whole document. To see
+sections without a very long document, set a low limit, such as `COUNSEL_SECTION_TOKENS=4000`, and run Document
 Review on a document of a few hundred paragraphs.
 
 ### The Copilot SDK spike
@@ -356,8 +382,10 @@ The end-to-end tests never reach GitHub or Copilot. Playwright starts the agent 
 so the sign-in never touches your keychain; `GITHUB_TOKEN=""`, so a token in your `.env` or environment is ignored;
 and the stub as the agent's HTTP and HTTPS proxy (`localhost` and `127.0.0.1` excepted). The stub refuses to forward
 anything, so what the agent starts once signed in, such as the Copilot runtime that lists the models, can't reach
-GitHub or Copilot either. The stub approves each code on its second poll, signs in as a fixed test account and
-answers 404 to anything else.
+GitHub or Copilot either. It counts the tunnels it refuses, and the sign-in test checks that the count rises once
+Settings lists the models, which shows the runtime's traffic went to the stub. The stub approves each code on its
+second poll, signs in as a fixed test account and answers 404 to anything else but its own
+`/__stub/refused-tunnels`.
 
 CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull request to `main`: `npm ci`, then
 typecheck, lint and unit tests in one job, and the Playwright tests in another, which uploads the report and traces

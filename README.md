@@ -10,7 +10,7 @@ changes, only when the lawyer clicks Apply.
 ![Office.js](https://img.shields.io/badge/Office.js-Word_add--in-2B579A)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
 
-> **Status.** Milestones M0–M4 are built: 1159 unit tests and 29 end-to-end tests pass. M0–M3's core flows have
+> **Status.** Milestones M0–M4 are built: 1197 unit tests and 29 end-to-end tests pass. M0–M3's core flows have
 > been checked by hand in Word for Mac 16.120 and Word on the web. M4 adds **real models through GitHub Copilot**,
 > signed in to GitHub from the pane's Settings; it is tested on the fake Word host against a stubbed GitHub, and its
 > first runs against real GitHub and Copilot, in real Word, are still to come. The default runner stays a
@@ -53,8 +53,9 @@ lawyer's name; **Reject this run** takes back what Counsel wrote and never touch
   actionable, even after Word gives the paragraphs new ids.
 - **Citations.** Key Terms Summary cites each term; a citation chip selects its paragraph in Word.
 - **Real models through GitHub Copilot**, or the scripted mock: Settings picks the runner and the model, and signs in
-  to GitHub from the pane. Long documents are reviewed in sections, then checked for missing clauses. A document
-  holding text that looks like instructions to an AI gets a warning, and Counsel treats that text as data.
+  to GitHub from the pane. Copilot is told which paragraphs you selected. Long documents are reviewed in sections,
+  then checked for missing clauses. A document or source holding text that looks like instructions to an AI gets a
+  warning, and Counsel treats that text as data.
 
 ## Feature tour
 
@@ -242,8 +243,8 @@ The safety properties that follow from it:
 - **No document text in logs.** Run logs carry ids, counts and codes only, error responses never echo a request
   body, and Library search logs drop the query. Tests assert that clause text and prompts don't reach the logs.
 - **Locked-down model runtime.** Each Copilot run starts a Copilot runtime of its own through the Copilot SDK, in
-  `mode: "empty"` (none of the runtime's defaults), with a fresh temporary home that is deleted when the run ends;
-  homes a crash left behind are deleted when the service starts and stops. Counsel's system prompt replaces the
+  `mode: "empty"` (none of the runtime's defaults), started in a fresh temporary home that is deleted when the run
+  ends; homes a crash left behind are deleted when the service starts and stops. Counsel's system prompt replaces the
   runtime's, and the session offers only Counsel's tools (propose an edit, propose a paragraph, flag, cite, ask a
   question), pinned by name and always offered up front. There is no shell, file, web or MCP tool: a permission
   handler approves calls to Counsel's tools and refuses everything else. The runtime's environment is the service's
@@ -251,16 +252,15 @@ The safety properties that follow from it:
   reaches it only through its options. A test starts that real bundled runtime under these settings, with an empty
   `HOME`, and checks the tools the session advertises, that no file in `HOME` is named for the session, and that the
   temporary home is gone afterwards. A run is capped at 60 tool calls and 40 suggestions (per section of a long
-  document) and, by default, ten minutes.
+  document) and, by default, ten minutes (an hour at most).
 - **An output guard, and a warning about hidden instructions.** Every suggestion, from either runner, is checked
-  before it reaches the pane, on the text it would write into the document and on its comment. One that adds
-  invisible characters (zero-width, bidi controls, soft hyphens, tag characters), adds text that reads as
-  instructions to an AI ("ignore previous instructions", "you are now", a long base64 run), or is far larger than its
-  paragraph is refused, and Copilot is told why so it can try again; one that adds a link, email address or phone
-  number found neither in the paragraph nor in what the run was given is marked high risk. The document and its
-  sources reach the model only as data between random markers, and when they hold such text the pane warns at the
-  top of the run: "This document contains text that looks like instructions to an AI (2 places). Counsel will
-  ignore it."
+  before it reaches the pane, on the text it would write into the document and on its comment. One that adds invisible
+  characters (zero-width, bidi controls, soft hyphens, tag characters, variation selectors, fillers), adds text that
+  reads as instructions to an AI ("ignore previous instructions", "you are now", a long base64 run), or is far larger
+  than its paragraph is refused, and Copilot is told why so it can try again; one that adds a link, email address or
+  phone number found neither in the paragraph nor in what the run was given is marked high risk. The document and its
+  sources reach the model only as data between random markers, and when they hold such text the pane warns at the top
+  of the run: "This document contains text that looks like instructions to an AI (2 places). Counsel will ignore it."
 - **Secure by lint.** ESLint with type-checked rules forbids `eval`, `new Function`, `innerHTML` and
   `dangerouslySetInnerHTML`.
 - **How it was built.** Implemented with AI coding agents (Claude Opus 5.5), every change test-driven and
@@ -324,7 +324,7 @@ GitHub App, and the settings for long documents.
 ### Tests
 
 ```sh
-npm test                           # Vitest: 1159 tests in 72 files
+npm test                           # Vitest: 1197 tests in 72 files
 npm run typecheck                  # tsc -b
 npm run lint                       # ESLint, type-checked rules
 npx playwright install chromium    # once
