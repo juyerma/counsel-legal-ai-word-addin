@@ -1,15 +1,15 @@
 # Development guide
 
 The operational detail behind the [README](../README.md): running Counsel in a browser and in Word, trying each
-agent, how threads are saved, keys, and the checks.
+agent, how threads are saved, real models through GitHub Copilot, and the checks.
 
 | Package | What it is |
 |---|---|
 | `packages/shared` | Contracts (runs, snapshots, events, suggestions, threads) and the SSE encoder/parser |
-| `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000`; saves threads under `.counsel/threads/` |
+| `packages/agent` | Agent service (Fastify) on `http://127.0.0.1:4000`, with the mock and GitHub Copilot runners; saves threads under `.counsel/threads/` |
 | `packages/office-gateway` | Office.js document access (snapshot capture, citation selection, the edit engine), and the fake Word document used in fake mode |
 | `packages/taskpane` | Task pane (React + Fluent UI, Vite) on `https://localhost:3000` |
-| `packages/e2e` | Playwright end-to-end tests |
+| `packages/e2e` | Playwright end-to-end tests, with a stub GitHub to sign in to |
 
 ## Prerequisites
 
@@ -207,24 +207,119 @@ send its starter prompt.
 - **Key Terms Summary** lists the document's key terms, each with a citation chip that selects its paragraph. It
   changes nothing.
 
-## Keys
+## Real models through GitHub Copilot
 
-Provider keys go in `packages/agent/.env` (gitignored; never commit it). Start from the template:
+The mock is the default runner and needs nothing. To run the agents on real models, the agent service signs in to
+GitHub and runs each agent through GitHub Copilot. Its settings go in `packages/agent/.env` (gitignored; never commit
+it) or in the service's environment, which wins over the file. An empty value counts as unset, and a value the
+service can't use stops it at start, naming the variable. Start from the template:
 
 ```sh
 cp packages/agent/.env.example packages/agent/.env
 ```
 
-The pane's **Settings** (the gear at the end of its header) choose the runner of each run it sends, kept on this
-machine: **Mock (no AI, scripted)**, the default, or **GitHub Copilot**, and its model (**Default** names none).
-Copilot needs the service signed in to GitHub: **Sign in with GitHub** under it in Settings shows a one-time code to
-enter on GitHub, and the service keeps the sign-in in the OS keychain; a `GITHUB_TOKEN` in `.env` is used instead
-when set. `COUNSEL_PROVIDER` (`mock` when unset) is the runner of requests that name none. For Copilot,
-`COUNSEL_COPILOT_MODEL` picks the model of runs that name none (the runtime's default when empty) and
-`COUNSEL_COPILOT_TIMEOUT_MS` how long a run may take (ten minutes when empty). A document whose prompt would run past
-`COUNSEL_SECTION_TOKENS` tokens (when empty, 60% of the model's prompt limit, or 64,000 when that isn't known) is
-reviewed in sections, at most three at once, then checked for missing clauses. The Copilot SDK spike uses the same
-keys:
+| Variable | When empty | What it sets |
+|---|---|---|
+| `GITHUB_TOKEN` | the pane's sign-in | A GitHub token for Copilot runs, used instead of the pane's sign-in (see below) |
+| `COUNSEL_GITHUB_CLIENT_ID` | Counsel's own GitHub App | The GitHub App the pane signs in to (see [Your own GitHub App](#your-own-github-app)) |
+| `COUNSEL_SECRET_STORE` | `keychain` | Where the sign-in is kept: `keychain` (the OS keychain) or `memory` (until the service stops) |
+| `COUNSEL_COPILOT_MODEL` | Copilot's default | The model of Copilot runs that name none |
+| `COUNSEL_COPILOT_TIMEOUT_MS` | `600000` (ten minutes) | How long a Copilot run may take, in milliseconds |
+| `COUNSEL_SECTION_TOKENS` | from the model | Past how many tokens a run's prompt is reviewed in sections (see [Long documents](#long-documents)) |
+| `COUNSEL_PROVIDER` | `mock` | The runner of requests that name none; the pane always names one |
+
+### Choosing the runner and the model
+
+The pane's **Settings** (the gear at the end of its header) choose the runner of each run the pane sends: **Mock (no
+AI, scripted)**, the default, or **GitHub Copilot**. The choice is kept on this machine, in the pane's local storage,
+never in the document, and a change made during a run applies to the next one. Choosing GitHub Copilot while the
+service isn't signed in says "Copilot needs you to sign in first.", with **Sign in with GitHub** under it.
+
+With GitHub Copilot chosen, **Model** lists the models Copilot reports for the signed-in account (the service keeps
+the list for ten minutes), plus `COUNSEL_COPILOT_MODEL` if Copilot doesn't list it. **Default** names no model, so a
+run uses `COUNSEL_COPILOT_MODEL`, or Copilot's own default when that's empty. Copilot may report no models at all (it
+reported none during development); then the list holds only **Default**, and `COUNSEL_COPILOT_MODEL` when set. When
+Copilot does list models, the service refuses a run that names one it doesn't list, before anything starts, and a
+saved choice the list no longer has goes back to **Default** when Settings opens.
+
+### Signing in
+
+**Sign in with GitHub** starts GitHub's device flow. The pane shows a one-time code, with **Copy code** and **Open
+GitHub**: enter the code on GitHub and approve Counsel. The pane waits ("Waiting for you to approve…"), then shows
+"Signed in as" and your GitHub login. The account needs a GitHub Copilot subscription: Copilot runs on the signed-in
+user's own subscription.
+
+GitHub gives the service a user token that lasts eight hours, and a refresh token. The service renews the token when
+less than 90 minutes remain, with no client secret, so a run never starts on a token about to expire. When GitHub
+turns the refresh token down (it expired, or you revoked Counsel's access), the service signs out, and the next
+Copilot run says "Copilot isn't signed in on this machine. Sign in from Settings."
+
+The service keeps the sign-in (the two tokens, when they expire, and your login) as one item in the OS keychain:
+the macOS Keychain, Windows Credential Manager or the Linux Secret Service, under the service name `Counsel` and the
+account `github`. It never leaves the service: no route, event or log carries a token or the device code, logs leave
+out the one-time code and your login, and the pane learns only the sign-in's state, the one-time code while it
+waits, and your login. macOS may ask once whether the service may use the keychain. The service reads the saved
+sign-in only once, so if you deny it, restart the service to be asked again. If the keychain can't be used at all,
+the sign-in lasts until the service stops, and Settings says "Counsel couldn't save the sign-in on this machine; it
+lasts until the service restarts." `COUNSEL_SECRET_STORE=memory` chooses that on purpose (the end-to-end tests do),
+without the notice. **Sign out** deletes the item.
+
+### `GITHUB_TOKEN`, for CI and headless machines
+
+When `GITHUB_TOKEN` is set, Copilot runs use it and the pane's sign-in isn't used: Settings shows "Using
+GITHUB_TOKEN from the service's settings" in place of **Sign in with GitHub** and **Sign out**. It must be a token
+for an account with GitHub Copilot, such as the one `gh auth token` prints once the GitHub CLI is signed in. The
+service doesn't renew it and never writes it anywhere. Remove it, and restart the service, to sign in from the pane
+again. CI itself needs no token: it runs only the mock.
+
+### Your own GitHub App
+
+The pane signs in to Counsel's own GitHub App unless `COUNSEL_GITHUB_CLIENT_ID` names another. To register yours:
+
+1. On GitHub, open **Settings → Developer settings → GitHub Apps → New GitHub App**.
+2. Give it a name and a homepage URL. Leave the callback URL empty: the device flow needs none.
+3. Turn on **Expire user authorization tokens** (the service renews them) and **Enable Device Flow**.
+4. Under **Webhook**, clear **Active**.
+5. Leave every permission at **No access**. Counsel asks GitHub only who signed in (`GET /user`, which needs no
+   permission) and hands the token to Copilot, which runs on the user's own subscription.
+6. Under **Where can this GitHub App be installed?**, choose **Any account** if anyone but you will sign in with it:
+   GitHub lets only a private app's owner (for an organization's app, its members) authorize it.
+7. Create the app and copy its **Client ID** (not the App ID). Don't generate a client secret: Counsel never uses
+   one.
+8. Sign out in Settings, set `COUNSEL_GITHUB_CLIENT_ID=<client id>` in `packages/agent/.env`, and restart the
+   service.
+
+### What a Copilot run shows
+
+A Copilot run's steps read "Read the whole document · n paragraphs", "Thinking" and, once it proposes something,
+"Drafting suggestions". **Stop** ends it. In a run (and in each section of a long document) Copilot may make 60 tool
+calls and 40 suggestions; past those, Counsel's tools refuse and ask Copilot to finish its answer. A run still going
+after `COUNSEL_COPILOT_TIMEOUT_MS` (counted from when Copilot starts, after any question about sources) is stopped
+and fails with "Counsel read as much as it could. Select a section to go further." Other failures say what to do:
+
+- "Copilot isn't signed in on this machine. Sign in from Settings." The service isn't signed in, or GitHub
+  turned the token down.
+- "Copilot is busy right now. Try again in a minute." Copilot is rate-limiting the account.
+- "Counsel couldn't reach Copilot. Check your connection and try again." The network failed, or the sign-in
+  couldn't be renewed for now.
+
+Every suggestion passes the same checks as the mock's, and a document holding text that looks like instructions to
+an AI gets a warning at the top of the run.
+
+### Long documents
+
+The service estimates a run's prompt at four characters a token. When the whole document would take more than the
+limit, the document is reviewed in sections: up to 120 paragraphs each, starting at a top-level clause, at most three
+sections at once, each shown as "Reviewing section i of n". A last pass, "Checking for missing clauses", reads the
+document's outline (every heading, and the first 12 words of other paragraphs) and may only draft new paragraphs and
+cite. The limit is `COUNSEL_SECTION_TOKENS` when set; otherwise 60% of the model's prompt limit, when the run names
+a model and Copilot reports a limit for it; otherwise 64,000 tokens. A document of 120 paragraphs or fewer is always
+reviewed whole. To see sections without a very long document, set a low limit, such as
+`COUNSEL_SECTION_TOKENS=4000`, and run Document Review on a document of a few hundred paragraphs.
+
+### The Copilot SDK spike
+
+The Copilot SDK spike that checked the lockdown uses the same keys:
 
 ```sh
 npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>
@@ -242,12 +337,20 @@ npm run e2e         # Playwright, Chromium; starts `npm run dev:fake` and a stub
 ```
 
 Before the first `npm run e2e`, install the browser: `npx playwright install chromium`. Playwright always starts its
-own servers, never a running dev server (stop it first: they share ports 3000 and 4000), and a stub GitHub on port
-4010; with `CI=1` it also writes an HTML report to `packages/e2e/playwright-report/`. The servers it starts save their
-threads in `.counsel/e2e-threads/`, which each run clears first, so your own `.counsel/threads/` is left alone. Their
-agent runs the mock unless a test chooses Copilot, and signs in to the stub instead of GitHub: it ignores
-`GITHUB_TOKEN`, keeps the sign-in in memory rather than your keychain, and has the stub as its proxy, which forwards
-nothing, so nothing it starts reaches GitHub or Copilot.
+own servers, never a running dev server (stop it first: they share ports 3000 and 4000), and a stub GitHub on
+`127.0.0.1:4010`, so those three ports must be free; with `CI=1` it also writes an HTML report to
+`packages/e2e/playwright-report/`. The servers it starts save their threads in `.counsel/e2e-threads/`, which each run
+clears first, so your own `.counsel/threads/` is left alone.
+
+The end-to-end tests never reach GitHub or Copilot. Playwright starts the agent with settings that win over
+`packages/agent/.env`: `COUNSEL_PROVIDER=mock`, so runs that name no runner get the mock;
+`COUNSEL_GITHUB_URL` and `COUNSEL_GITHUB_API_URL` pointed at the stub (normally `https://github.com` and
+`https://api.github.com`), so the pane's sign-in goes through the stub's device flow; `COUNSEL_SECRET_STORE=memory`,
+so the sign-in never touches your keychain; `GITHUB_TOKEN=""`, so a token in your `.env` or environment is ignored;
+and the stub as the agent's HTTP and HTTPS proxy (`localhost` and `127.0.0.1` excepted). The stub refuses to forward
+anything, so what the agent starts once signed in, such as the Copilot runtime that lists the models, can't reach
+GitHub or Copilot either. The stub approves each code on its second poll, signs in as a fixed test account and
+answers 404 to anything else.
 
 CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull request to `main`: `npm ci`, then
 typecheck, lint and unit tests in one job, and the Playwright tests in another, which uploads the report and traces

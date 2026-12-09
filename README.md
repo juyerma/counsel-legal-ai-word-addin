@@ -10,11 +10,12 @@ changes, only when the lawyer clicks Apply.
 ![Office.js](https://img.shields.io/badge/Office.js-Word_add--in-2B579A)
 ![React](https://img.shields.io/badge/React-18-61DAFB?logo=react&logoColor=black)
 
-> **Status.** Milestones M0–M3 are built: 959 unit tests and 26 end-to-end tests pass, and the core flows have
-> been checked by hand in Word for Mac 16.120 and Word on the web. The model today is a **deterministic mock runner**:
-> scripted agents that read the real document, so everything is demoable without API keys. **Next is M4**,
-> GitHub Copilot as the real model runner; its security gate passed on 2026-12-08, and the runner itself isn't
-> built yet. See [Roadmap](#roadmap).
+> **Status.** Milestones M0–M4 are built: 1159 unit tests and 29 end-to-end tests pass. M0–M3's core flows have
+> been checked by hand in Word for Mac 16.120 and Word on the web. M4 adds **real models through GitHub Copilot**,
+> signed in to GitHub from the pane's Settings; it is tested on the fake Word host against a stubbed GitHub, and its
+> check in real Word is still to come. The default runner stays a **deterministic mock**: scripted agents that read
+> the real document, so everything is demoable without an account or keys. See [Using real models](#using-real-models)
+> and the [Roadmap](#roadmap).
 
 ![Counsel's task pane in Word for Mac, next to a master supply agreement. Document Review has run: the pane lists its steps and answer, and a suggestion to define "Parties" with a redline preview and Apply, Apply with comment and Reject this run buttons. In the document, the words the suggestions target are highlighted.](docs/images/hero-document-review.png)
 
@@ -51,6 +52,9 @@ lawyer's name; **Reject this run** takes back what Counsel wrote and never touch
 - **Saved threads and History.** Every thread is saved locally and reopens later with its suggestions still
   actionable, even after Word gives the paragraphs new ids.
 - **Citations.** Key Terms Summary cites each term; a citation chip selects its paragraph in Word.
+- **Real models through GitHub Copilot**, or the scripted mock: Settings picks the runner and the model, and signs in
+  to GitHub from the pane. Long documents are reviewed in sections, then checked for missing clauses. A document
+  holding text that looks like instructions to an AI gets a warning, and Counsel treats that text as data.
 
 ## Feature tour
 
@@ -128,33 +132,41 @@ flowchart LR
   subgraph Word["Microsoft Word · Mac or web"]
     Doc[("Document")]
     subgraph Pane["Task pane · React 18 · Fluent UI v9"]
-      UI["Threads · Agents<br/>Library · History"]
+      UI["Threads · Agents · Library<br/>History · Settings"]
       GW["office-gateway<br/>snapshot · edit engine<br/>Reject this run"]
     end
   end
   subgraph Service["Agent service · Fastify · 127.0.0.1:4000"]
-    API["HTTP API<br/>runs · agents · library · threads"]
+    API["HTTP API<br/>runs · agents · library<br/>threads · sign-in"]
     Store[("Thread store<br/>.counsel/threads")]
     Reg{"Runner<br/>registry"}
-    Mock["MockRunner<br/>deterministic · today"]
-    Cop["GitHub Copilot runner<br/>M4 · next"]
+    Mock["MockRunner<br/>deterministic · default"]
+    Cop["CopilotRunner<br/>a locked-down runtime per run"]
+    Auth["GitHub sign-in<br/>device flow"]
+    Keys[("OS keychain")]
   end
+  GH(["GitHub · GitHub Copilot"])
   UI --- GW
   GW <-->|"Office.js"| Doc
   UI <-->|"/api proxy · JSON + SSE"| API
   API --> Store
   API --> Reg
+  API --> Auth
   Reg --> Mock
-  Reg -.-> Cop
+  Reg --> Cop
+  Cop -.->|"token"| Auth
+  Auth --> Keys
+  Auth <-->|"device flow · refresh"| GH
+  Cop <-->|"Copilot SDK"| GH
 ```
 
 | Package | Responsibility |
 |---|---|
 | [`packages/shared`](packages/shared) | The contracts, as zod schemas both sides parse: runs, snapshots, events, suggestions, questions, threads, Library. The SSE encoder and incremental parser. Text operations: quote compilation, word diff, rebase and re-anchoring. |
-| [`packages/agent`](packages/agent) | The local service: runs with a resumable SSE event stream, clarifying-question round trips, the agent catalog, the Library with full-text search, the thread store, and the runner seam with the deterministic `MockRunner`. |
+| [`packages/agent`](packages/agent) | The local service: runs with a resumable SSE event stream, clarifying-question round trips, the agent catalog, the Library with full-text search, the thread store, the output guard, and the runner seam with the deterministic `MockRunner` and the `CopilotRunner` (GitHub Copilot through the Copilot SDK, with long documents reviewed in sections). GitHub sign-in by the device flow, kept in the OS keychain. |
 | [`packages/office-gateway`](packages/office-gateway) | Everything that touches Word: capability detection, the document snapshot, highlights, the edit engine (rebase, conflicts, tracked changes, read-back verification), Reject this run, re-finding paragraphs by text, a single-writer queue, and `FakeWordDocument`, the fake host behind fake mode. |
-| [`packages/taskpane`](packages/taskpane) | The React 18 pane: Fluent UI v9 restyled to an editorial monochrome theme, zustand stores, `motion` animations (instant under reduced motion), and the Word manifest. Vite serves it over HTTPS and proxies `/api` to the service. |
-| [`packages/e2e`](packages/e2e) | Playwright tests that drive the real pane and service in Chromium against the fake Word host. |
+| [`packages/taskpane`](packages/taskpane) | The React 18 pane: Fluent UI v9 restyled to an editorial monochrome theme, zustand stores, `motion` animations (instant under reduced motion), Settings with the GitHub sign-in, and the Word manifest. Vite serves it over HTTPS and proxies `/api` to the service. |
+| [`packages/e2e`](packages/e2e) | Playwright tests that drive the real pane and service in Chromium against the fake Word host, and a stub GitHub for the sign-in. |
 
 ### The edit pipeline
 
@@ -212,7 +224,7 @@ The safety properties that follow from it:
   batching rules (queued loads, `PropertyNotLoaded`, live ranges, tracked changes, paging) and models Word for Mac's
   differences, so the real Office.js edit engine is unit-tested. `FakeWordDocument` stands in for the whole document
   in fake mode, with tracked changes, comments, settings and a `renumber()` that changes every id like a reopen:
-  the full app runs in a browser, and 26 Playwright tests drive it end to end.
+  the full app runs in a browser, and 29 Playwright tests drive it end to end.
 - **Probed real Word before building on it.** An Office.js probe add-in ([`probe/`](probe)) ran about 35 checks in
   Word and Outlook on the web and on Mac. It found, among others, that on Mac `insertParagraph("After")` hands the
   anchor's id to the new paragraph, that Word's search placed 11 of 11 test edits on Mac but 8 of 11 on the web,
@@ -225,12 +237,30 @@ The safety properties that follow from it:
 - **Local, private by default.** The service listens on `127.0.0.1` only and checks a per-start 32-byte dev token
   (a `0600` file, compared in constant time) on every request; the pane gets it from its own origin, with CORS off.
   Threads are saved on the machine as JSON; document snapshots are never stored, only the paragraphs suggestions
-  target.
+  target. The GitHub sign-in stays in the service and the OS keychain: no route, event or log carries a GitHub token,
+  and logs never carry the one-time code or the account's name.
 - **No document text in logs.** Run logs carry ids, counts and codes only, error responses never echo a request
   body, and Library search logs drop the query. Tests assert that clause text and prompts don't reach the logs.
-- **Locked-down model runtime.** M4's gate is a spike that runs the GitHub Copilot SDK with a GitHub token under
-  lockdown: the session may offer only Counsel's two tools, a permission handler approves nothing else, and none of
-  the run's data may land outside a temporary root. It passed on 2026-12-08.
+- **Locked-down model runtime.** Each Copilot run starts a Copilot runtime of its own through the Copilot SDK, in
+  `mode: "empty"` (none of the runtime's defaults), with a fresh temporary home that is deleted when the run ends;
+  homes a crash left behind are deleted when the service starts and stops. Counsel's system prompt replaces the
+  runtime's, and the session offers exactly Counsel's five tools (propose an edit, propose a paragraph, flag, cite,
+  ask a question), pinned by name and always offered up front. There is no shell, file, web or MCP tool: a permission
+  handler approves calls to Counsel's tools and refuses everything else. The runtime's environment is the service's
+  without credentials or `COPILOT_*` settings, with telemetry off, so the SDK's own pinned runtime runs and the token
+  reaches it only through its options. A test starts that real bundled runtime under these settings, with an empty
+  `HOME`, and checks the tools the session advertises, that no file in `HOME` is named for the session, and that the
+  temporary home is gone afterwards. A run is capped at 60 tool calls and 40 suggestions (per section of a long
+  document) and, by default, ten minutes.
+- **An output guard, and a warning about hidden instructions.** Every suggestion, from either runner, is checked
+  before it reaches the pane, on the text it would write into the document and on its comment. One that adds
+  invisible characters (zero-width, bidi controls, soft hyphens, tag characters), adds text that reads as
+  instructions to an AI ("ignore previous instructions", "you are now", a long base64 run), or is far larger than its
+  paragraph is refused, and Copilot is told why so it can try again; one that adds a link, email address or phone
+  number found neither in the paragraph nor in what the run was given is marked high risk. The document and its
+  sources reach the model only as data between random markers, and when they hold such text the pane warns at the
+  top of the run: "This document contains text that looks like instructions to an AI (2 places). Counsel will
+  ignore it."
 - **Secure by lint.** ESLint with type-checked rules forbids `eval`, `new Function`, `innerHTML` and
   `dangerouslySetInnerHTML`.
 - **How it was built.** Implemented with AI coding agents (Claude Opus 5.5), every change test-driven and
@@ -273,18 +303,33 @@ Open `test-docs/northwind-supply-msa.docx` and choose **Home → Counsel**.
 Run `npm run dev`, open a document in Word on the web, choose **Home → Add-ins → Advanced… → Upload My Add-in** and
 pick `packages/taskpane/manifests/word.xml`. Counsel then sits under **Home → More Options (…)**.
 
+### Using real models
+
+The mock stays the default runner, so none of the above needs an account. To run the agents on real models, open
+**Settings** (the gear in the pane's header), choose **GitHub Copilot** under **Runner**, and select **Sign in with
+GitHub**. The pane shows a one-time code: select **Open GitHub**, enter the code and approve Counsel. This needs a
+GitHub account with a GitHub Copilot subscription. **Model** lists the models Copilot reports for the account;
+**Default** names none, so Copilot uses its own default unless the service sets one.
+
+The service keeps the sign-in in the operating system's keychain (the macOS Keychain, Windows Credential Manager or
+the Linux Secret Service) and renews its short-lived token itself. The token never reaches the pane and is never
+written to disk in plain text. **Sign out** is in the same place. For CI or a machine without a screen, a
+`GITHUB_TOKEN` in `packages/agent/.env` is used instead; the
+[development guide](docs/development.md#real-models-through-github-copilot) covers that, signing in with your own
+GitHub App, and the settings for long documents.
+
 ### Tests
 
 ```sh
-npm test                           # Vitest: 959 tests in 59 files
+npm test                           # Vitest: 1159 tests in 72 files
 npm run typecheck                  # tsc -b
 npm run lint                       # ESLint, type-checked rules
 npx playwright install chromium    # once
-CI=1 npm run e2e                   # Playwright: 26 tests; needs ports 3000 and 4000 free
+CI=1 npm run e2e                   # Playwright: 29 tests; needs ports 3000, 4000 and 4010 free
 ```
 
 The [development guide](docs/development.md) covers each agent's demo script, certificate troubleshooting, saved
-threads, the mock's `slow` and `error` scenarios, and keys.
+threads, the mock's `slow` and `error` scenarios, and real models through GitHub Copilot.
 
 ## Project structure
 
@@ -292,13 +337,13 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 .
 ├── packages/
 │   ├── shared/           contracts (zod), SSE, text ops: compile, diff, rebase, re-anchor
-│   ├── agent/            Fastify service, MockRunner, thread store
+│   ├── agent/            Fastify service, MockRunner, CopilotRunner, GitHub sign-in, output guard, thread store
 │   │   ├── agents/       the five agent definitions (YAML)
 │   │   ├── library/      15 sample documents: 3 matters, plus firm-wide
-│   │   └── spikes/       Copilot SDK lockdown spike (M4's gate)
+│   │   └── spikes/       Copilot SDK lockdown and GitHub sign-in spikes
 │   ├── office-gateway/   Office.js snapshot, edit engine, Reject this run, FakeWordDocument
-│   ├── taskpane/         React pane, Vite config, Word manifest
-│   └── e2e/              Playwright tests on the fake host
+│   ├── taskpane/         React pane, Settings, Vite config, Word manifest
+│   └── e2e/              Playwright tests on the fake host, with a stub GitHub
 ├── probe/                Office.js platform probe (M0, throwaway)
 ├── scripts/              sample .docx generator
 └── docs/                 development guide, screenshots
@@ -312,13 +357,14 @@ threads, the mock's `slow` and `error` scenarios, and keys.
 | M1 | Monorepo, contracts, gateway, agent service, a mock Ask run with citations | Done |
 | M2 | The complete Word thread: suggestions, tracked changes, rebase and conflicts, Reject this run | Done |
 | M3 | Agents, Library and matters, clarifying questions, paragraph inserts and deletes, saved threads and History | Done; core flows checked by hand in Word for Mac 16.120 and Word on the web |
-| M4 | GitHub Copilot as the model runner | Next: gate passed 2026-12-08, runner not built |
+| M4 | GitHub Copilot as the model runner: GitHub sign-in from the pane, Settings, long documents in sections, the output guard | Done on the fake Word host against a stubbed GitHub; check in real Word pending |
 | M5 | Outlook: a legal brief of received mail, suggested changes in drafts | Not started |
 | M6 | Hardening and release | Not started |
 
 ## Documentation
 
-- [Development guide](docs/development.md): demo scripts for each agent, certificates, saved threads, mock scenarios
+- [Development guide](docs/development.md): demo scripts for each agent, certificates, saved threads, mock scenarios,
+  real models through GitHub Copilot
 - [Platform probe](probe/README.md): the Office.js checks run in real Word and Outlook before building
 
 ## License
