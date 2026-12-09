@@ -19,7 +19,14 @@ import {
 import type { LibraryDocument } from "../../library/library";
 import type { QuestionSpec } from "../../runs/questions";
 import { validateCitation } from "../citations";
-import { contextOf, gatherSources, missingSourceAnswer, sourceHolding } from "../sources";
+import {
+  contextOf,
+  gatherSources,
+  missingSourceAnswer,
+  settledSources,
+  sourceHolding,
+  warnOfInjection,
+} from "../sources";
 import type { RunContext } from "../types";
 import {
   MOCK_ERROR_MESSAGE,
@@ -199,8 +206,8 @@ function matterName(ctx: RunContext, sources: readonly LibraryDocument[]): strin
 
 /**
  * Runs an agent's mock script. First one round of questions: which Library document to use for each required
- * source that isn't attached, and the script's own questions. With a required source still missing, it says what it
- * needs and completes. Otherwise its steps, a citation per matching term, the answer, then one suggestion per
+ * source that isn't attached, and the script's own questions; then a warning if the document or a source it settled on
+ * holds planted instructions. With a required source still missing, it says what it needs and completes. Otherwise its steps, a citation per matching term, the answer, then one suggestion per
  * matching rule the answers allow, spaced by `suggestionDelayMs`. With neither, it says nothing needs changing,
  * unless a matching rule was dropped because the source lacks its quote: then it says the source doesn't cover what
  * the agent checks. Scenarios as for the general assistant: `slow` delays the start, `error` fails after the
@@ -220,6 +227,7 @@ export async function runAgentScript(ctx: RunContext, script: MockScript, timing
     step: (step) => runStep(ctx, step, timing),
   });
   if (gathered === undefined) return;
+  warnOfInjection(ctx, settledSources(ctx, gathered));
   if ("missing" in gathered) {
     if (await say(missingSourceAnswer(ctx, gathered.missing))) ctx.emit(completed(0, 0));
     return;

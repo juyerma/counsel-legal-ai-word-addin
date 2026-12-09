@@ -3,7 +3,7 @@ import type { QuestionAnswer, RunEvent, WordSnapshot } from "@counsel/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadAgentCatalog, type AgentDefinition } from "../src/catalog/agentCatalog";
 import { packageDir } from "../src/config";
-import type { LibraryDocument } from "../src/library/library";
+import type { Library, LibraryDocument } from "../src/library/library";
 import {
   answerOf,
   doneStepLabels,
@@ -12,6 +12,7 @@ import {
   ofType,
   runMock,
   shapeOf,
+  withPlantedTermSheet,
   type Harness,
 } from "./helpers/runHarness";
 import { paragraph, snapshotOf } from "./helpers/snapshots";
@@ -38,6 +39,7 @@ async function conform(
     agent?: AgentDefinition;
     matterId?: string;
     answers?: Record<string, QuestionAnswer>;
+    library?: Library;
   } = {},
 ): Promise<Harness> {
   const h = harness({ prompt: "Conform this", agent: shippedConformer(), ...opts });
@@ -63,6 +65,19 @@ afterEach(() => {
 });
 
 describe("the mock Term Sheet Conformer", () => {
+  it("warns of instructions planted in the term sheet chosen through its question", async () => {
+    const { library: planted, planted: sheet } = withPlantedTermSheet();
+    const h = await conform({ library: planted, answers: { "source-1": { optionId: sheet.id } } });
+
+    expect(ofType(h.events, "warning")).toEqual([{ type: "warning", code: "injection_suspected", detail: "1" }]);
+    const shape = shapeOf(h.events);
+    expect(shape.indexOf("warning")).toBe(shape.indexOf("step:source-1:done") + 1);
+    expect(h.events.at(-1)?.type).toBe("run.completed");
+
+    const clean = await conform({ library: planted, answers: { "source-1": { optionId: "northwind-term-sheet-v3" } } });
+    expect(ofType(clean.events, "warning")).toEqual([]);
+  });
+
   it("asks which term sheet to use when none is attached", async () => {
     const h = await conform({ answers: { "source-1": { optionId: "northwind-term-sheet-v3" } } });
     const { events } = h;

@@ -21,7 +21,16 @@ import {
   type FakeSessionError,
 } from "./helpers/fakeCopilotSdk";
 import { fakeOAuth, LOGIN, testAuth, tokens } from "./helpers/githubAuth";
-import { answerOf, harness, library, ofType, shapeOf, type Harness } from "./helpers/runHarness";
+import {
+  answerOf,
+  harness,
+  library,
+  ofType,
+  PLANTED_INSTRUCTIONS,
+  shapeOf,
+  withPlantedTermSheet,
+  type Harness,
+} from "./helpers/runHarness";
 import { fixtureSnapshot, paragraph, snapshotOf } from "./helpers/snapshots";
 import { until } from "./helpers/until";
 
@@ -367,6 +376,38 @@ describe("the Copilot runner", () => {
     });
     expect(replies).toEqual([{ ok: true, id: "run-1-s1" }]);
     expect(one(ofType(h.events, "suggestion")).suggestion.sourceQuote?.docId).toBe("firm-mutual-nda-playbook");
+  });
+
+  test("warns of instructions planted in the term sheet chosen through the source question", async () => {
+    const conformer = catalog.get("term-sheet-conformer");
+    if (conformer === undefined) throw new Error("the catalog has no term-sheet-conformer");
+    const { library: planted, planted: sheet } = withPlantedTermSheet();
+    const conformWith = async (optionId: string): Promise<{ h: Harness; fake: FakeCopilot }> => {
+      const fake = fakeCopilotSdk({ turn: (session) => session.idle() });
+      const h = harness({ agent: conformer, snapshot: doc, library: planted, answers: { "source-1": { optionId } } });
+      await runnerOn(fake).run(h.ctx);
+      await fake.turns();
+      return { h, fake };
+    };
+
+    const { h, fake } = await conformWith(sheet.id);
+    expect(ofType(h.events, "warning")).toEqual([{ type: "warning", code: "injection_suspected", detail: "1" }]);
+    expect(shapeOf(h.events).slice(0, 7)).toEqual([
+      "step:ask-1:started",
+      "question",
+      "step:ask-1:done",
+      "step:source-1:started",
+      "step:source-1:done",
+      "warning",
+      "step:read:started",
+    ]);
+    expect(one(fake.sessions).options.systemMessage).toMatchObject({
+      content: expect.stringContaining(PLANTED_INSTRUCTIONS) as string,
+    });
+    expect(h.events.at(-1)?.type).toBe("run.completed");
+
+    const clean = await conformWith("northwind-term-sheet-v3");
+    expect(ofType(clean.h.events, "warning")).toEqual([]);
   });
 
   test("a required source still missing ends the run without starting Copilot", async () => {

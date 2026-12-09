@@ -4,7 +4,14 @@ import type { AgentStepEvent, ApiErrorCode, RunEvent } from "@counsel/shared";
 import type { SessionEvent } from "@microsoft/copilot-sdk";
 import type { GitHubAuth, Rejection } from "../../auth/githubAuth";
 import type { LibraryDocument } from "../../library/library";
-import { contextOf, gatherSources, missingSourceAnswer, type SourceStep } from "../sources";
+import {
+  contextOf,
+  gatherSources,
+  missingSourceAnswer,
+  settledSources,
+  warnOfInjection,
+  type SourceStep,
+} from "../sources";
 import type { AgentRunner, RunContext } from "../types";
 import { createRunRoot, sessionOptions } from "./lockdown";
 import type { PromptLimits } from "./models";
@@ -224,7 +231,7 @@ class CopilotRun {
     }
   }
 
-  /** Checks the sign-in and settles the required sources, then hands over to Copilot. */
+  /** Checks the sign-in and settles the required sources, warning of planted instructions, then hands over to Copilot. */
   private async prepare(): Promise<void> {
     const { ctx, deps } = this;
     const status = await deps.auth.status();
@@ -241,6 +248,7 @@ class CopilotRun {
 
     const gathered = await gatherSources(ctx, { step: (step) => this.instantStep(step) });
     if (gathered === undefined || ctx.signal.aborted) return;
+    warnOfInjection(ctx, settledSources(ctx, gathered), (event) => this.emit(event));
     if ("missing" in gathered) {
       this.emit({ type: "answer.delta", text: missingSourceAnswer(ctx, gathered.missing) });
       this.complete();

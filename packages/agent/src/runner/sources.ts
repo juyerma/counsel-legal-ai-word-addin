@@ -1,6 +1,7 @@
-import type { AgentInfo, AgentStepEvent, QuestionAnswer } from "@counsel/shared";
+import type { AgentInfo, AgentStepEvent, QuestionAnswer, RunEvent } from "@counsel/shared";
 import { SOURCE_QUESTION_PREFIX } from "../catalog/agentCatalog";
 import type { LibraryDocument } from "../library/library";
+import { findInjection } from "../runs/injection";
 import type { QuestionSpec } from "../runs/questions";
 import type { RunContext } from "./types";
 
@@ -80,6 +81,26 @@ export async function gatherSources(ctx: RunContext, opts: GatherOptions): Promi
   const unmet = requiredNeeds(ctx).find((need) => !meets(need, sources));
   return unmet === undefined ? { sources, answers } : { missing: unmet };
 }
+
+/**
+ * Once the run's sources are settled: emits one `warning` when its document or any of `sources` (those it was given
+ * and those the lawyer chose since) holds text that looks like instructions to an AI, with how many places do.
+ */
+export function warnOfInjection(
+  ctx: RunContext,
+  sources: readonly LibraryDocument[],
+  emit: (event: RunEvent) => void = (event) => ctx.emit(event),
+): void {
+  const { places } = findInjection([
+    ...ctx.snapshot.paragraphs.map((paragraph) => paragraph.text),
+    ...sources.map((source) => source.text),
+  ]);
+  if (places > 0) emit({ type: "warning", code: "injection_suspected", detail: String(places) });
+}
+
+/** The sources a run settled on: those `gathered`, or the ones it was given when a required one is missing. */
+export const settledSources = (ctx: RunContext, gathered: Gathered): readonly LibraryDocument[] =>
+  "missing" in gathered ? ctx.sources : gathered.sources;
 
 /**
  * What a run answers when a required source is still missing after the questions: the agent's own sentence (its

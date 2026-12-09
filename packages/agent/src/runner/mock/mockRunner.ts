@@ -1,5 +1,6 @@
 import type { AgentStepEvent, SnapshotParagraph } from "@counsel/shared";
 import { validateCitation } from "../citations";
+import { warnOfInjection } from "../sources";
 import type { AgentRunner, RunContext } from "../types";
 import { runAgentScript } from "./agentScript";
 import {
@@ -62,7 +63,10 @@ function firstSentence(text: string): string {
   return (end === null ? body : body.slice(0, end.index + 1)).trimEnd().slice(0, MAX_QUOTE_LENGTH);
 }
 
-/** The general assistant: reads the snapshot, cites a few clauses and streams an answer quoting them. */
+/**
+ * The general assistant: warns of planted instructions, reads the snapshot, cites a few clauses and streams an answer
+ * quoting them.
+ */
 class GeneralAssistant {
   private readonly scenario: MockScenario;
   private readonly random: () => number;
@@ -77,6 +81,8 @@ class GeneralAssistant {
 
   async run(): Promise<void> {
     const { ctx, timing } = this;
+    // It asks for no source, so its sources are settled from the start.
+    warnOfInjection(ctx, ctx.sources);
     const slow = this.scenario === "slow";
     if (slow) await sleep(SLOW_START_MS, ctx.signal);
     if (ctx.signal.aborted) return;
