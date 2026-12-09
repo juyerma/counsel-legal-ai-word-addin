@@ -114,13 +114,24 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   return { promise, resolve };
 }
 
-/** Waits, a turn of the event loop at a time, until `condition` holds. */
+/**
+ * Waits, a turn of the event loop at a time, until `condition` holds, for up to 4 seconds of real time. The limit is
+ * in time, not turns: the runner's files are made on the thread pool, however few turns the loop takes meanwhile.
+ */
 async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
-  for (let turn = 0; turn < 1_000; turn += 1) {
+  const deadline = performance.now() + 4_000;
+  while (performance.now() < deadline) {
     if (await condition()) return;
     await new Promise((resolve) => setImmediate(resolve));
   }
   throw new Error("the condition never held");
+}
+
+/** Resolves when the run emits each of `shapes` (see `shapeOf`), whatever the order; `onEvent` hears every event. */
+function whenEmitted(shapes: readonly string[]): { all: Promise<void>; onEvent: (event: RunEvent) => void } {
+  const waiting = new Map(shapes.map((shape) => [shape, deferred()]));
+  const all = Promise.all([...waiting.values()].map(({ promise }) => promise)).then(() => undefined);
+  return { all, onEvent: (event) => waiting.get(shapeOf([event]).join(""))?.resolve() };
 }
 
 const isTerminal = (event: RunEvent): boolean =>
@@ -497,17 +508,21 @@ describe("long documents in sections", () => {
 
   test("Stop aborts every section, as the time limit does", async () => {
     for (const ending of ["stop", "timeout"] as const) {
+      // The time limit runs on the fake clock, so it is reached only once the three sections are live.
+      if (ending === "timeout") vi.useFakeTimers(FAKE_CLOCK);
       const fake = fakeCopilotSdk({ turn: (session) => session.delta("Reading ") });
       const h = harness({ snapshot: longDocument(4), prompt: PROMPT });
-      const timeoutMs = ending === "timeout" ? 500 : 60_000;
-      const running = runnerOn(fake, { sectionTokens: 1_000, timeoutMs }).run(h.ctx);
+      const running = runnerOn(fake, { sectionTokens: 1_000, timeoutMs: 60_000 }).run(h.ctx);
       await until(() => count(fake.calls, "send") === 3);
       if (ending === "stop") {
         h.ctx.emit({ type: "run.cancelled" });
         h.abort();
+      } else {
+        await vi.advanceTimersByTimeAsync(60_000);
       }
       await running;
       await fake.turns();
+      vi.useRealTimers();
 
       for (const call of ["start", "createSession", "send", "abort", "disconnect", "stop"]) {
         expect(count(fake.calls, call)).toBe(3);
@@ -580,22 +595,30 @@ describe("long documents in sections", () => {
 
   test("a run that fails or times out keeps the answers of the sections that finished", async () => {
     for (const ending of ["error", "timeout"] as const) {
+      if (ending === "timeout") vi.useFakeTimers(FAKE_CLOCK);
+      // Section 2 fails, or the time runs out, only once sections 1 and 2 are live and section 3 is done.
+      const ready = whenEmitted(["step:section-1:started", "step:section-2:started", "step:section-3:done"]);
       const fake = fakeCopilotSdk({
         turn: async (session) => {
           const index = sectionOf(session);
           session.delta(`Section ${index ?? 0} read.`);
           if (index === 3) {
             session.idle();
-            return;
+          } else if (index === 2 && ending === "error") {
+            await ready.all;
+            session.error({ errorType: "rate_limit", statusCode: 429 });
           }
-          await until(() => shapeOf(h.events).includes("step:section-3:done"));
-          if (index === 2 && ending === "error") session.error({ errorType: "rate_limit", statusCode: 429 });
         },
       });
-      const h = harness({ snapshot: longDocument(3), prompt: PROMPT });
-      const timeoutMs = ending === "timeout" ? 500 : 60_000;
-      await runnerOn(fake, { sectionTokens: 1_000, timeoutMs }).run(h.ctx);
+      const h = harness({ snapshot: longDocument(3), prompt: PROMPT, onEvent: ready.onEvent });
+      const running = runnerOn(fake, { sectionTokens: 1_000, timeoutMs: 60_000 }).run(h.ctx);
+      if (ending === "timeout") {
+        await ready.all;
+        await vi.advanceTimersByTimeAsync(60_000);
+      }
+      await running;
       await fake.turns();
+      vi.useRealTimers();
 
       // Sections 1 and 2 never finished: only section 3's answer is written, before the run fails.
       expect(answerOf(h.events)).toBe("Article 3\nSection 3 read.");
