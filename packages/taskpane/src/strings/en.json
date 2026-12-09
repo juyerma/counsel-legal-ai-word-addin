@@ -46,6 +46,7 @@
   "settings.github.denied": "GitHub didn't get your approval. Try again.",
   "settings.github.expired": "The code expired. Try again.",
   "settings.github.failed": "Counsel couldn't sign you in. Try again.",
+  "settings.github.signOutFailed": "Counsel couldn't sign you out. Try again.",
   "settings.github.tryAgain": "Try again",
   "deleteThread.title": "Delete this thread?",
   "deleteThread.body": "It leaves Counsel's history. Changes you applied stay in the document as tracked changes, and Counsel can no longer reject them for you.",

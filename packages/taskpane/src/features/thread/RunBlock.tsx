@@ -10,7 +10,7 @@ import { AgentChip } from "../composer/AgentChip";
 import { SourceChip } from "../composer/SourceChip";
 import { SuggestionsCard } from "../suggestions/SuggestionsCard";
 import { Answer } from "./Answer";
-import { InjectionBanner } from "./InjectionBanner";
+import { InjectionBanner, injectionDetail } from "./InjectionBanner";
 import { StepsList } from "./StepsList";
 
 const useStyles = makeStyles({
@@ -87,7 +87,7 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const active = run.status === "starting" || run.status === "streaming";
   const hasAnswer = active || run.answer !== "" || run.citations.length > 0;
   const answered = run.questions.filter((question) => question.status === "answered");
-  const injection = run.warnings.find((warning) => warning.code === "injection_suspected");
+  const injection = injectionDetail(run.warnings);
   return (
     <motion.article
       className={styles.root}
@@ -110,7 +110,7 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
       </motion.div>
       {injection !== undefined && (
         <motion.div variants={part}>
-          <InjectionBanner detail={injection.detail} />
+          <InjectionBanner detail={injection} />
         </motion.div>
       )}
       {run.steps.length > 0 && <StepsList steps={run.steps} />}

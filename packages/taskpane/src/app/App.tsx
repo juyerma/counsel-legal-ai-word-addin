@@ -568,7 +568,7 @@ function Pane({ thread, stores, host, api, matter, onReconnect, onReconnected }:
             />
           )}
           {panel?.name === "settings" && (
-            <SettingsPanel api={api} settings={stores.settings} onClose={closeFromSettings} />
+            <SettingsPanel api={api} settings={stores.settings} shown={settingsShown} onClose={closeFromSettings} />
           )}
         </TabPanel>
         <TabPanel tab="agents" selected={tab}>

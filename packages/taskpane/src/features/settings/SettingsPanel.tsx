@@ -68,7 +68,7 @@ type CopilotAccountProps = GitHubSignInProps & {
  * Copilot's account on this machine, under its runner while it is chosen: while Copilot isn't signed in, a line that
  * says so; and the service's GitHub sign-in.
  */
-function CopilotAccount({ copilot, noticeId, api, onAccountChanged }: CopilotAccountProps) {
+function CopilotAccount({ copilot, noticeId, api, shown, onAccountChanged }: CopilotAccountProps) {
   const styles = useStyles();
   return (
     <div className={styles.copilotAccount}>
@@ -77,7 +77,7 @@ function CopilotAccount({ copilot, noticeId, api, onAccountChanged }: CopilotAcc
           {t("settings.copilotSignedOut")}
         </p>
       )}
-      <GitHubSignIn api={api} onAccountChanged={onAccountChanged} />
+      <GitHubSignIn api={api} shown={shown} onAccountChanged={onAccountChanged} />
     </div>
   );
 }
@@ -85,6 +85,8 @@ function CopilotAccount({ copilot, noticeId, api, onAccountChanged }: CopilotAcc
 export type SettingsPanelProps = {
   api: Pick<ApiClient, "getProviders"> & GitHubSignInProps["api"];
   settings: StoreApi<SettingsState>;
+  /** It is on screen: false while another tab shows, though it stays open. */
+  shown: boolean;
   onClose: () => void;
 };
 
@@ -95,7 +97,7 @@ export type SettingsPanelProps = {
  * a sign-in, and offers one. A choice applies to the runs sent after it, so a run under way keeps its runner. Back, or
  * Esc, closes it; Esc goes no further, so it never also stops a run. Focus moves to the title when it opens.
  */
-export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
+export function SettingsPanel({ api, settings, shown, onClose }: SettingsPanelProps) {
   const styles = useStyles();
   const titleId = useId();
   const noticeId = useId();
@@ -176,7 +178,13 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
           </RadioGroup>
         </Field>
         {copilotChosen && (
-          <CopilotAccount copilot={copilot} noticeId={noticeId} api={api} onAccountChanged={reloadRunners} />
+          <CopilotAccount
+            copilot={copilot}
+            noticeId={noticeId}
+            api={api}
+            shown={shown}
+            onAccountChanged={reloadRunners}
+          />
         )}
       </div>
       {copilotChosen && copilot !== undefined && (

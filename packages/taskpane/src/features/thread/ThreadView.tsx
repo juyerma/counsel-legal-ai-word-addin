@@ -3,9 +3,10 @@ import type { WordDocumentPort } from "@counsel/office-gateway";
 import { useCallback, useLayoutEffect, useRef, type RefObject } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { SuggestionActions } from "../../thread/suggestionActions";
-import type { RunStatus, ThreadRun, ThreadState } from "../../thread/threadStore";
+import type { ThreadRun, ThreadState } from "../../thread/threadStore";
 import { t } from "../../strings/t";
 import { EmptyState } from "./EmptyState";
+import { injectionDetail, injectionMessage } from "./InjectionBanner";
 import { RunBlock } from "./RunBlock";
 
 const useStyles = makeStyles({
@@ -64,11 +65,16 @@ function useFollowContent(ref: RefObject<HTMLElement>, runs: readonly ThreadRun[
   }, [ref]);
 }
 
-/** What the live region says about the last run: once it completes or stops, so once per run. */
-function announcementKey(status: RunStatus | undefined): string | undefined {
-  if (status === "completed") return "ask.ready";
-  if (status === "cancelled") return "run.cancelled";
-  return undefined;
+/**
+ * What the live region says about the last run: its banner about instructions in the document while it is under way
+ * (so never for a reopened run), then once it completes or stops. Each is said once per run.
+ */
+function announcement(run: ThreadRun | undefined): string {
+  if (run?.status === "completed") return t("ask.ready");
+  if (run?.status === "cancelled") return t("run.cancelled");
+  if (run?.status !== "starting" && run?.status !== "streaming") return "";
+  const detail = injectionDetail(run.warnings);
+  return detail === undefined ? "" : injectionMessage(detail);
 }
 
 export type ThreadViewProps = {
@@ -88,7 +94,7 @@ export function ThreadView({ store, actions, doc, onPickPrompt = ignorePrompt }:
   const title = useStore(store, (s) => s.title);
   const scroller = useRef<HTMLElement>(null);
   const onScroll = useFollowContent(scroller, runs);
-  const announcement = announcementKey(runs.at(-1)?.status);
+  const said = announcement(runs.at(-1));
   return (
     <div className={styles.root}>
       <section
@@ -112,7 +118,7 @@ export function ThreadView({ store, actions, doc, onPickPrompt = ignorePrompt }:
         )}
       </section>
       <div className={styles.visuallyHidden} role="status" aria-live="polite">
-        {announcement === undefined ? "" : t(announcement)}
+        {said}
       </div>
     </div>
   );

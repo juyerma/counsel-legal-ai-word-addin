@@ -262,7 +262,11 @@ describe("ThreadView", () => {
     await settle(() => feed("run-1").push([1, started("run-1")], [2, injection("3")]));
     const first = runBlocks()[0]!;
     expect(banner(first)?.textContent).toBe(says("3 places"));
+    expect(screen.getByRole("group", { name: says("3 places") })).toBe(banner(first));
+    // Said once, as it appears.
+    expect(liveRegion().textContent).toBe(says("3 places"));
     await settle(() => feed("run-1").push([3, delta("The term is two years.")], [4, completed]));
+    expect(liveRegion().textContent).toBe(t("ask.ready"));
     const answer = within(first).getByTestId("answer");
     expect(banner(first)?.compareDocumentPosition(answer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
     // It stays: there is nothing to dismiss it with.
@@ -281,7 +285,7 @@ describe("ThreadView", () => {
             warnings: [{ code: "hidden_text", detail: "1" }, injectionWarning("several")],
           }),
           savedRun({ runId: "run-3", warnings: [{ code: "truncated_input", detail: "1" }] }),
-          savedRun({ runId: "run-4" }),
+          savedRun({ runId: "run-4", warnings: [injectionWarning("4")] }),
         ]),
         [conformer],
       ),
@@ -290,8 +294,10 @@ describe("ThreadView", () => {
       says("2 places"),
       says("some places"),
       null,
-      null,
+      says("4 places"),
     ]);
+    // A reopened run's banner isn't said.
+    expect(liveRegion().textContent).toBe(t("ask.ready"));
   });
 
   it("a run's suggestions show in its card, after the answer", async () => {
