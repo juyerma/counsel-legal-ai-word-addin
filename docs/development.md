@@ -211,8 +211,8 @@ send its starter prompt.
 
 The mock is the default runner and needs nothing. To run the agents on real models, the agent service signs in to
 GitHub and runs each agent through GitHub Copilot. Its settings go in `packages/agent/.env` (gitignored; never commit
-it) or in the service's environment, which wins over the file. An empty value counts as unset, and a value the
-service can't use stops it at start, naming the variable. Start from the template:
+it) or in the service's environment, which wins over the file. An empty value counts as unset, and a malformed
+number, URL or choice stops the service at start, naming the variable. Start from the template:
 
 ```sh
 cp packages/agent/.env.example packages/agent/.env
@@ -249,6 +249,9 @@ GitHub**: enter the code on GitHub and approve Counsel. The pane waits ("Waiting
 "Signed in as" and your GitHub login. The account needs a GitHub Copilot subscription: Copilot runs on the signed-in
 user's own subscription.
 
+For now, Counsel's own GitHub App accepts only its author's account. To sign in with yours,
+[register your own GitHub App](#your-own-github-app) and set `COUNSEL_GITHUB_CLIENT_ID`.
+
 GitHub gives the service a user token that lasts eight hours, and a refresh token. The service renews the token when
 less than 90 minutes remain, with no client secret, so a run never starts on a token about to expire. When GitHub
 turns the refresh token down (it expired, or you revoked Counsel's access), the service signs out, and the next
@@ -280,8 +283,9 @@ The pane signs in to Counsel's own GitHub App unless `COUNSEL_GITHUB_CLIENT_ID` 
 2. Give it a name and a homepage URL. Leave the callback URL empty: the device flow needs none.
 3. Turn on **Expire user authorization tokens** (the service renews them) and **Enable Device Flow**.
 4. Under **Webhook**, clear **Active**.
-5. Leave every permission at **No access**. Counsel asks GitHub only who signed in (`GET /user`, which needs no
-   permission) and hands the token to Copilot, which runs on the user's own subscription.
+5. Under **Permissions → Account permissions**, set **Copilot Requests** to **Read-only** where GitHub lists it, and
+   leave everything else at **No access**. That is how Counsel's own app is registered. Counsel itself asks GitHub
+   only who signed in (`GET /user`) and hands the token to Copilot.
 6. Under **Where can this GitHub App be installed?**, choose **Any account** if anyone but you will sign in with it:
    GitHub lets only a private app's owner (for an organization's app, its members) authorize it.
 7. Create the app and copy its **Client ID** (not the App ID). Don't generate a client secret: Counsel never uses
@@ -308,18 +312,21 @@ an AI gets a warning at the top of the run.
 
 ### Long documents
 
-The service estimates a run's prompt at four characters a token. When the whole document would take more than the
-limit, the document is reviewed in sections: up to 120 paragraphs each, starting at a top-level clause, at most three
-sections at once, each shown as "Reviewing section i of n". A last pass, "Checking for missing clauses", reads the
-document's outline (every heading, and the first 12 words of other paragraphs) and may only draft new paragraphs and
-cite. The limit is `COUNSEL_SECTION_TOKENS` when set; otherwise 60% of the model's prompt limit, when the run names
-a model and Copilot reports a limit for it; otherwise 64,000 tokens. A document of 120 paragraphs or fewer is always
-reviewed whole. To see sections without a very long document, set a low limit, such as
-`COUNSEL_SECTION_TOKENS=4000`, and run Document Review on a document of a few hundred paragraphs.
+The service estimates a run's prompt at four characters a token. When the whole prompt (Counsel's instructions, the
+document, its sources and the thread's earlier runs) would take more than the limit, the document is reviewed in
+sections: up to 120 paragraphs each, starting at a top-level clause, at most three sections at once, each shown as
+"Reviewing section i of n". A last pass, "Checking for missing clauses", reads the document's outline (every
+heading, and the first 12 words of other paragraphs) and may only draft new paragraphs and cite. The limit is
+`COUNSEL_SECTION_TOKENS` when set; otherwise 60% of the model's prompt limit, when the run names a model and Copilot
+reports a limit for it; otherwise 64,000 tokens. A document of 120 paragraphs or fewer is always reviewed whole. To
+see sections without a very long document, set a low limit, such as `COUNSEL_SECTION_TOKENS=4000`, and run Document
+Review on a document of a few hundred paragraphs.
 
 ### The Copilot SDK spike
 
-The Copilot SDK spike that checked the lockdown uses the same keys:
+The Copilot SDK spike that checked the lockdown reads `GITHUB_TOKEN` for `copilot`, and the providers' keys and
+models (`ANTHROPIC_API_KEY` and `COUNSEL_ANTHROPIC_MODEL`, `OPENAI_API_KEY` and `COUNSEL_OPENAI_MODEL`) for the
+others, from the same `.env`:
 
 ```sh
 npm run spike:sdk -w @counsel/agent -- --provider <copilot|anthropic|openai>

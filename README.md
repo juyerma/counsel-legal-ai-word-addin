@@ -13,9 +13,9 @@ changes, only when the lawyer clicks Apply.
 > **Status.** Milestones M0–M4 are built: 1159 unit tests and 29 end-to-end tests pass. M0–M3's core flows have
 > been checked by hand in Word for Mac 16.120 and Word on the web. M4 adds **real models through GitHub Copilot**,
 > signed in to GitHub from the pane's Settings; it is tested on the fake Word host against a stubbed GitHub, and its
-> check in real Word is still to come. The default runner stays a **deterministic mock**: scripted agents that read
-> the real document, so everything is demoable without an account or keys. See [Using real models](#using-real-models)
-> and the [Roadmap](#roadmap).
+> first runs against real GitHub and Copilot, in real Word, are still to come. The default runner stays a
+> **deterministic mock**: scripted agents that read the real document, so everything is demoable without an account
+> or keys. See [Using real models](#using-real-models) and the [Roadmap](#roadmap).
 
 ![Counsel's task pane in Word for Mac, next to a master supply agreement. Document Review has run: the pane lists its steps and answer, and a suggestion to define "Parties" with a redline preview and Apply, Apply with comment and Reject this run buttons. In the document, the words the suggestions target are highlighted.](docs/images/hero-document-review.png)
 
@@ -244,8 +244,8 @@ The safety properties that follow from it:
 - **Locked-down model runtime.** Each Copilot run starts a Copilot runtime of its own through the Copilot SDK, in
   `mode: "empty"` (none of the runtime's defaults), with a fresh temporary home that is deleted when the run ends;
   homes a crash left behind are deleted when the service starts and stops. Counsel's system prompt replaces the
-  runtime's, and the session offers exactly Counsel's five tools (propose an edit, propose a paragraph, flag, cite,
-  ask a question), pinned by name and always offered up front. There is no shell, file, web or MCP tool: a permission
+  runtime's, and the session offers only Counsel's tools (propose an edit, propose a paragraph, flag, cite, ask a
+  question), pinned by name and always offered up front. There is no shell, file, web or MCP tool: a permission
   handler approves calls to Counsel's tools and refuses everything else. The runtime's environment is the service's
   without credentials or `COPILOT_*` settings, with telemetry off, so the SDK's own pinned runtime runs and the token
   reaches it only through its options. A test starts that real bundled runtime under these settings, with an empty
@@ -311,6 +311,9 @@ GitHub**. The pane shows a one-time code: select **Open GitHub**, enter the code
 GitHub account with a GitHub Copilot subscription. **Model** lists the models Copilot reports for the account;
 **Default** names none, so Copilot uses its own default unless the service sets one.
 
+For now, Counsel's own GitHub App accepts only its author's account. To sign in with yours,
+[register your own GitHub App](docs/development.md#your-own-github-app) and set `COUNSEL_GITHUB_CLIENT_ID`.
+
 The service keeps the sign-in in the operating system's keychain (the macOS Keychain, Windows Credential Manager or
 the Linux Secret Service) and renews its short-lived token itself. The token never reaches the pane and is never
 written to disk in plain text. **Sign out** is in the same place. For CI or a machine without a screen, a
@@ -357,7 +360,7 @@ threads, the mock's `slow` and `error` scenarios, and real models through GitHub
 | M1 | Monorepo, contracts, gateway, agent service, a mock Ask run with citations | Done |
 | M2 | The complete Word thread: suggestions, tracked changes, rebase and conflicts, Reject this run | Done |
 | M3 | Agents, Library and matters, clarifying questions, paragraph inserts and deletes, saved threads and History | Done; core flows checked by hand in Word for Mac 16.120 and Word on the web |
-| M4 | GitHub Copilot as the model runner: GitHub sign-in from the pane, Settings, long documents in sections, the output guard | Done on the fake Word host against a stubbed GitHub; check in real Word pending |
+| M4 | GitHub Copilot as the model runner: GitHub sign-in from the pane, Settings, long documents in sections, the output guard | Done on the fake Word host against a stubbed GitHub; first runs against real GitHub and Copilot, in real Word, pending |
 | M5 | Outlook: a legal brief of received mail, suggested changes in drafts | Not started |
 | M6 | Hardening and release | Not started |
 
