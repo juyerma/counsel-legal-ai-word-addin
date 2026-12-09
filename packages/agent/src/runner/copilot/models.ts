@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import type { ModelInfo } from "@counsel/shared";
 import type { GitHubAuth } from "../../auth/githubAuth";
 import { createRunRoot } from "./lockdown";
-import { CopilotRuntime, race } from "./runtime";
+import { kindOf, problemOf } from "./problems";
+import { CopilotRuntime, race, type Raced } from "./runtime";
 import type { CopilotSdk, ModelSummary } from "./sdk";
 
 /** The Copilot models a run may name. */
@@ -25,7 +26,8 @@ export interface PromptLimits {
 
 export interface ModelCatalogDeps {
   sdk: CopilotSdk;
-  auth: Pick<GitHubAuth, "token">;
+  /** Told when Copilot refuses a token, so a sign-in that can't work doesn't stay signed in. */
+  auth: Pick<GitHubAuth, "token" | "rejected">;
   /** Where each listing makes its root, the runtime's home while it lists: `os.tmpdir()` in the service. */
   tmpParent: string;
   /** `COUNSEL_COPILOT_MODEL`, the model runs that name none get. */
@@ -50,9 +52,9 @@ const keyOf = (token: string): string => createHash("sha256").update(token).dige
  * Lists the Copilot models with a short-lived runtime of its own, locked down as a run's is (its own root, the
  * stripped environment), stopped and its root deleted once it has answered. A list is kept ten minutes for the token
  * it was listed with; calls made while a listing is under way share it. A listing that fails or takes longer than
- * 20 seconds gives an empty list, isn't kept, and is logged by error type. The 20 seconds start once the sign-in has
- * handed over a token, which it may first have to refresh. The list kept holds each model's prompt limit for the
- * runs, which the pane's list leaves out.
+ * 20 seconds gives an empty list, isn't kept, and is logged by error type; one that fails because Copilot refused the
+ * token tells the sign-in. The 20 seconds start once the sign-in has handed over a token, which it may first have to
+ * refresh. The list kept holds each model's prompt limit for the runs, which the pane's list leaves out.
  */
 export function createModelCatalog(deps: ModelCatalogDeps): ModelCatalog & PromptLimits {
   const { sdk, auth, tmpParent, defaultModel, log } = deps;
@@ -76,6 +78,13 @@ export function createModelCatalog(deps: ModelCatalogDeps): ModelCatalog & Promp
     return undefined;
   }
 
+  /** Tells the sign-in when the call `raced` settled failed because Copilot refused `token`. */
+  async function reportRefusal(raced: Raced<unknown>, token: string): Promise<void> {
+    if (raced.kind !== "failed") return;
+    const problem = problemOf(raced.error);
+    if (problem !== undefined && kindOf(problem) === "token_refused") await auth.rejected(token);
+  }
+
   /** The models, or undefined if they couldn't be listed in time. The runtime's teardown goes on after it resolves. */
   async function listWith(token: string): Promise<ModelSummary[] | undefined> {
     const startedAt = performance.now();
@@ -91,9 +100,15 @@ export function createModelCatalog(deps: ModelCatalogDeps): ModelCatalog & Promp
     const timer = setTimeout(() => deadline.abort(), LIST_LIMIT_MS);
     try {
       const started = await runtime.start(sdk, token, LIST_LIMIT_MS, deadline.signal);
-      if (started.kind !== "done") return unavailable(started.kind === "failed" ? "runtime_start" : "timeout");
+      if (started.kind !== "done") {
+        await reportRefusal(started, token);
+        return unavailable(started.kind === "failed" ? "runtime_start" : "timeout");
+      }
       const listed = await race(started.value.listModels(), LIST_LIMIT_MS, deadline.signal);
-      if (listed.kind !== "done") return unavailable(listed.kind === "failed" ? "list_models" : "timeout");
+      if (listed.kind !== "done") {
+        await reportRefusal(listed, token);
+        return unavailable(listed.kind === "failed" ? "list_models" : "timeout");
+      }
       const durationMs = Math.round(performance.now() - startedAt);
       log.info({ models: listed.value.length, durationMs }, "Copilot models listed");
       return listed.value;

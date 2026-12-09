@@ -69,13 +69,14 @@ export function toSdkTools(tools: readonly CounselTool[]): ToolDefinitions {
 }
 
 /**
- * A client for a runtime of its own: spawned over stdio with `baseDirectory` as its home and `env` as its whole
- * environment, with no defaults filled in, signed in with `token` and never with the machine's own GitHub user.
+ * A client for a runtime of its own: spawned over stdio with `baseDirectory` as its home and the directory it starts
+ * in, and `env` as its whole environment, with no defaults filled in, signed in with `token` and never with the
+ * machine's own GitHub user.
  */
 export function clientOptions({ token, baseDirectory, env }: CopilotStartOptions): CopilotClientOptions {
   return {
     mode: "empty",
-    runtime: RuntimeConnection.forSpawnedStdio({ baseDirectory, env }),
+    runtime: RuntimeConnection.forSpawnedStdio({ baseDirectory, env, workingDirectory: baseDirectory }),
     github: { token, useLoggedInUser: false },
   };
 }

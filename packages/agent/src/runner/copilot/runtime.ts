@@ -2,8 +2,12 @@ import { rm } from "node:fs/promises";
 import { runtimeEnv } from "./lockdown";
 import type { CopilotClientPort, CopilotSdk, StopOutcome } from "./sdk";
 
-/** How a call settled, or why the caller stopped waiting for it: out of time, or halted. */
-export type Raced<T> = { kind: "done"; value: T } | { kind: "failed" } | { kind: "timeout" } | { kind: "halted" };
+/** How a call settled (`error`: what it rejected with), or why the caller stopped waiting: out of time, or halted. */
+export type Raced<T> =
+  | { kind: "done"; value: T }
+  | { kind: "failed"; error: unknown }
+  | { kind: "timeout" }
+  | { kind: "halted" };
 
 /** Waits for `promise`, but no longer than `limitMs`, and not once `halt` aborts. Never rejects. */
 export function race<T>(promise: Promise<T>, limitMs: number, halt?: AbortSignal): Promise<Raced<T>> {
@@ -19,7 +23,7 @@ export function race<T>(promise: Promise<T>, limitMs: number, halt?: AbortSignal
     else halt?.addEventListener("abort", halted, { once: true });
     promise.then(
       (value) => done({ kind: "done", value }),
-      () => done({ kind: "failed" }),
+      (error: unknown) => done({ kind: "failed", error }),
     );
   });
 }

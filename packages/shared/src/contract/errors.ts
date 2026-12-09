@@ -16,6 +16,10 @@ export const ApiErrorCode = z.enum([
   "provider_unavailable",
   "provider_error",
   "budget_exceeded",
+  "sign_in_renewed",
+  "token_rejected",
+  "quota_exceeded",
+  "service_stopped",
 ]);
 export type ApiErrorCode = z.infer<typeof ApiErrorCode>;
 

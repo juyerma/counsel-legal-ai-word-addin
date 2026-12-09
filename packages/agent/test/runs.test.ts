@@ -997,6 +997,6 @@ describe("shutdown", () => {
     app = undefined;
     expect(outcome).toBe("closed");
     const failed = await stream.until("run.failed");
-    expect(failed.event.error.code).toBe("unavailable");
+    expect(failed.event.error.code).toBe("service_stopped");
   });
 });

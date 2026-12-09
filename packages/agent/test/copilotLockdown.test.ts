@@ -5,8 +5,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { SessionEvent } from "@microsoft/copilot-sdk";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { createRunRoot, runtimeEnv, sessionOptions } from "../src/runner/copilot/lockdown";
-import { createCopilotSdk, toSdkTools, type CopilotClientPort, type CopilotSessionPort } from "../src/runner/copilot/sdk";
+import { createRunRoot, sessionOptions } from "../src/runner/copilot/lockdown";
+import { CopilotRuntime } from "../src/runner/copilot/runtime";
+import { createCopilotSdk, toSdkTools, type CopilotSessionPort } from "../src/runner/copilot/sdk";
 import { COUNSEL_TOOL_NAMES, createCounselTools } from "../src/runner/copilot/tools";
 import { harness } from "./helpers/runHarness";
 
@@ -77,12 +78,11 @@ interface Observed {
 }
 
 /**
- * Starts the runtime under `root` with no token and `env`, so nothing is signed in and no model can be called, and
- * opens a session with Counsel's options and tools. Disconnects the session and stops the runtime however that went:
- * stopped cleanly if it can be, killed if not, as in a run.
+ * Starts `runtime` with no token, so nothing is signed in and no model can be called, and opens a session with
+ * Counsel's options and tools. Disconnects the session however that went; the runtime is left for its teardown.
  */
-async function openKeylessSession(root: string, env: NodeJS.ProcessEnv): Promise<Observed> {
-  const workingDirectory = path.join(root, "work");
+async function openKeylessSession(runtime: CopilotRuntime): Promise<Observed> {
+  const workingDirectory = path.join(runtime.root, "work");
   await mkdir(workingDirectory);
   let started: { sessionId: string; copilotVersion: string } | undefined;
   const onEvent = (event: SessionEvent): void => {
@@ -93,13 +93,13 @@ async function openKeylessSession(root: string, env: NodeJS.ProcessEnv): Promise
     { suggestions: 0, citations: 0, toolCalls: 0, drafting: false },
     { context: "", allowQuestions: true, onFirstSuggestion: () => undefined },
   );
-  let client: CopilotClientPort | undefined;
   let session: CopilotSessionPort | undefined;
   const advertised: string[][] = [];
   try {
     // An empty token reaches the runtime as none at all.
-    client = await createCopilotSdk().start({ token: "", baseDirectory: root, env });
-    session = await client.createSession(
+    const started = await runtime.start(createCopilotSdk(), "", 60_000);
+    if (started.kind !== "done") throw new Error(`The runtime didn't start: ${started.kind}.`);
+    session = await started.value.createSession(
       sessionOptions({
         workingDirectory,
         systemPrompt: "You are Counsel, a careful legal assistant.",
@@ -112,7 +112,6 @@ async function openKeylessSession(root: string, env: NodeJS.ProcessEnv): Promise
     advertised.push(await session.advertisedTools());
   } finally {
     await session?.disconnect().catch(() => undefined);
-    await client?.stop();
   }
   if (started === undefined) throw new Error("The runtime didn't report the session's start.");
   return { advertised, sessionId: started.sessionId, runtimeVersion: started.copilotVersion };
@@ -122,8 +121,11 @@ test(
   "a Copilot session offers the model only Counsel's tools and keeps its files in the run's root",
   { timeout: 60_000 },
   async ({ skip }) => {
-    const runtime = runtimePackage();
-    skip(installedPackage(runtime) === undefined, `${runtime} isn't installed, so there is no Copilot runtime to start`);
+    const runtimeName = runtimePackage();
+    skip(
+      installedPackage(runtimeName) === undefined,
+      `${runtimeName} isn't installed, so there is no Copilot runtime to start`,
+    );
     // As in a shell running the Copilot CLI, which sets that CLI's binary, homes and flags: the run inherits none of
     // them, so the SDK's own runtime runs, and writes only in the run's root.
     vi.stubEnv("COPILOT_CLI_PATH", path.join(parent, "no-copilot-here"));
@@ -131,12 +133,14 @@ test(
     vi.stubEnv("COPILOT_CACHE_HOME", path.join(parent, "shell-copilot-cache"));
     vi.stubEnv("COPILOT_CLI_ENABLED_FEATURE_FLAGS", "COUNSEL_TEST_FLAG");
     vi.stubEnv("COPILOT_AGENT_SESSION_ID", "shell-session");
+    // With a home of its own that the test can read all of; the run strips its credentials as for any run.
     const home = await mkdtemp(path.join(parent, "home-"));
+    for (const [name, value] of Object.entries(homeEnv(home))) vi.stubEnv(name, value);
     const root = await createRunRoot(parent);
+    const teardownFailures: unknown[] = [];
+    const runtime = new CopilotRuntime({ root, log: { warn: (details) => teardownFailures.push(details) } });
     try {
-      // Without credentials, and with a home of its own that the test can read all of.
-      const env = { ...runtimeEnv(process.env), ...homeEnv(home) };
-      const { advertised, sessionId, runtimeVersion } = await openKeylessSession(root, env);
+      const { advertised, sessionId, runtimeVersion } = await openKeylessSession(runtime);
       expect(runtimeVersion).toBe(pinnedRuntimeVersion());
       expect(advertised).toEqual([COUNSEL_TOOLS, COUNSEL_TOOLS]);
 
@@ -154,9 +158,11 @@ test(
       expect(leaked, "files named for the session or the run in the runtime's home").toEqual([]);
       expect((await readdir(parent)).sort()).toEqual([path.basename(home), path.basename(root)].sort());
     } finally {
-      await rm(root, { recursive: true, force: true });
+      // As a run ends: the runtime is stopped and its root deleted.
+      await runtime.teardown();
       await rm(home, { recursive: true, force: true });
     }
     expect(existsSync(root)).toBe(false);
+    expect(teardownFailures).toEqual([]);
   },
 );

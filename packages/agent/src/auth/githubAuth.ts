@@ -12,15 +12,29 @@ export interface GitHubAuth {
   signOut(): Promise<GitHubAuthStatus>;
   /** Refreshed when less than 90 minutes remain; `expiresIn` is in seconds. */
   token(): Promise<{ token: string; expiresIn?: number } | undefined>;
-  /** Stops any polling. */
-  close(): void;
+  /**
+   * Copilot refused `token`, one `token()` returned. A token from the sign-in in use is renewed once; a sign-in that
+   * GitHub won't renew, or whose renewed token Copilot refuses too, is dropped. `GITHUB_TOKEN` is marked refused.
+   */
+  rejected(token: string): Promise<Rejection>;
+  /** Stops any polling, then waits up to two seconds for a refresh under way and the store's writes to finish. */
+  close(): Promise<void>;
 }
+
+/**
+ * Where the sign-in stands once Copilot refused one of its tokens: signed out (dropped, or there was none); renewed
+ * or replaced, so the next run gets another token; `GITHUB_TOKEN`, which can't be renewed; or kept as it was, as
+ * GitHub couldn't be reached to renew it.
+ */
+export type Rejection = "signed_out" | "renewed" | "env" | "unreachable";
 
 /** A token Copilot can run with; `expiresIn` is absent for a token that never expires. */
 type GitHubToken = { token: string; expiresIn?: number };
 
 /** A token is refreshed this long before it expires, so a run never starts on one about to die. */
 const REFRESH_BEFORE_MS = 90 * 60_000;
+/** How long closing waits for a refresh under way and the store's writes. */
+const CLOSE_LIMIT_MS = 2_000;
 
 /** The sign-in as the secret store keeps it; times are ms since the epoch. */
 const SavedSignIn = z.object({
@@ -32,8 +46,12 @@ const SavedSignIn = z.object({
 });
 type SavedSignIn = z.infer<typeof SavedSignIn>;
 
-/** `saved` is false when the store couldn't keep it, so it lasts only as long as the process. */
-type SignIn = { tokens: SavedSignIn; saved: boolean };
+/**
+ * `saved` is false when the store couldn't keep it, so it lasts only as long as the process. `refused`: Copilot
+ * refused its access token. `renewedAfterRefusal`: its access token replaced one Copilot refused, so if Copilot
+ * refuses this one too, renewing again won't help.
+ */
+type SignIn = { tokens: SavedSignIn; saved: boolean; refused?: boolean; renewedAfterRefusal?: boolean };
 
 type Attempt = { code: DeviceCode; expiresAt: number; stop(): void; stopped: Promise<void> };
 
@@ -81,6 +99,8 @@ export function createGitHubAuth(deps: {
   /** Bumped by cancel, sign-out and close, so a device code requested before them is dropped. */
   let epoch = 0;
   let closed = false;
+  /** Copilot refused `GITHUB_TOKEN`; it can't be renewed, so this lasts until the service restarts. */
+  let envRefused = false;
   /** Store writes run one after another, so a sign-out's delete always lands after an earlier save. */
   let writes: Promise<unknown> = Promise.resolve();
 
@@ -251,7 +271,10 @@ export function createGitHubAuth(deps: {
     return currentStatus();
   }
 
-  /** Swaps the refresh token for new tokens, saving them before the new access token is handed out. */
+  /**
+   * Swaps the refresh token for new tokens, saving them before the new access token is handed out. A sign-in whose
+   * access token Copilot refused is dropped when GitHub turns the refresh down for any reason but its own trouble.
+   */
   async function renew(current: SignIn): Promise<GitHubToken | undefined> {
     const { refreshToken, login } = current.tokens;
     if (refreshToken === undefined) return usable(current.tokens);
@@ -265,7 +288,8 @@ export function createGitHubAuth(deps: {
     } catch (error) {
       const code = codeOf(error);
       log.warn({ code }, "couldn't refresh the GitHub token");
-      if (code !== "bad_refresh_token") return usable(current.tokens);
+      const turnedDown = code === "bad_refresh_token" || (current.refused === true && !isTransient(code));
+      if (!turnedDown) return usable(current.tokens);
       await drop(current);
       return undefined;
     }
@@ -274,19 +298,32 @@ export function createGitHubAuth(deps: {
     const saved = await persist(tokens);
     // Signed out meanwhile: its delete was queued after this save.
     if (signIn !== current) return undefined;
-    signIn = { tokens, saved };
+    signIn = { tokens, saved, ...(current.refused === true && { renewedAfterRefusal: true }) };
     return usable(tokens);
   }
 
+  /** Renews `current`, or joins the renewal of it already under way. */
+  function refresh(current: SignIn): Promise<GitHubToken | undefined> {
+    if (refreshing?.of !== current) {
+      const result: Promise<GitHubToken | undefined> = renew(current).finally(() => {
+        if (refreshing?.result === result) refreshing = undefined;
+      });
+      refreshing = { of: current, result };
+    }
+    return refreshing.result;
+  }
+
+  const envStatus = (): GitHubAuthStatus => ({ state: "env", ...(envRefused && { rejected: true }) });
+
   return {
     async status() {
-      if (envToken !== undefined) return { state: "env" };
+      if (envToken !== undefined) return envStatus();
       await live();
       return currentStatus();
     },
 
     async startDeviceFlow() {
-      if (envToken !== undefined) return { state: "env" };
+      if (envToken !== undefined) return envStatus();
       await live();
       if (closed || signIn !== undefined || attempt !== undefined) return currentStatus();
       if (starting === undefined) {
@@ -299,14 +336,14 @@ export function createGitHubAuth(deps: {
     },
 
     async cancelDeviceFlow() {
-      if (envToken !== undefined) return { state: "env" };
+      if (envToken !== undefined) return envStatus();
       await ready();
       abandon();
       return currentStatus();
     },
 
     async signOut() {
-      if (envToken !== undefined) return { state: "env" };
+      if (envToken !== undefined) return envStatus();
       await ready();
       abandon();
       signIn = undefined;
@@ -320,18 +357,41 @@ export function createGitHubAuth(deps: {
       if (current === undefined) return undefined;
       const { expiresAt } = current.tokens;
       if (expiresAt === undefined || expiresAt - now() >= REFRESH_BEFORE_MS) return usable(current.tokens);
-      if (refreshing?.of !== current) {
-        const result: Promise<GitHubToken | undefined> = renew(current).finally(() => {
-          if (refreshing?.result === result) refreshing = undefined;
-        });
-        refreshing = { of: current, result };
-      }
-      return refreshing.result;
+      return refresh(current);
     },
 
-    close() {
+    async rejected(token) {
+      if (envToken !== undefined) {
+        envRefused = true;
+        return "env";
+      }
+      await ready();
+      const current = signIn;
+      if (current === undefined) return "signed_out";
+      // A token the sign-in has since replaced: the next run gets the new one.
+      if (current.tokens.accessToken !== token) return "renewed";
+      if (current.renewedAfterRefusal === true || current.tokens.refreshToken === undefined) {
+        await drop(current);
+        return "signed_out";
+      }
+      current.refused = true;
+      await refresh(current);
+      if (signIn === undefined) return "signed_out";
+      return signIn === current ? "unreachable" : "renewed";
+    },
+
+    async close() {
       closed = true;
       abandon();
+      // A refresh GitHub has answered has made the saved refresh token useless: its replacement must reach the store.
+      const settled = (refreshing?.result ?? Promise.resolve()).then(
+        () => writes,
+        () => writes,
+      );
+      let timer: NodeJS.Timeout | undefined;
+      const limit = new Promise<void>((resolve) => (timer = setTimeout(resolve, CLOSE_LIMIT_MS)));
+      await Promise.race([settled, limit]);
+      clearTimeout(timer);
     },
   };
 }

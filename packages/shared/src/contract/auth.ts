@@ -17,5 +17,7 @@ export const GitHubAuthStatus = z.object({
   error: z.enum(["denied", "expired", "failed"]).optional(),
   /** Signed in: false when the keychain couldn't be used, so the sign-in lasts until the service restarts. */
   saved: z.boolean().optional(),
+  /** `env` only: GitHub refused `GITHUB_TOKEN`. It stays refused until the service restarts. */
+  rejected: z.boolean().optional(),
 });
 export type GitHubAuthStatus = z.infer<typeof GitHubAuthStatus>;

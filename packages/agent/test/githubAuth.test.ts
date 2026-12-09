@@ -12,8 +12,8 @@ const HOUR = 60 * MINUTE;
 let clock = NOW;
 const auths: GitHubAuth[] = [];
 
-afterEach(() => {
-  for (const auth of auths.splice(0)) auth.close();
+afterEach(async () => {
+  await Promise.all(auths.splice(0).map((auth) => auth.close()));
   clock = NOW;
 });
 
@@ -292,7 +292,7 @@ describe("GitHub sign-in", () => {
 
     await auth.startDeviceFlow();
     await saving();
-    auth.close();
+    void auth.close();
     release();
     await vi.waitFor(() => expect(ops).toEqual(["set"]));
     await settle();
@@ -307,7 +307,7 @@ describe("GitHub sign-in", () => {
 
     await auth.startDeviceFlow();
     await vi.waitFor(() => expect(pollOnce).toHaveBeenCalled());
-    auth.close();
+    await auth.close();
     const polled = pollOnce.mock.calls.length;
     await new Promise((resolve) => setTimeout(resolve, 20));
 
@@ -436,5 +436,139 @@ describe("GitHub sign-in", () => {
     expect(await auth.token()).toEqual({ token: "ghu_access-1", expiresIn: 8 * 3600 });
     expect(warnings.map((warning) => warning.details)).toEqual([{ store: "keychain" }, { store: "keychain" }]);
     expect(await auth.signOut()).toEqual({ state: "signed_out" });
+  });
+
+  it("closing waits for a save under way, but no more than two seconds", async () => {
+    const { store, ops, saving, release } = gatedStore();
+    const { auth } = make({ store, oauth: fakeOAuth({ pollOnce: polls({ kind: "token", tokens: tokens(NOW) }) }) });
+    await auth.startDeviceFlow();
+    await saving();
+
+    let closed = false;
+    const closing = auth.close().then(() => (closed = true));
+    await settle();
+    expect(closed).toBe(false);
+    release();
+    await closing;
+    expect(ops).toEqual(["set"]);
+
+    const stuck = gatedStore(saved(tokens(NOW - 7 * HOUR)));
+    const refresh = vi.fn(() => Promise.resolve(tokens(NOW, 2)));
+    const second = make({ store: stuck.store, oauth: fakeOAuth({ refresh }) }).auth;
+    void second.token();
+    await stuck.saving();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let given = false;
+      const giving = second.close().then(() => (given = true));
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(given).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      await giving;
+      expect(stuck.ops).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      stuck.release();
+    }
+  });
+});
+
+describe("a token Copilot rejects", () => {
+  const badRefresh = () => Promise.reject(new GitHubOAuthError("GitHub's token refresh", "bad_refresh_token"));
+
+  it.each([
+    ["GitHub refuses the refresh token", "bad_refresh_token"],
+    ["GitHub refuses the refresh for another reason", "unauthorized_client"],
+  ])("is renewed once; when %s, the sign-in is dropped", async (_name, code) => {
+    const store = createMemoryStore(saved({ ...tokens(NOW), login: LOGIN }));
+    const refresh = vi.fn(() => Promise.reject(new GitHubOAuthError("GitHub's token refresh", code)));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.rejected("ghu_access-1")).toBe("signed_out");
+    expect(refresh.mock.calls).toEqual([["ghr_refresh-1"]]);
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await auth.token()).toBeUndefined();
+    expect(await store.get()).toBeUndefined();
+  });
+
+  it("is renewed, keeping the sign-in; the renewed token rejected in turn drops it", async () => {
+    const store = createMemoryStore(saved({ ...tokens(NOW), login: LOGIN }));
+    const refresh = vi.fn(() => Promise.resolve(tokens(NOW, 2)));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.rejected("ghu_access-1")).toBe("renewed");
+    expect(await auth.status()).toEqual({ state: "signed_in", login: LOGIN, saved: true });
+    expect(await auth.token()).toEqual({ token: "ghu_access-2", expiresIn: 8 * 3600 });
+    expect(await stored(store)).toEqual({ ...tokens(NOW, 2), login: LOGIN });
+    // A run that started on the old token learns nothing new: the sign-in has moved on.
+    expect(await auth.rejected("ghu_access-1")).toBe("renewed");
+    expect(refresh).toHaveBeenCalledTimes(1);
+
+    expect(await auth.rejected("ghu_access-2")).toBe("signed_out");
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(await store.get()).toBeUndefined();
+  });
+
+  it("rejected by several sessions at once, is renewed once, joining a refresh already under way", async () => {
+    const store = createMemoryStore(saved(tokens(NOW - 7 * HOUR)));
+    let answer: (tokens: GitHubTokens) => void = () => undefined;
+    const refresh = vi.fn(() => new Promise<GitHubTokens>((resolve) => (answer = resolve)));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    const token = auth.token();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+    const rejections = Promise.all([auth.rejected("ghu_access-1"), auth.rejected("ghu_access-1")]);
+    answer(tokens(NOW, 2));
+
+    expect(await rejections).toEqual(["renewed", "renewed"]);
+    expect(await token).toEqual({ token: "ghu_access-2", expiresIn: 8 * 3600 });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    // Issued after the rejection, so its own rejection drops the sign-in.
+    expect(await auth.rejected("ghu_access-2")).toBe("signed_out");
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+  });
+
+  it("is kept with the sign-in when GitHub can't be reached to renew it, and renewed at the next rejection", async () => {
+    const store = createMemoryStore(saved(tokens(NOW)));
+    const refresh = vi
+      .fn<() => Promise<GitHubTokens>>()
+      .mockRejectedValueOnce(new GitHubOAuthError("GitHub's token refresh", "network_error"))
+      .mockResolvedValueOnce(tokens(NOW, 2));
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.rejected("ghu_access-1")).toBe("unreachable");
+    expect(await auth.status()).toEqual({ state: "signed_in", saved: true });
+    expect(await auth.token()).toEqual({ token: "ghu_access-1", expiresIn: 8 * 3600 });
+
+    expect(await auth.rejected("ghu_access-1")).toBe("renewed");
+    expect(await auth.token()).toEqual({ token: "ghu_access-2", expiresIn: 8 * 3600 });
+  });
+
+  it("drops a sign-in that can't be renewed", async () => {
+    const store = createMemoryStore(saved({ accessToken: "ghu_access-1", login: LOGIN }));
+    const refresh = vi.fn(badRefresh);
+    const { auth } = make({ store, oauth: fakeOAuth({ refresh }) });
+
+    expect(await auth.rejected("ghu_access-1")).toBe("signed_out");
+    expect(refresh).not.toHaveBeenCalled();
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+  });
+
+  it("signed out, says so", async () => {
+    const { auth } = make();
+    expect(await auth.rejected("ghu_access-1")).toBe("signed_out");
+  });
+
+  it("from GITHUB_TOKEN, marks the env sign-in rejected until the service restarts", async () => {
+    const { auth } = make({ envToken: "ghp_from-env" });
+
+    expect(await auth.rejected("ghp_from-env")).toBe("env");
+    const rejected = { state: "env", rejected: true };
+    expect(GitHubAuthStatus.parse(rejected)).toEqual(rejected);
+    expect(await auth.status()).toEqual(rejected);
+    expect(await auth.signOut()).toEqual(rejected);
+    expect(await auth.token()).toEqual({ token: "ghp_from-env" });
+    expect(await make({ envToken: "ghp_from-env" }).auth.status()).toEqual({ state: "env" });
   });
 });

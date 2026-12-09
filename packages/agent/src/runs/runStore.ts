@@ -7,7 +7,7 @@ export interface RunStore {
   /** `id` is a fresh UUID: the run's thread record is saved under it before the run exists. */
   create(input: { id: string; provider: ProviderId; scenario?: string }): Run;
   get(id: string): Run | undefined;
-  /** Fails every live run with `unavailable` (which ends its streams) and clears all timers. */
+  /** Fails every live run with `service_stopped` (which ends its streams) and clears all timers. */
   shutdown(): void;
 }
 
@@ -38,7 +38,7 @@ export function createRunStore(
   }
 
   function failForShutdown(run: Run): void {
-    run.fail("unavailable", "The agent service is shutting down.");
+    run.fail("service_stopped", "The Counsel service stopped.");
   }
 
   return {

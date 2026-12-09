@@ -116,7 +116,23 @@ describe("startAgent", () => {
 
     await agent.stop();
     agent = undefined;
-    expect((await saved()).runs).toMatchObject([{ runId, status: "failed", error: { code: "unavailable" } }]);
+    expect((await saved()).runs).toMatchObject([{ runId, status: "failed", error: { code: "service_stopped" } }]);
+  });
+
+  it("stop waits for the GitHub sign-in to finish saving", async () => {
+    let saved = (): void => undefined;
+    const close = vi.fn(() => new Promise<void>((resolve) => (saved = resolve)));
+    agent = await start(0, undefined, { ...testAuth(), close });
+    let stopped = false;
+    const stopping = agent.stop().then(() => (stopped = true));
+    agent = undefined;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(stopped).toBe(false);
+    saved();
+    await stopping;
+    expect(stopped).toBe(true);
   });
 
   it("stop ends a GitHub sign-in in progress", async () => {

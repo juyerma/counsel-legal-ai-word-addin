@@ -78,7 +78,7 @@ function captureLogs(): { stream: Writable; text: () => string } {
 afterEach(async () => {
   await app?.close();
   app = undefined;
-  github?.close();
+  await github?.close();
   github = undefined;
   threads?.remove();
   threads = undefined;

@@ -2,12 +2,13 @@ import { mkdir } from "node:fs/promises";
 import path from "node:path";
 import type { AgentStepEvent, ApiErrorCode, RunEvent } from "@counsel/shared";
 import type { SessionEvent } from "@microsoft/copilot-sdk";
-import type { GitHubAuth } from "../../auth/githubAuth";
+import type { GitHubAuth, Rejection } from "../../auth/githubAuth";
 import type { LibraryDocument } from "../../library/library";
 import { contextOf, gatherSources, missingSourceAnswer, type SourceStep } from "../sources";
 import type { AgentRunner, RunContext } from "../types";
 import { createRunRoot, sessionOptions } from "./lockdown";
 import type { PromptLimits } from "./models";
+import { errorTypeOf, kindOf, problemOf, type CopilotProblem, type ProblemKind } from "./problems";
 import { buildSystemPrompt, newBoundary, type SystemPromptInput } from "./prompt";
 import { CopilotRuntime, race, type Raced } from "./runtime";
 import { toSdkTools, type CopilotSdk, type CopilotSessionPort } from "./sdk";
@@ -39,15 +40,15 @@ export interface CopilotRunnerDeps {
 
 type Failure = { code: ApiErrorCode; message: string };
 type Step = Pick<AgentStepEvent, "stepId" | "kind" | "label">;
-type SessionError = Extract<SessionEvent, { type: "session.error" }>["data"];
 
 /**
- * How a turn ended: the session went idle; it reported an error; the runtime couldn't be started, given a session or
- * sent the prompt (`errorType` names which); or the run stopped it (`halted`, see `HaltReason`).
+ * How a turn ended: the session went idle; Copilot reported a problem, in the session or as the runtime started, made
+ * the session or took the prompt; one of those failed without saying why (`errorType` names which); or the run stopped
+ * it (`halted`, see `HaltReason`).
  */
 type TurnEnd =
   | { kind: "idle" }
-  | { kind: "error"; error: SessionError }
+  | { kind: "error"; problem: CopilotProblem }
   | { kind: "broken"; errorType: string }
   | { kind: "halted" };
 
@@ -97,12 +98,34 @@ const COULDNT_FINISH: Failure = {
   code: "provider_error",
   message: "Counsel couldn't finish. Your document wasn't changed.",
 };
+const SIGN_IN_RENEWED: Failure = { code: "sign_in_renewed", message: "GitHub renewed Counsel's sign-in. Try again." };
+const TOKEN_REJECTED: Failure = {
+  code: "token_rejected",
+  message: "GitHub refused GITHUB_TOKEN. Replace it in the service's settings.",
+};
+const FORBIDDEN: Failure = {
+  code: "forbidden",
+  message: "This GitHub account can't use Copilot. Check its Copilot subscription or your organization's policy.",
+};
+const QUOTA_EXCEEDED: Failure = {
+  code: "quota_exceeded",
+  message: "You've reached your Copilot request limit. Try again later or check your Copilot plan.",
+};
 
-/** Error types a model call reports when it got no HTTP answer at all. */
-const NO_ANSWER_TYPES = new Set(["query", "network", "connection", "timeout"]);
-const NETWORK_CODES = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "ENETUNREACH"]);
-/** Gateways answering for a Copilot they couldn't reach. */
-const GATEWAY_STATUSES = new Set([502, 503, 504]);
+/** How a run fails once the sign-in has dealt with the token Copilot refused, so that what it says is true. */
+const AFTER_REJECTION: Record<Rejection, Failure> = {
+  signed_out: NOT_SIGNED_IN,
+  renewed: SIGN_IN_RENEWED,
+  env: TOKEN_REJECTED,
+  unreachable: UNREACHABLE,
+};
+const FAILURES: Record<Exclude<ProblemKind, "token_refused">, Failure> = {
+  forbidden: FORBIDDEN,
+  quota: QUOTA_EXCEEDED,
+  busy: BUSY,
+  unreachable: UNREACHABLE,
+  other: COULDNT_FINISH,
+};
 
 /** How long the runtime may take to start, and then to create the session. */
 const STARTUP_LIMIT_MS = 60_000;
@@ -136,25 +159,18 @@ const readStep = (count: number): Step => ({
 const clip = (label: string): string =>
   label.length <= MAX_LABEL_LENGTH ? label : `${label.slice(0, MAX_LABEL_LENGTH - 1)}…`;
 
-function failureOf({ errorType, errorCode, statusCode }: SessionError): Failure {
-  if (statusCode === 401 || statusCode === 403 || errorType === "authentication") return NOT_SIGNED_IN;
-  if (statusCode === 429 || errorType === "rate_limit") return BUSY;
-  const unreachable =
-    statusCode === undefined
-      ? NO_ANSWER_TYPES.has(errorType) || NETWORK_CODES.has(errorCode ?? "")
-      : GATEWAY_STATUSES.has(statusCode);
-  return unreachable ? UNREACHABLE : COULDNT_FINISH;
+/** How a call that rejected with `error` ends the turn: as the problem it reports, else as broken (`errorType`). */
+function rejectedWith(error: unknown, errorType: string): TurnEnd {
+  const problem = problemOf(error);
+  return problem === undefined ? { kind: "broken", errorType } : { kind: "error", problem };
 }
 
 /** A runtime or session that didn't come up: the run was halted, or it failed or took too long (`errorType`). */
 function notStarted(raced: Raced<unknown>, errorType: string): TurnEnd {
   if (raced.kind === "halted") return { kind: "halted" };
+  if (raced.kind === "failed") return rejectedWith(raced.error, errorType);
   return { kind: "broken", errorType: raced.kind === "timeout" ? `${errorType}_timeout` : errorType };
 }
-
-/** The runtime's error category, which is a short code; anything else is logged as "other". */
-const errorTypeOf = ({ errorType }: SessionError): string =>
-  /^[a-z][a-z0-9_]{0,39}$/i.test(errorType) ? errorType : "other";
 
 /**
  * One run on Copilot. Each of its sessions has its own runtime and root, torn down when the session ends however it
@@ -190,6 +206,9 @@ class CopilotRun {
   async run(): Promise<void> {
     try {
       await this.prepare();
+    } catch (error) {
+      this.errorType ??= "exception";
+      throw error;
     } finally {
       const details = {
         runId: this.ctx.runId,
@@ -208,10 +227,15 @@ class CopilotRun {
   /** Checks the sign-in and settles the required sources, then hands over to Copilot. */
   private async prepare(): Promise<void> {
     const { ctx, deps } = this;
-    const { state } = await deps.auth.status();
+    const status = await deps.auth.status();
     if (ctx.signal.aborted) return;
-    if (state === "signed_out" || state === "pending") {
+    if (status.state === "signed_out" || status.state === "pending") {
       this.fail(NOT_SIGNED_IN, "not_signed_in");
+      return;
+    }
+    // Refused once, `GITHUB_TOKEN` stays refused until the service restarts with another.
+    if (status.state === "env" && status.rejected === true) {
+      this.fail(TOKEN_REJECTED, "token_rejected");
       return;
     }
 
@@ -297,7 +321,7 @@ class CopilotRun {
       },
       onText: (text) => this.emit({ type: "answer.delta", text }),
     };
-    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined));
+    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined, token));
   }
 
   /**
@@ -331,9 +355,9 @@ class CopilotRun {
       }
     };
     /** Ends the run as a section that didn't finish says, keeping what the finished sections wrote. */
-    const endKeepingAnswers = (end: TurnEnd): void => {
+    const endKeepingAnswers = async (end: TurnEnd): Promise<void> => {
       writeAnswers(true);
-      this.end(end, halt.signal.reason as HaltReason | undefined);
+      await this.end(end, halt.signal.reason as HaltReason | undefined, token);
     };
 
     const reviewSection = (part: (typeof parts)[number]): Promise<void> => {
@@ -351,15 +375,17 @@ class CopilotRun {
           part.text += text;
         },
       };
-      return this.converse(halt.signal, token, spec, (end) => {
+      return this.converse(halt.signal, token, spec, async (end) => {
         if (end.kind === "idle") {
           this.step(step, "done");
           part.done = true;
           writeAnswers();
           return;
         }
-        endKeepingAnswers(end);
+        // The other sections stop now, not once the sign-in has dealt with a refused token. A section halted by the
+        // run keeps the halt's first reason.
         halt.abort("failed" satisfies HaltReason);
+        await endKeepingAnswers(end);
       });
     };
 
@@ -382,7 +408,7 @@ class CopilotRun {
     }
     // Halted while no section was live (each was tearing down, say): the run ends as the halt's reason says.
     if (halt.signal.aborted) {
-      endKeepingAnswers({ kind: "halted" });
+      await endKeepingAnswers({ kind: "halted" });
       return;
     }
     await this.lookForMissingClauses(halt.signal, token, sources, shared, systemPrompt);
@@ -409,7 +435,7 @@ class CopilotRun {
         titled = true;
       },
     };
-    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined));
+    await this.converse(halt, token, spec, (end) => this.end(end, halt.reason as HaltReason | undefined, token));
   }
 
   /** A session's tools, with a tally of their own for the session's budget. */
@@ -439,7 +465,7 @@ class CopilotRun {
     halt: AbortSignal,
     token: string,
     spec: SessionSpec,
-    ended: (end: TurnEnd) => void,
+    ended: (end: TurnEnd) => Promise<void>,
   ): Promise<void> {
     const { ctx, deps } = this;
     const root = await createRunRoot(deps.tmpParent);
@@ -447,7 +473,7 @@ class CopilotRun {
     try {
       const end = await this.turn(live, halt, token, spec);
       live.idle = end.kind === "idle";
-      ended(end);
+      await ended(end);
     } finally {
       await this.teardown(live);
     }
@@ -484,7 +510,7 @@ class CopilotRun {
       } else if (event.type === "session.idle" && sent) {
         finish({ kind: "idle" });
       } else if (event.type === "session.error") {
-        finish({ kind: "error", error: event.data });
+        finish({ kind: "error", problem: event.data });
       }
     };
 
@@ -511,7 +537,7 @@ class CopilotRun {
       spec.onSent();
       sent = true;
       // Not awaited: a halt ends the turn even while the runtime is still taking the prompt.
-      live.session.send(ctx.request.prompt).catch(() => finish({ kind: "broken", errorType: "send" }));
+      live.session.send(ctx.request.prompt).catch((error: unknown) => finish(rejectedWith(error, "send")));
       return ended;
     } finally {
       // A turn that never sent the prompt is over once it returns.
@@ -519,14 +545,17 @@ class CopilotRun {
     }
   }
 
-  /** Ends the run as the turn ended; a run already ended (Stop, a pane disconnect) gets nothing more. */
-  private end(end: TurnEnd, reason: HaltReason | undefined): void {
+  /**
+   * Ends the run as the turn ended; a run already ended (Stop, a pane disconnect) gets nothing more. A token Copilot
+   * refused (`token`) is reported to the sign-in first, even then.
+   */
+  private async end(end: TurnEnd, reason: HaltReason | undefined, token: string): Promise<void> {
     switch (end.kind) {
       case "idle":
         this.complete();
         return;
       case "error":
-        this.fail(failureOf(end.error), errorTypeOf(end.error));
+        this.fail(await this.failureOf(end.problem, token), errorTypeOf(end.problem));
         return;
       case "broken":
         this.fail(COULDNT_FINISH, end.errorType);
@@ -555,6 +584,13 @@ class CopilotRun {
     call: Promise<void>,
   ): Promise<void> {
     if ((await race(call, TEARDOWN_STEP_LIMIT_MS)).kind !== "done") runtime.failed(step);
+  }
+
+  /** What the run says about `problem`; for a refused token, what the sign-in became once told about it. */
+  private async failureOf(problem: CopilotProblem, token: string): Promise<Failure> {
+    const kind = kindOf(problem);
+    if (kind !== "token_refused") return FAILURES[kind];
+    return AFTER_REJECTION[await this.deps.auth.rejected(token)];
   }
 
   private complete(): void {

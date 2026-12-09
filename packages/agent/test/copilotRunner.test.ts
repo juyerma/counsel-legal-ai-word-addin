@@ -4,7 +4,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApiErrorCode, GitHubAuthStatus, RunEvent } from "@counsel/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { GitHubOAuthError, type GitHubTokens } from "../src/auth/deviceFlow";
 import type { GitHubAuth } from "../src/auth/githubAuth";
+import { createMemoryStore } from "../src/auth/secretStore";
 import { loadAgentCatalog, type AgentDefinition } from "../src/catalog/agentCatalog";
 import { loadConfig, packageDir } from "../src/config";
 import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
@@ -18,7 +20,7 @@ import {
   type FakeCopilotOptions,
   type FakeSessionError,
 } from "./helpers/fakeCopilotSdk";
-import { testAuth } from "./helpers/githubAuth";
+import { fakeOAuth, LOGIN, testAuth, tokens } from "./helpers/githubAuth";
 import { answerOf, harness, library, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { fixtureSnapshot, paragraph, snapshotOf } from "./helpers/snapshots";
 import { until } from "./helpers/until";
@@ -51,6 +53,13 @@ const BUSY = "Copilot is busy right now. Try again in a minute.";
 const UNREACHABLE = "Counsel couldn't reach Copilot. Check your connection and try again.";
 const OUT_OF_TIME = "Counsel read as much as it could. Select a section to go further.";
 const COULDNT_FINISH = "Counsel couldn't finish. Your document wasn't changed.";
+const SIGN_IN_RENEWED = "GitHub renewed Counsel's sign-in. Try again.";
+const TOKEN_REJECTED = "GitHub refused GITHUB_TOKEN. Replace it in the service's settings.";
+const FORBIDDEN =
+  "This GitHub account can't use Copilot. Check its Copilot subscription or your organization's policy.";
+const QUOTA_EXCEEDED = "You've reached your Copilot request limit. Try again later or check your Copilot plan.";
+/** Copilot refusing the run's token, as a session error. */
+const UNAUTHORIZED: FakeSessionError = { errorType: "authentication", statusCode: 401 };
 
 let parent: string;
 
@@ -74,6 +83,18 @@ function runnerOn(fake: FakeCopilot, deps: Partial<Parameters<typeof createCopil
     ...deps,
   });
 }
+
+/** The lawyer signed in from the pane, with a token issued now; GitHub answers a refresh with `refresh`. */
+function paneSignIn(refresh: () => Promise<GitHubTokens>): GitHubAuth {
+  return testAuth({
+    store: createMemoryStore(JSON.stringify({ ...tokens(Date.now()), login: LOGIN })),
+    oauth: fakeOAuth({ refresh }),
+  });
+}
+
+/** Copilot refusing the run's token, as the runtime's calls reject with it: a session error's fields in `data`. */
+const unauthorizedError = (): Error =>
+  Object.assign(new Error("Unauthorized"), { data: { ...UNAUTHORIZED, message: "Unauthorized" } });
 
 /** A sign-in in `state` whose `token()` returns `token`. */
 function authIn(state: GitHubAuthStatus["state"], token?: string): GitHubAuth {
@@ -151,10 +172,11 @@ describe("the Copilot runner", () => {
     const env: NodeJS.ProcessEnv = { ...Object.fromEntries(inherited), COPILOT_TELEMETRY_DISABLED: "true" };
     expect(env.COUNSEL_PROBE).toBe("kept");
     expect(started).toEqual({ token: TOKEN, baseDirectory: root, env });
-    // The root reaches the runtime as `baseDirectory`, which the SDK makes its COPILOT_HOME.
+    // The root reaches the runtime as `baseDirectory`, which the SDK makes its COPILOT_HOME, and as the directory its
+    // process starts in.
     expect(clientOptions(started)).toEqual({
       mode: "empty",
-      runtime: { kind: "spawned-stdio", baseDirectory: root, env },
+      runtime: { kind: "spawned-stdio", baseDirectory: root, env, workingDirectory: root },
       github: { token: TOKEN, useLoggedInUser: false },
     });
 
@@ -474,10 +496,12 @@ describe("the Copilot runner", () => {
     expect(await roots()).toEqual([]);
   });
 
-  test("a rejected token mid-run, a 429 and a network error map to their codes", async () => {
+  test("a 403, a 402, a 429 and a network error map to their codes", async () => {
     const cases: [FakeSessionError, RunEvent][] = [
-      [{ errorType: "authentication", statusCode: 401 }, failed("provider_unavailable", NOT_SIGNED_IN)],
-      [{ errorType: "authorization", statusCode: 403 }, failed("provider_unavailable", NOT_SIGNED_IN)],
+      [{ errorType: "authorization", statusCode: 403 }, failed("forbidden", FORBIDDEN)],
+      [{ errorType: "authorization" }, failed("forbidden", FORBIDDEN)],
+      [{ errorType: "quota", statusCode: 402 }, failed("quota_exceeded", QUOTA_EXCEEDED)],
+      [{ errorType: "quota" }, failed("quota_exceeded", QUOTA_EXCEEDED)],
       [
         { errorType: "rate_limit", statusCode: 429, errorCode: "user_global_rate_limited" },
         failed("rate_limited", BUSY),
@@ -485,7 +509,6 @@ describe("the Copilot runner", () => {
       [{ errorType: "query" }, failed("unavailable", UNREACHABLE)],
       [{ errorType: "query", statusCode: 503 }, failed("unavailable", UNREACHABLE)],
       [{ errorType: "query", statusCode: 500 }, failed("provider_error", COULDNT_FINISH)],
-      [{ errorType: "quota", statusCode: 402 }, failed("provider_error", COULDNT_FINISH)],
     ];
     for (const [error, event] of cases) {
       const fake = fakeCopilotSdk({
@@ -672,4 +695,94 @@ describe("the Copilot runner", () => {
       expect(logged).not.toContain(secret);
     }
   });
+});
+
+describe("a token Copilot refuses", () => {
+  const badRefresh = () => Promise.reject(new GitHubOAuthError("GitHub's token refresh", "bad_refresh_token"));
+  const signedIn = { state: "signed_in", login: LOGIN, saved: true };
+
+  async function runOn(fake: FakeCopilot, auth: GitHubAuth): Promise<Harness> {
+    const h = harness({ snapshot: doc });
+    await runnerOn(fake, { auth }).run(h.ctx);
+    await fake.turns();
+    return h;
+  }
+
+  test("mid-run, renewal refused: the sign-in is dropped and the run says to sign in", async () => {
+    const refresh = vi.fn(badRefresh);
+    const auth = paneSignIn(refresh);
+    const h = await runOn(fakeCopilotSdk({ turn: (session) => session.error(UNAUTHORIZED) }), auth);
+
+    expect(h.events.at(-1)).toEqual(failed("provider_unavailable", NOT_SIGNED_IN));
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+  });
+
+  test("renewed: the sign-in stays and the run says to try again; the renewed token refused too signs out", async () => {
+    const refresh = vi.fn(() => Promise.resolve(tokens(Date.now(), 2)));
+    const auth = paneSignIn(refresh);
+    const fake = fakeCopilotSdk({ turn: (session) => session.error(UNAUTHORIZED) });
+
+    const first = await runOn(fake, auth);
+    expect(first.events.at(-1)).toEqual(failed("sign_in_renewed", SIGN_IN_RENEWED));
+    expect(await auth.status()).toEqual(signedIn);
+
+    const second = await runOn(fake, auth);
+    expect(fake.starts.map(({ token }) => token)).toEqual(["ghu_access-1", "ghu_access-2"]);
+    expect(second.events.at(-1)).toEqual(failed("provider_unavailable", NOT_SIGNED_IN));
+    expect(await auth.status()).toEqual({ state: "signed_out" });
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  test("refused as the runtime starts, as the session is created or as the prompt is sent, ends the same", async () => {
+    for (const failAt of ["start", "session", "send"] as const) {
+      const refresh = vi.fn(() => Promise.resolve(tokens(Date.now(), 2)));
+      const auth = paneSignIn(refresh);
+      const h = await runOn(fakeCopilotSdk({ failAt, failWith: unauthorizedError() }), auth);
+
+      expect(h.events.at(-1)).toEqual(failed("sign_in_renewed", SIGN_IN_RENEWED));
+      expect(refresh).toHaveBeenCalledTimes(1);
+      expect(h.logs.at(-1)).toMatchObject({ details: { errorType: "authentication" }, message: "Copilot run failed" });
+      expect(await roots()).toEqual([]);
+    }
+  });
+
+  test("GitHub out of reach to renew it: the sign-in stays and the run says to check the connection", async () => {
+    const refresh = vi.fn(() => Promise.reject(new GitHubOAuthError("GitHub's token refresh", "network_error")));
+    const auth = paneSignIn(refresh);
+    const h = await runOn(fakeCopilotSdk({ turn: (session) => session.error(UNAUTHORIZED) }), auth);
+
+    expect(h.events.at(-1)).toEqual(failed("unavailable", UNREACHABLE));
+    expect(await auth.status()).toEqual(signedIn);
+  });
+
+  test("a 403 keeps the sign-in and says the account can't use Copilot", async () => {
+    const refresh = vi.fn(badRefresh);
+    const auth = paneSignIn(refresh);
+    const fake = fakeCopilotSdk({ turn: (session) => session.error({ errorType: "authorization", statusCode: 403 }) });
+    const h = await runOn(fake, auth);
+
+    expect(h.events.at(-1)).toEqual(failed("forbidden", FORBIDDEN));
+    expect(refresh).not.toHaveBeenCalled();
+    expect(await auth.status()).toEqual(signedIn);
+  });
+
+  test("GITHUB_TOKEN refused is marked so, and the runs after it fail at once", async () => {
+    const auth = testAuth({ envToken: TOKEN });
+    const fake = fakeCopilotSdk({ turn: (session) => session.error(UNAUTHORIZED) });
+
+    const first = await runOn(fake, auth);
+    expect(first.events.at(-1)).toEqual(failed("token_rejected", TOKEN_REJECTED));
+    expect(await auth.status()).toEqual({ state: "env", rejected: true });
+
+    const second = await runOn(fake, auth);
+    expect(second.events).toEqual([failed("token_rejected", TOKEN_REJECTED)]);
+    expect(fake.calls.filter((call) => call === "start")).toHaveLength(1);
+  });
+});
+
+test("a run that throws is logged as failed", async () => {
+  const h = harness({ snapshot: doc });
+  await expect(runnerOn(fakeCopilotSdk(), { tmpParent: path.join(parent, "missing") }).run(h.ctx)).rejects.toThrow();
+  expect(h.logs.at(-1)).toMatchObject({ details: { errorType: "exception" }, message: "Copilot run failed" });
 });

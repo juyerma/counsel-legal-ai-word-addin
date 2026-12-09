@@ -47,11 +47,13 @@ export interface FakeCopilot {
 }
 
 /** A call the fake can fail (reject) or hang (never settle, unless released). */
-export type FakeCall = "start" | "session" | "list" | "abort" | "disconnect";
+export type FakeCall = "start" | "session" | "send" | "list" | "abort" | "disconnect";
 
 export interface FakeCopilotOptions {
   turn?: Turn;
   failAt?: FakeCall;
+  /** What the call `failAt` rejects with; a plain error unless set. */
+  failWith?: Error;
   hang?: FakeCall;
   /** What `listModels` returns; none unless set. */
   models?: ModelSummary[];
@@ -73,7 +75,7 @@ export function fakeCopilotSdk(opts: FakeCopilotOptions = {}): FakeCopilot {
 
   /** `call`'s result as `opts` scripts it: `value`, a rejection, or a wait for `release`. */
   function settle<T>(call: FakeCall, value: T): Promise<T> {
-    if (opts.failAt === call) return Promise.reject(new Error(`The fake runtime failed at ${call}.`));
+    if (opts.failAt === call) return Promise.reject(opts.failWith ?? new Error(`The fake runtime failed at ${call}.`));
     if (opts.hang !== call) return Promise.resolve(value);
     return new Promise((resolve) => (release = () => resolve(value)));
   }
@@ -112,6 +114,7 @@ export function fakeCopilotSdk(opts: FakeCopilotOptions = {}): FakeCopilot {
     return {
       send(prompt) {
         calls.push("send");
+        if (opts.failAt === "send") return settle("send", undefined);
         turns.push(new Promise<void>((resolve) => setImmediate(resolve)).then(() => opts.turn?.(session, prompt)));
         return Promise.resolve();
       },

@@ -38,11 +38,12 @@ afterEach(async () => {
 
 type LogLine = { level: "info" | "warn"; details: Record<string, unknown>; message: string };
 
-/** A sign-in whose token is `current`, or none while that is undefined. */
-function signIn(current: string | undefined): { current: string | undefined } & ModelCatalogDeps["auth"] {
+/** A sign-in whose token is `current`, or none while that is undefined; it records the tokens Copilot refused. */
+function signIn(current: string | undefined) {
   const auth = {
     current,
     token: () => Promise.resolve(auth.current === undefined ? undefined : { token: auth.current }),
+    rejected: vi.fn<ModelCatalogDeps["auth"]["rejected"]>(() => Promise.resolve("signed_out")),
   };
   return auth;
 }
@@ -173,6 +174,24 @@ describe("the Copilot model catalog", () => {
 
       expect(await catalog.list()).toEqual([]);
       expect(fake.starts).toHaveLength(2);
+    }
+  });
+
+  test("a token Copilot refuses, as the runtime starts or as it lists, is reported to the sign-in", async () => {
+    const withData = (data: Record<string, unknown>): Error => Object.assign(new Error("Refused"), { data });
+    const unauthorized = withData({ errorType: "authentication", statusCode: 401, message: "Unauthorized" });
+    for (const failAt of ["start", "list"] as const) {
+      const auth = signIn(TOKEN);
+      const { catalog } = catalogOn(fakeCopilotSdk({ models: MODELS, failAt, failWith: unauthorized }), { auth });
+
+      expect(await catalog.list()).toEqual([]);
+      expect(auth.rejected.mock.calls).toEqual([[TOKEN]]);
+    }
+
+    for (const failWith of [withData({ errorType: "authorization", statusCode: 403 }), new Error("Exited")]) {
+      const auth = signIn(TOKEN);
+      expect(await catalogOn(fakeCopilotSdk({ failAt: "start", failWith }), { auth }).catalog.list()).toEqual([]);
+      expect(auth.rejected).not.toHaveBeenCalled();
     }
   });
 

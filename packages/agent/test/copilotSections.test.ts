@@ -3,11 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ApiErrorCode, RunEvent, SnapshotParagraph, WordSnapshot } from "@counsel/shared";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { createMemoryStore } from "../src/auth/secretStore";
 import { createCopilotRunner } from "../src/runner/copilot/copilotRunner";
 import { createRunRoot } from "../src/runner/copilot/lockdown";
 import { planSections, type Section } from "../src/runner/copilot/sections";
 import { fakeCopilotSdk, type FakeCopilot, type FakeSession } from "./helpers/fakeCopilotSdk";
-import { testAuth } from "./helpers/githubAuth";
+import { fakeOAuth, LOGIN, testAuth, tokens } from "./helpers/githubAuth";
 import { answerOf, harness, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { paragraph, snapshotOf } from "./helpers/snapshots";
 import { until } from "./helpers/until";
@@ -553,6 +554,32 @@ describe("long documents in sections", () => {
     expect(await roots()).toEqual([]);
     expect(h.logs.at(-1)).toMatchObject({ details: { errorType: "rate_limit", sections: 4 } });
   });
+  test("a token every live section has refused is renewed once, and the run says to try again", async () => {
+    const refresh = vi.fn(() => Promise.resolve(tokens(Date.now(), 2)));
+    const auth = testAuth({
+      store: createMemoryStore(JSON.stringify({ ...tokens(Date.now()), login: LOGIN })),
+      oauth: fakeOAuth({ refresh }),
+    });
+    const fake = fakeCopilotSdk({
+      turn: async (session) => {
+        await until(() => fake.sessions.length === 3);
+        session.error({ errorType: "authentication", statusCode: 401 });
+      },
+    });
+    const h = harness({ snapshot: longDocument(4), prompt: PROMPT });
+    await runnerOn(fake, { auth, sectionTokens: 1_000 }).run(h.ctx);
+    await fake.turns();
+
+    expect(ofType(h.events, "run.failed")).toEqual([
+      failed("sign_in_renewed", "GitHub renewed Counsel's sign-in. Try again."),
+    ]);
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(await auth.token()).toMatchObject({ token: "ghu_access-2" });
+    expect(count(fake.calls, "start")).toBe(3);
+    expect(count(fake.calls, "stop")).toBe(3);
+    expect(await roots()).toEqual([]);
+  });
+
   test("a time limit reached while the sections tear down fails the run, and nothing more starts", async () => {
     vi.useFakeTimers(FAKE_CLOCK);
     const fake = fakeCopilotSdk({
