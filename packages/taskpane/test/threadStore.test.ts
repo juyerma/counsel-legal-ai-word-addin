@@ -448,6 +448,13 @@ describe("thread store", () => {
     ["rate_limited", "Copilot is busy right now. Try again in a minute."],
     ["budget_exceeded", "Counsel read as much as it could. Select a section to go further."],
     ["unavailable", "Counsel couldn't reach Copilot. Check your connection and try again."],
+    ["sign_in_renewed", "GitHub renewed Counsel's sign-in. Try again."],
+    ["token_rejected", "GitHub refused GITHUB_TOKEN. Replace it in the service's settings."],
+    [
+      "forbidden",
+      "This GitHub account can't use Copilot. Check its Copilot subscription or your organization's policy.",
+    ],
+    ["quota_exceeded", "You've reached your Copilot request limit. Try again later or check your Copilot plan."],
   ] as const)("a Copilot run that fails with %s says why", async (code, message) => {
     const ctx = setupThread({ runner: () => ({ provider: "copilot" }) });
     const { done } = await startStreaming(ctx);
@@ -466,6 +473,14 @@ describe("thread store", () => {
     ctx.feed().push([1, failed("unavailable", "corr-6")]);
     await done;
     expect(ctx.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-6" });
+
+    for (const code of ["sign_in_renewed", "token_rejected", "forbidden", "quota_exceeded"] as const) {
+      const other = setupThread({ runner: () => ({ provider: "mock" }) });
+      const streaming = await startStreaming(other);
+      other.feed().push([1, failed(code, "corr-8")]);
+      await streaming.done;
+      expect(other.run().error).toEqual({ key: "run.failed.generic", correlationId: "corr-8" });
+    }
 
     // Refused as it starts, too.
     ctx.api.createRun.mockRejectedValueOnce(
@@ -604,6 +619,21 @@ describe("thread store", () => {
     await ctx.store.getState().send({ prompt: "What is the term?" });
 
     expect(ctx.run()).toMatchObject({ status: "failed", error: { key: "run.serviceLost" } });
+    expect(ctx.store.getState()).toMatchObject({ serviceLost: true, active: false });
+  });
+
+  it("a run the service stopped for shutting down fails as service lost", async () => {
+    const ctx = setupThread({ runner: () => ({ provider: "copilot" }) });
+    const { done } = await startStreaming(ctx);
+
+    ctx.feed().push([1, delta("Part")], [2, failed("service_stopped", "corr-9")]);
+    await done;
+
+    expect(ctx.run()).toMatchObject({
+      status: "failed",
+      answer: "Part",
+      error: { key: "run.serviceLost", correlationId: "corr-9" },
+    });
     expect(ctx.store.getState()).toMatchObject({ serviceLost: true, active: false });
   });
 

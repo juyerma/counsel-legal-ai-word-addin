@@ -113,15 +113,21 @@ describe("restoreRuns", () => {
   });
 
   it("a saved run's error reads as a live run's would", () => {
-    const failed = (code: "provider_error" | "server_error") =>
+    const failed = (code: "provider_error" | "server_error" | "service_stopped") =>
       savedRun({ status: "failed", error: { code, message: "Server-side detail", correlationId: "corr-1" } });
-    const thread = savedThread([failed("provider_error"), failed("server_error"), savedRun({ status: "cancelled" })]);
+    const thread = savedThread([
+      failed("provider_error"),
+      failed("server_error"),
+      failed("service_stopped"),
+      savedRun({ status: "cancelled" }),
+    ]);
 
     const runs = restoreRuns(thread, [conformer]);
 
     expect(runs.map((run) => [run.status, run.error])).toEqual([
       ["failed", { key: "run.failed.provider_error", correlationId: "corr-1" }],
       ["failed", { key: "run.failed.generic", correlationId: "corr-1" }],
+      ["failed", { key: "run.serviceLost", correlationId: "corr-1" }],
       ["cancelled", undefined],
     ]);
   });

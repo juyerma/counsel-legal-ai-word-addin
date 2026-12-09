@@ -15,6 +15,8 @@ const DENIED = "GitHub didn't get your approval. Try again.";
 const EXPIRED = "The code expired. Try again.";
 const FAILED = "Counsel couldn't sign you in. Try again.";
 const NOT_SAVED = "Counsel couldn't save the sign-in on this machine; it lasts until the service restarts.";
+const ENV = "Using GITHUB_TOKEN from the service's settings";
+const ENV_REJECTED = "GitHub refused this token. Replace GITHUB_TOKEN in the service's settings.";
 const CODE = "WDJB-MJHT";
 const VERIFICATION_URI = "https://github.com/login/device";
 
@@ -424,8 +426,20 @@ describe("Sign in with GitHub", () => {
     expect(screen.getByText("Using GITHUB_TOKEN from the service's settings")).toBeTruthy();
     expect(queryButton("Sign out")).toBeNull();
     expect(queryButton(SIGN_IN)).toBeNull();
+    expect(shownText(ENV_REJECTED)).toBeNull();
     await advance(9000);
     expect(api.getGitHubAuth).toHaveBeenCalledTimes(1);
+  });
+
+  test("a GITHUB_TOKEN GitHub refused says to replace it, under the line that names it", async () => {
+    await openSettings({ auth: { state: "env", rejected: true }, providers: copilotSignedIn });
+
+    const env = screen.getByText(ENV);
+    const refused = shownText(ENV_REJECTED);
+    expect(refused).toBeTruthy();
+    expect(env.compareDocumentPosition(refused!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    expect(description(env)).toBe(ENV_REJECTED);
+    expect(queryButton(SIGN_IN)).toBeNull();
   });
 
   test("a sign-in the service couldn't save says it lasts until the service restarts", async () => {

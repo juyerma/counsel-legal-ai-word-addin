@@ -190,16 +190,22 @@ const GENERIC_ERROR_KEY = "run.failed.generic";
 const SERVICE_LOST_KEY = "run.serviceLost";
 export const QUESTION_FAILED_KEY = "question.failed";
 
-/** Says Copilot couldn't be reached, which only a run sent to Copilot can say. */
-const COPILOT_UNAVAILABLE_KEY = "run.failed.unavailable";
+/** Messages about Copilot and the GitHub account it runs on, which only a run sent to Copilot can show. */
+const COPILOT_ONLY_KEYS: ReadonlySet<string> = new Set(
+  ["unavailable", "sign_in_renewed", "token_rejected", "forbidden", "quota_exceeded"].map(
+    (code) => `run.failed.${code}`,
+  ),
+);
+/** The service stopped while the run was live: the pane has lost it, as when it can't be reached. */
+const SERVICE_STOPPED = "service_stopped";
 
 /** The key a run sent to `provider` (if known) shows for the message key `key`: the generic one if it has no string. */
 const runErrorKey = (key: string, provider: ProviderId | undefined): string =>
-  !hasString(key) || (key === COPILOT_UNAVAILABLE_KEY && provider !== "copilot") ? GENERIC_ERROR_KEY : key;
+  !hasString(key) || (COPILOT_ONLY_KEYS.has(key) && provider !== "copilot") ? GENERIC_ERROR_KEY : key;
 
 /** The message key for a run sent to `provider` (if known) that failed with the service's error `code`. */
 export const failedEventKey = (code: string, provider?: ProviderId): string =>
-  runErrorKey(`run.failed.${code}`, provider);
+  code === SERVICE_STOPPED ? SERVICE_LOST_KEY : runErrorKey(`run.failed.${code}`, provider);
 
 const thrownError = (error: unknown, provider: ProviderId | undefined): RunError => ({
   key: error instanceof CounselError ? runErrorKey(error.userMessageKey, provider) : GENERIC_ERROR_KEY,
@@ -404,13 +410,17 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           end(s, { status: "completed", error: undefined });
           return;
         case "run.failed":
-          end(s, {
-            status: "failed",
-            error: {
-              key: failedEventKey(event.error.code, s.runner?.provider),
-              correlationId: event.error.correlationId,
+          end(
+            s,
+            {
+              status: "failed",
+              error: {
+                key: failedEventKey(event.error.code, s.runner?.provider),
+                correlationId: event.error.correlationId,
+              },
             },
-          });
+            event.error.code === SERVICE_STOPPED,
+          );
           return;
         case "run.cancelled":
           end(s, { status: "cancelled", error: undefined });

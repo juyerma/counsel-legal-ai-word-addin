@@ -122,10 +122,10 @@ type Announcement = { text: string; seq: number };
  * GitHub; pending, it shows the one-time code with Copy code and Open GitHub, and asks the service every
  * `SIGN_IN_POLL_MS` whether GitHub has the approval, one request at a time, while Settings is `shown` (at once when it
  * shows again); signed in, it says as whom, with Sign out. A service that uses its own `GITHUB_TOKEN` can't sign in or
- * out here. A sign-in that couldn't start, was denied or expired says so, with Try again; so does a Cancel or Sign out
- * that failed. Until the service says where the sign-in stands, and if it can't, the card shows nothing. When the view
- * changes, focus moves to its main control, unless it is elsewhere in the pane; what went wrong, and a sign-in that
- * couldn't be saved, are said in the card's live region.
+ * out here, and says so, and whether GitHub refused that token. A sign-in that couldn't start, was denied or expired
+ * says so, with Try again; so does a Cancel or Sign out that failed. Until the service says where the sign-in stands,
+ * and if it can't, the card shows nothing. When the view changes, focus moves to its main control, unless it is
+ * elsewhere in the pane; what went wrong, and a sign-in that couldn't be saved, are said in the card's live region.
  */
 export function GitHubSignIn({ api, shown, onAccountChanged }: GitHubSignInProps) {
   const styles = useStyles();
@@ -307,9 +307,21 @@ export function GitHubSignIn({ api, shown, onAccountChanged }: GitHubSignInProps
   return (
     <div ref={card} className={styles.root}>
       {status.state === "env" && (
-        <p ref={mainControl} className={styles.status} tabIndex={-1}>
-          {t("settings.github.env")}
-        </p>
+        <>
+          <p
+            ref={mainControl}
+            className={styles.status}
+            tabIndex={-1}
+            aria-describedby={status.rejected === true ? noticeId : undefined}
+          >
+            {t("settings.github.env")}
+          </p>
+          {status.rejected === true && (
+            <MessageBar className={styles.notice} intent="error" layout="multiline" aria-labelledby={noticeId}>
+              <MessageBarBody id={noticeId}>{t("settings.github.envRejected")}</MessageBarBody>
+            </MessageBar>
+          )}
+        </>
       )}
       {status.state === "signed_in" && (
         <>
