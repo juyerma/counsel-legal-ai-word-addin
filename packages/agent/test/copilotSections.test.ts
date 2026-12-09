@@ -10,6 +10,7 @@ import { fakeCopilotSdk, type FakeCopilot, type FakeSession } from "./helpers/fa
 import { testAuth } from "./helpers/githubAuth";
 import { answerOf, harness, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { paragraph, snapshotOf } from "./helpers/snapshots";
+import { until } from "./helpers/until";
 
 // Each run root is made as the runner makes it, unless a test says otherwise.
 vi.mock(import("../src/runner/copilot/lockdown"), async (importOriginal) => {
@@ -112,19 +113,6 @@ function deferred(): { promise: Promise<void>; resolve: () => void } {
   let resolve: () => void = () => undefined;
   const promise = new Promise<void>((done) => (resolve = done));
   return { promise, resolve };
-}
-
-/**
- * Waits, a turn of the event loop at a time, until `condition` holds, for up to 4 seconds of real time. The limit is
- * in time, not turns: the runner's files are made on the thread pool, however few turns the loop takes meanwhile.
- */
-async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = performance.now() + 4_000;
-  while (performance.now() < deadline) {
-    if (await condition()) return;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  throw new Error("the condition never held");
 }
 
 /** Resolves when the run emits each of `shapes` (see `shapeOf`), whatever the order; `onEvent` hears every event. */

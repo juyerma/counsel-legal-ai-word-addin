@@ -21,6 +21,7 @@ import {
 import { testAuth } from "./helpers/githubAuth";
 import { answerOf, harness, library, ofType, shapeOf, type Harness } from "./helpers/runHarness";
 import { fixtureSnapshot, paragraph, snapshotOf } from "./helpers/snapshots";
+import { until } from "./helpers/until";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 const catalog = loadAgentCatalog(path.join(packageDir, "agents"));
@@ -101,15 +102,6 @@ const failed = (code: ApiErrorCode, message: string): RunEvent => ({
 
 /** The run's root directories left under `parent`. */
 const roots = (): Promise<string[]> => fs.readdir(parent);
-
-/** Waits, a turn of the event loop at a time, until `condition` holds. */
-async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
-  for (let turn = 0; turn < 1_000; turn += 1) {
-    if (await condition()) return;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  throw new Error("the condition never held");
-}
 
 /** Stops the run as the service does: the run is cancelled, which aborts its signal. */
 function stop(h: Harness): void {

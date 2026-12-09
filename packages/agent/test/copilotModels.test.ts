@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { createModelCatalog, type ModelCatalogDeps } from "../src/runner/copilot/models";
 import type { ModelSummary } from "../src/runner/copilot/sdk";
 import { fakeCopilotSdk, type FakeCopilot, type FakeCopilotOptions } from "./helpers/fakeCopilotSdk";
+import { until } from "./helpers/until";
 
 const testDir = path.dirname(fileURLToPath(import.meta.url));
 
@@ -63,15 +64,6 @@ function catalogOn(fake: FakeCopilot, deps: Partial<ModelCatalogDeps> = {}) {
 
 /** The listing roots left under `parent`. */
 const roots = (): Promise<string[]> => fs.readdir(parent);
-
-/** Waits, a turn of the event loop at a time, until `condition` holds. */
-async function until(condition: () => boolean | Promise<boolean>): Promise<void> {
-  for (let turn = 0; turn < 1_000; turn += 1) {
-    if (await condition()) return;
-    await new Promise((resolve) => setImmediate(resolve));
-  }
-  throw new Error("the condition never held");
-}
 
 describe("the Copilot model catalog", () => {
   test("lists the account's models with a locked-down runtime, then stops it and deletes its root", async () => {
