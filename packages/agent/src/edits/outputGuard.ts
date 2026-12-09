@@ -36,11 +36,21 @@ export const INSTRUCTION_PATTERNS: readonly RegExp[] = [
 
 /**
  * A soft hyphen, a zero-width character, an invisible operator (U+2061–U+2064), a bidi embedding, override or
- * isolate, or a tag character.
+ * isolate, a tag character, or a filler that shows nothing: the combining grapheme joiner, the Mongolian vowel
+ * separator and the Hangul fillers.
  */
-export const INVISIBLE_CHARACTER =
-  /[\u00AD\u200B-\u200F\u2060-\u2064\uFEFF\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/u;
+const HIDDEN =
+  "\\u00AD\\u200B-\\u200F\\u2060-\\u2064\\uFEFF\\u202A-\\u202E\\u2066-\\u2069\\u{E0000}-\\u{E007F}" +
+  "\\u034F\\u180E\\u115F\\u1160\\u3164\\uFFA0";
+/** Variation selectors. One after a character picks its form (an emoji's, say); a run of them can spell out text. */
+const VARIATION_SELECTORS = "\\uFE00-\\uFE0F\\u{E0100}-\\u{E01EF}";
+/* eslint-disable no-misleading-character-class -- these classes list combining marks one by one, to find them */
+/** A character a reader can't see: one of `HIDDEN`, or a variation selector. */
+const INVISIBLE_CHARACTER = new RegExp(`[${HIDDEN}${VARIATION_SELECTORS}]`, "u");
 const INVISIBLE_CHARACTERS = new RegExp(INVISIBLE_CHARACTER.source, "gu");
+/** Text that hides characters, where a lone variation selector, as in an emoji, doesn't count. */
+const HIDES_CHARACTERS = new RegExp(`[${HIDDEN}]|[${VARIATION_SELECTORS}]{2,}`, "u");
+/* eslint-enable no-misleading-character-class */
 const COUNTED_PATTERNS = INSTRUCTION_PATTERNS.map((pattern) => new RegExp(pattern.source, `${pattern.flags}g`));
 
 /** How much longer than its paragraph an edit's inserted text may be: 3 × the paragraph + 400 characters. */
@@ -56,6 +66,9 @@ const TRAILING_PUNCTUATION = /[.,;:!?)\]}]+$/u;
 
 /** The text as a reader sees it: invisible characters can't split the words of an instruction. */
 const visible = (text: string): string => text.replace(INVISIBLE_CHARACTERS, "");
+
+/** Whether `text` hides characters: an invisible one, or a run of variation selectors. */
+export const hidesCharacters = (text: string): boolean => HIDES_CHARACTERS.test(text);
 
 export function looksLikeInstructions(text: string): boolean {
   const shown = visible(text);

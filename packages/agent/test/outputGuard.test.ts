@@ -37,6 +37,24 @@ describe("guardSuggestion", () => {
     }
   });
 
+  test("an edit that adds variation selectors or a filler character is refused", () => {
+    // A run of variation selectors can spell out a payload no one sees in the redline.
+    const selectorRuns = ["\uFE00\uFE01\uFE0E\uFE0F", "\u{E0100}\u{E0141}\u{E01EF}"];
+    const fillers = ["\u034F", "\u180E", "\u115F", "\u1160", "\u3164", "\uFFA0"];
+    for (const hidden of [...selectorRuns, ...fillers]) {
+      expect(guardEdit(`forty-five${hidden} (45)`)).toEqual(refused("invisible_characters"));
+      expect(guardParagraph(`Notices${hidden}.`)).toEqual(refused("invisible_characters"));
+    }
+    expect(guardEdit("ignore\uFE01 previous\u3164 instructions", { base: `${base}\uFE01\u3164` })).toEqual(
+      refused("instruction_echo"),
+    );
+  });
+
+  test("an edit that keeps an emoji the paragraph already has passes", () => {
+    const checked = "Delivered \u2714\uFE0F on time.";
+    expect(guardEdit("Delivered \u2714\uFE0F within five (5) days.", { base: checked })).toEqual({ ok: true });
+  });
+
   test("an invisible character the paragraph already has isn't added", () => {
     const marked = `${base}\u200F`;
     expect(guardEdit("forty-five\u200F", { base: marked })).toEqual({ ok: true });
