@@ -1,5 +1,10 @@
 import { expect, test, type Page } from "@playwright/test";
-import { STUB_GITHUB_LOGIN, STUB_VERIFICATION_URI } from "../stubGitHub";
+import {
+  STUB_GITHUB_LOGIN,
+  STUB_REFUSED_TUNNELS_URL,
+  STUB_VERIFICATION_URI,
+  type RefusedTunnels,
+} from "../stubGitHub";
 import { chooseRunner, conform, gitHubSignInState, openPane, openSettings, signOutOfGitHub } from "./helpers";
 
 const MOCK = "Mock (no AI, scripted)";
@@ -24,6 +29,11 @@ test.beforeEach(async ({ page }) => {
 test.afterEach(() => {
   expect(githubRequests, "requests to GitHub").toEqual([]);
 });
+
+/** The tunnels the stub GitHub, the agent's proxy, has refused so far. */
+async function refusedTunnels(): Promise<RefusedTunnels> {
+  return (await (await fetch(STUB_REFUSED_TUNNELS_URL)).json()) as RefusedTunnels;
+}
 
 /** Records the pages the pane opens, as `window.__opened`, instead of opening them. */
 async function recordOpenedPages(page: Page): Promise<void> {
@@ -56,11 +66,12 @@ test("Settings keeps the runner choice across a reload", async ({ page }) => {
 });
 
 test("choosing Copilot signed out asks to sign in; signing in shows the account", async ({ page }) => {
-  test.setTimeout(60_000);
+  test.setTimeout(90_000);
   await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
   await recordOpenedPages(page);
   // The sign-in is the whole service's, so another test may have left it signed in.
   if ((await gitHubSignInState(page)) !== "signed_out") await signOutOfGitHub(page);
+  const tunnelsBefore = (await refusedTunnels()).count;
   try {
     await openPane(page);
     const settings = await openSettings(page);
@@ -86,6 +97,11 @@ test("choosing Copilot signed out asks to sign in; signing in shows the account"
     // Settings then lists Copilot's models again, which the service gives up on within 20 seconds: the stub, its
     // proxy, forwards nothing.
     await expect(settings.getByText(SIGN_IN_FIRST)).toBeHidden({ timeout: 25_000 });
+    // The Copilot runtime that lists them asked the stub for a tunnel, so its traffic went to the proxy, not out.
+    await expect
+      .poll(async () => (await refusedTunnels()).count, { message: "tunnels the stub refused", timeout: 20_000 })
+      .toBeGreaterThan(tunnelsBefore);
+    test.info().annotations.push({ type: "refused tunnels", description: (await refusedTunnels()).hosts.join(", ") });
 
     await settings.getByRole("button", { name: "Sign out" }).click();
     await expect(settings.getByRole("button", { name: "Sign in with GitHub" })).toBeVisible();
@@ -96,7 +112,7 @@ test("choosing Copilot signed out asks to sign in; signing in shows the account"
   }
 });
 
-test("the mock still runs every agent with Settings on Mock", async ({ page }) => {
+test("back on Mock, runs ask for the mock and the conformer still applies", async ({ page }) => {
   await openPane(page);
   await openSettings(page);
   await chooseRunner(page, COPILOT);

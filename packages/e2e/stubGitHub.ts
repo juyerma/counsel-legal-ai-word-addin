@@ -10,6 +10,15 @@ export const STUB_GITHUB_URL = `http://${HOST}:${PORT}`;
 export const STUB_GITHUB_LOGIN = "counsel-e2e";
 /** Where the stub asks the lawyer to enter the code: the stub itself, so a page that opens it never reaches GitHub. */
 export const STUB_VERIFICATION_URI = `${STUB_GITHUB_URL}/login/device`;
+const REFUSED_TUNNELS_PATH = "/__stub/refused-tunnels";
+/**
+ * The stub's own page, which no GitHub URL could be: `GET` answers how many tunnels (`CONNECT`) the stub has refused,
+ * and to which hosts, as `{ count, hosts }`.
+ */
+export const STUB_REFUSED_TUNNELS_URL = `${STUB_GITHUB_URL}${REFUSED_TUNNELS_PATH}`;
+
+/** What the stub has refused to tunnel to so far. */
+export type RefusedTunnels = { count: number; hosts: string[] };
 
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
 /** How many polls of a device code answer `authorization_pending` before it is approved. */
@@ -51,15 +60,21 @@ function isOAuthPost(req: IncomingMessage): boolean {
  * with a fake user token, and `GET /user`, which names `STUB_GITHUB_LOGIN` for a token it issued. Each device code is
  * polled on its own, so sign-ins in parallel don't meet. It answers 404 to anything else and refuses every tunnel
  * (`CONNECT`): it is the agent's proxy, and forwards nothing, so nothing the agent starts reaches GitHub or Copilot.
- * Resolves with a function that stops it.
+ * It counts the tunnels it refused, and their hosts, which `STUB_REFUSED_TUNNELS_URL` tells the tests (they run in
+ * processes of their own). Resolves with a function that stops it.
  */
 export async function startStubGitHub(): Promise<() => Promise<void>> {
   /** Each device code not yet approved, with the polls it has had. */
   const pending = new Map<string, number>();
   const issued = new Set<string>();
+  let refused = 0;
+  const refusedHosts = new Set<string>();
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const { pathname } = new URL(req.url ?? "/", STUB_GITHUB_URL);
+    if (pathname === REFUSED_TUNNELS_PATH && req.method === "GET") {
+      return send(res, 200, { count: refused, hosts: [...refusedHosts].sort() } satisfies RefusedTunnels);
+    }
     if (pathname === "/login/device/code" && isOAuthPost(req)) {
       const form = await readForm(req);
       if (!form.get("client_id")) return notFound(res);
@@ -109,7 +124,12 @@ export async function startStubGitHub(): Promise<() => Promise<void>> {
       else res.destroy();
     });
   });
-  server.on("connect", (_request, socket) => {
+  server.on("connect", (request, socket) => {
+    refused += 1;
+    refusedHosts.add(request.url ?? "");
+    // The server stops listening for the socket's errors once it hands a tunnel over: a client that resets it would
+    // otherwise throw in Playwright's own process.
+    socket.on("error", () => undefined);
     socket.end("HTTP/1.1 403 Forbidden\r\nconnection: close\r\n\r\n");
   });
   await new Promise<void>((resolve, reject) => {
