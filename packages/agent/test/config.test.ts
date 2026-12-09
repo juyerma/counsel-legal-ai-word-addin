@@ -66,6 +66,8 @@ describe("loadConfig", () => {
 
   it("COUNSEL_COPILOT_TIMEOUT_MS sets how long a Copilot run may take", () => {
     expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: "90000" }).providers.copilot.timeoutMs).toBe(90000);
+    // An hour at most: a run must end well before the token it started with is renewed, 90 minutes before it expires.
+    expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: "3600000" }).providers.copilot.timeoutMs).toBe(3600000);
     expect(loadConfig({ COUNSEL_COPILOT_TIMEOUT_MS: " " }).providers.copilot.timeoutMs).toBe(600000);
   });
 
@@ -102,6 +104,7 @@ describe("loadConfig", () => {
     ["COUNSEL_COPILOT_TIMEOUT_MS", "10 minutes"],
     ["COUNSEL_COPILOT_TIMEOUT_MS", "0"],
     ["COUNSEL_COPILOT_TIMEOUT_MS", "1.5"],
+    ["COUNSEL_COPILOT_TIMEOUT_MS", "3600001"],
     ["COUNSEL_COPILOT_TIMEOUT_MS", "2147483648"],
     ["COUNSEL_SECTION_TOKENS", "0"],
     ["COUNSEL_SECTION_TOKENS", "4k"],

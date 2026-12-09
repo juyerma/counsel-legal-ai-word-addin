@@ -70,15 +70,20 @@ function readGitHub(env: NodeJS.ProcessEnv): AgentConfig["github"] {
 
 /** Ten minutes. */
 const DEFAULT_COPILOT_TIMEOUT_MS = 600_000;
-/** The longest delay a Node timer keeps. */
-const MAX_TIMER_MS = 2_147_483_647;
+/**
+ * An hour. A run starts with a token that has at least 90 minutes left (the sign-in renews it sooner), so a run
+ * this long still ends on a token that works.
+ */
+const MAX_COPILOT_TIMEOUT_MS = 3_600_000;
 
 function readCopilotTimeoutMs(env: NodeJS.ProcessEnv): number {
   const value = read(env, "COUNSEL_COPILOT_TIMEOUT_MS");
   if (value === undefined) return DEFAULT_COPILOT_TIMEOUT_MS;
   const ms = /^\d+$/.test(value) ? Number(value) : NaN;
-  if (!(ms > 0 && ms <= MAX_TIMER_MS)) {
-    throw new Error(`COUNSEL_COPILOT_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_TIMER_MS}.`);
+  if (!(ms > 0 && ms <= MAX_COPILOT_TIMEOUT_MS)) {
+    throw new Error(
+      `COUNSEL_COPILOT_TIMEOUT_MS must be a whole number of milliseconds from 1 to ${MAX_COPILOT_TIMEOUT_MS}.`,
+    );
   }
   return ms;
 }
