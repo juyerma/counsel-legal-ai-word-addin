@@ -82,6 +82,7 @@ function runOf(record: ThreadRunRecord, agents: readonly AgentInfo[]): ThreadRun
     ),
     suggestions: record.suggestions.map(itemOf),
     questions: questionsOf(record),
+    warnings: (record.warnings ?? []).map(({ code, detail }) => ({ code, detail })),
     ...(error === undefined ? {} : { error }),
   };
 }
@@ -90,7 +91,8 @@ function runOf(record: ThreadRunRecord, agents: readonly AgentInfo[]): ThreadRun
  * A saved thread's runs as the pane shows them, each with a new local id. Suggestions keep their saved status and
  * what Apply wrote, so Apply and Reject this run work on them again. A run saved as still running is interrupted:
  * it reads as failed, with its saved suggestions. Questions all read as answered, those the run never got an answer
- * to as skipped. A run's agent is the catalog's, if `agents` still has it.
+ * to as skipped. Warnings stay, so a run whose document looked like it held instructions to an AI still says so. A
+ * run's agent is the catalog's, if `agents` still has it.
  */
 export function restoreRuns(thread: Thread, agents: readonly AgentInfo[]): ThreadRun[] {
   return thread.runs.map((record) => runOf(record, agents));

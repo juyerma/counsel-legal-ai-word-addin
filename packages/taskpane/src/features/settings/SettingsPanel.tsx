@@ -13,11 +13,12 @@ import {
 } from "@fluentui/react-components";
 import { ArrowLeft20Regular } from "@fluentui/react-icons";
 import type { ProviderInfo } from "@counsel/shared";
-import { useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
 import { useStore, type StoreApi } from "zustand";
 import type { ApiClient } from "../../api/apiClient";
 import type { RunnerProvider, SettingsState } from "../../settings/settingsStore";
 import { t } from "../../strings/t";
+import { GitHubSignIn, type GitHubSignInProps } from "./GitHubSignIn";
 
 const useStyles = makeStyles({
   // The panel scrolls edge to edge, so its scrollbar sits at the pane's edge.
@@ -56,7 +57,7 @@ const DEFAULT_MODEL = "";
 
 const isRunnerProvider = (value: string): value is RunnerProvider => value === "mock" || value === "copilot";
 
-type CopilotAccountProps = {
+type CopilotAccountProps = GitHubSignInProps & {
   /** Copilot as the service lists it; undefined until the runners load, or when they couldn't. */
   copilot: ProviderInfo | undefined;
   /** The id of the line that describes the Copilot radio. */
@@ -65,32 +66,34 @@ type CopilotAccountProps = {
 
 /**
  * Copilot's account on this machine, under its runner while it is chosen: while Copilot isn't signed in, a line that
- * says so.
+ * says so; and the service's GitHub sign-in.
  */
-function CopilotAccount({ copilot, noticeId }: CopilotAccountProps) {
+function CopilotAccount({ copilot, noticeId, api, onAccountChanged }: CopilotAccountProps) {
   const styles = useStyles();
-  if (copilot === undefined || copilot.available) return null;
   return (
     <div className={styles.copilotAccount}>
-      <p id={noticeId} className={styles.notice}>
-        {t("settings.copilotSignedOut")}
-      </p>
+      {copilot?.available === false && (
+        <p id={noticeId} className={styles.notice}>
+          {t("settings.copilotSignedOut")}
+        </p>
+      )}
+      <GitHubSignIn api={api} onAccountChanged={onAccountChanged} />
     </div>
   );
 }
 
 export type SettingsPanelProps = {
-  api: Pick<ApiClient, "getProviders">;
+  api: Pick<ApiClient, "getProviders"> & GitHubSignInProps["api"];
   settings: StoreApi<SettingsState>;
   onClose: () => void;
 };
 
 /**
  * The runner each run asks for: the mock or GitHub Copilot, and for Copilot its model. The runners are loaded each
- * time Settings opens; until they load, and when they can't, the runner can still be chosen, without a model list.
- * Copilot can be chosen signed out, and then says it needs a sign-in. A choice applies to the runs sent after it, so
- * a run under way keeps its runner. Back, or Esc, closes it; Esc goes no further, so it never also stops a run. Focus
- * moves to the title when it opens.
+ * time Settings opens, and again once the service signs in to GitHub or out from here; until they load, and when they
+ * can't, the runner can still be chosen, without a model list. Copilot can be chosen signed out, and then says it needs
+ * a sign-in, and offers one. A choice applies to the runs sent after it, so a run under way keeps its runner. Back, or
+ * Esc, closes it; Esc goes no further, so it never also stops a run. Focus moves to the title when it opens.
  */
 export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
   const styles = useStyles();
@@ -99,6 +102,9 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
   const title = useRef<HTMLHeadingElement>(null);
   const runner = useStore(settings, (state) => state.runner);
   const [copilot, setCopilot] = useState<ProviderInfo>();
+  /** Each load of the runners after the first. */
+  const [reloads, setReloads] = useState(0);
+  const reloadRunners = useCallback(() => setReloads((n) => n + 1), []);
 
   useEffect(() => {
     title.current?.focus();
@@ -121,7 +127,7 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
     return () => {
       open = false;
     };
-  }, [api, settings]);
+  }, [api, settings, reloads]);
 
   const chooseRunner: RadioGroupProps["onChange"] = (_, { value }) => {
     if (isRunnerProvider(value)) settings.getState().setProvider(value);
@@ -169,7 +175,9 @@ export function SettingsPanel({ api, settings, onClose }: SettingsPanelProps) {
             />
           </RadioGroup>
         </Field>
-        {copilotChosen && <CopilotAccount copilot={copilot} noticeId={noticeId} />}
+        {copilotChosen && (
+          <CopilotAccount copilot={copilot} noticeId={noticeId} api={api} onAccountChanged={reloadRunners} />
+        )}
       </div>
       {copilotChosen && copilot !== undefined && (
         <Field label={t("settings.model")}>

@@ -69,6 +69,7 @@ const runWith = (suggestions: SuggestionItem[], patch: Partial<ThreadRun> = {}):
   ordinals: {},
   suggestions,
   questions: [],
+  warnings: [],
   ...patch,
 });
 

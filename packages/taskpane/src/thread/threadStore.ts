@@ -14,6 +14,7 @@ import {
   type SuggestionStatus,
   type TextOp,
   type Thread,
+  type WarningEvent,
 } from "@counsel/shared";
 import { createStore, type StoreApi } from "zustand/vanilla";
 import { correlationIdOf, isServiceLost, type ApiClient, type ApiErrorDebug } from "../api/apiClient";
@@ -30,6 +31,8 @@ export type RunStep = Pick<AgentStepEvent, "stepId" | "kind" | "label" | "status
 export type RunCitation = Pick<CitationEvent, "citationId" | "pid" | "quote">;
 /** `key` is a string key for `t`. */
 export type RunError = { key: string; correlationId?: string };
+/** What the service noticed in what the run was given, such as text that looks like instructions to an AI. */
+export type RunWarning = Pick<WarningEvent, "code" | "detail">;
 
 /** The shared contract's statuses: a saved thread holds every one but `applying`. */
 export type { SuggestionStatus };
@@ -82,6 +85,8 @@ export type ThreadRun = {
   suggestions: SuggestionItem[];
   /** The clarifying questions it asked, in the order they arrived, each once. */
   questions: RunQuestion[];
+  /** In the order they arrived. */
+  warnings: RunWarning[];
   error?: RunError;
   /**
    * Set by Reject this run when some suggestions were left alone, rejected without the text reading as before, or
@@ -348,8 +353,12 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
     const handle = (s: Session, event: RunEvent) => {
       switch (event.type) {
         case "run.started":
-        case "warning":
           return;
+        case "warning": {
+          const warning: RunWarning = { code: event.code, detail: event.detail };
+          update(s, ({ warnings }) => ({ warnings: [...warnings, warning] }));
+          return;
+        }
         case "agent.step": {
           const step: RunStep = { stepId: event.stepId, kind: event.kind, label: event.label, status: event.status };
           update(s, ({ steps }) => ({
@@ -544,6 +553,7 @@ export function createThreadStore(deps: ThreadStoreDeps): StoreApi<ThreadState> 
           ordinals: {},
           suggestions: [],
           questions: [],
+          warnings: [],
         };
         set({ runs: [...get().runs, created], active: true, serviceLost: false });
         return run(s, input);

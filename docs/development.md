@@ -216,8 +216,10 @@ cp packages/agent/.env.example packages/agent/.env
 ```
 
 The pane's **Settings** (the gear at the end of its header) choose the runner of each run it sends, kept on this
-machine: **Mock (no AI, scripted)**, the default, or **GitHub Copilot**, which needs a `GITHUB_TOKEN`, and its model
-(**Default** names none). `COUNSEL_PROVIDER` (`mock` when unset) is the runner of requests that name none. For Copilot,
+machine: **Mock (no AI, scripted)**, the default, or **GitHub Copilot**, and its model (**Default** names none).
+Copilot needs the service signed in to GitHub: **Sign in with GitHub** under it in Settings shows a one-time code to
+enter on GitHub, and the service keeps the sign-in in the OS keychain; a `GITHUB_TOKEN` in `.env` is used instead
+when set. `COUNSEL_PROVIDER` (`mock` when unset) is the runner of requests that name none. For Copilot,
 `COUNSEL_COPILOT_MODEL` picks the model of runs that name none (the runtime's default when empty) and
 `COUNSEL_COPILOT_TIMEOUT_MS` how long a run may take (ten minutes when empty). A document whose prompt would run past
 `COUNSEL_SECTION_TOKENS` tokens (when empty, 60% of the model's prompt limit, or 64,000 when that isn't known) is

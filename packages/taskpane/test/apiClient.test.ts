@@ -620,3 +620,72 @@ describe("threads", () => {
     }
   });
 });
+
+describe("GitHub sign-in", () => {
+  const pending = {
+    state: "pending",
+    userCode: "WDJB-MJHT",
+    verificationUri: "https://github.com/login/device",
+    expiresAt: "2026-12-08T16:15:00.000Z",
+  } as const;
+
+  it("reads, starts, cancels and signs out of the service's GitHub sign-in, without a body", async () => {
+    const { fetchImpl, calls } = mockFetch([
+      () => Response.json({ state: "signed_out", error: "denied" }),
+      () => Response.json(pending),
+      () => Response.json({ state: "signed_out" }),
+      () => Response.json({ state: "signed_out" }),
+    ]);
+    const api = client(fetchImpl);
+
+    expect(await api.getGitHubAuth()).toEqual({ state: "signed_out", error: "denied" });
+    expect(await api.startGitHubSignIn()).toEqual(pending);
+    expect(await api.cancelGitHubSignIn()).toEqual({ state: "signed_out" });
+    expect(await api.signOutGitHub()).toEqual({ state: "signed_out" });
+
+    expect(calls.map(({ url, init }) => [init.method ?? "GET", url])).toEqual([
+      ["GET", "/api/v1/auth/github"],
+      ["POST", "/api/v1/auth/github/device"],
+      ["DELETE", "/api/v1/auth/github/device"],
+      ["DELETE", "/api/v1/auth/github"],
+    ]);
+    for (const { init } of calls) {
+      expect(init.body).toBeUndefined();
+      expect(headerOf(init, "content-type")).toBeNull();
+      expect(headerOf(init, "authorization")).toBe(`Bearer ${TOKEN}`);
+    }
+  });
+
+  it("rejects a status that isn't one, and the service's refusal with its status", async () => {
+    const refused = { code: "protocol_error", message: "Already signed in to GitHub", correlationId: "req-9" };
+    const { fetchImpl } = mockFetch([
+      () => Response.json({ state: "signed_in", token: 42, login: "x".repeat(101) }),
+      () => Response.json(refused, { status: 409 }),
+    ]);
+
+    expect((await rejection(client(fetchImpl).getGitHubAuth())).kind).toBe("protocol");
+    const error = await rejection(client(fetchImpl).startGitHubSignIn());
+    expect(error.kind).toBe("api");
+    expect(error.debug).toEqual({ status: 409, code: "protocol_error", correlationId: "req-9" });
+  });
+
+  it("the switchable client sends the sign-in calls to the client it uses now", async () => {
+    const before = fakeService().api;
+    const after = fakeService().api;
+    after.startGitHubSignIn.mockResolvedValue(pending);
+    const api = createSwitchableApiClient(before);
+    api.use(after);
+
+    await api.getGitHubAuth();
+    await api.startGitHubSignIn();
+    await api.cancelGitHubSignIn();
+    await api.signOutGitHub();
+
+    const calls = (client: typeof before) =>
+      [client.getGitHubAuth, client.startGitHubSignIn, client.cancelGitHubSignIn, client.signOutGitHub].map(
+        (fn) => fn.mock.calls.length,
+      );
+    expect(calls(after)).toEqual([1, 1, 1, 1]);
+    expect(calls(before)).toEqual([0, 0, 0, 0]);
+  });
+});

@@ -4,6 +4,7 @@ import {
   type AnswerRequest,
   ApiError,
   CreateRunResponse,
+  GitHubAuthStatus,
   LibraryDoc,
   type LibraryDocumentType,
   LibrarySearchResponse,
@@ -51,6 +52,16 @@ export interface ApiClient {
   deleteThread(id: string): Promise<void>;
   /** Saves a suggestion's view in its thread, replacing the one saved: send it whole. */
   updateSuggestion(threadId: string, suggestionId: string, body: SuggestionStatusUpdate): Promise<void>;
+  /** Where the service's GitHub sign-in stands. */
+  getGitHubAuth(): Promise<GitHubAuthStatus>;
+  /**
+   * Starts signing the service in to GitHub: pending, with the code to enter on GitHub. The service refuses (409) when
+   * it is signed in already or uses its own `GITHUB_TOKEN`.
+   */
+  startGitHubSignIn(): Promise<GitHubAuthStatus>;
+  /** Stops a pending sign-in. */
+  cancelGitHubSignIn(): Promise<GitHubAuthStatus>;
+  signOutGitHub(): Promise<GitHubAuthStatus>;
 }
 
 export type ApiClientOptions = {
@@ -88,9 +99,18 @@ export function isServiceLost(error: unknown): boolean {
 
 /** The service answered 404: what the request named isn't there. */
 export function isNotFound(error: unknown): boolean {
-  if (!(error instanceof CounselError) || error.kind !== "api") return false;
+  return statusOf(error) === 404;
+}
+
+/** The service answered 409: it refuses the request as things stand. */
+export function isConflict(error: unknown): boolean {
+  return statusOf(error) === 409;
+}
+
+function statusOf(error: unknown): number | undefined {
+  if (!(error instanceof CounselError) || error.kind !== "api") return undefined;
   const debug = error.debug as ApiErrorDebug | null | undefined;
-  return typeof debug === "object" && debug?.status === 404;
+  return typeof debug === "object" ? debug?.status : undefined;
 }
 
 const TERMINAL_EVENTS: ReadonlySet<RunEvent["type"]> = new Set(["run.completed", "run.failed", "run.cancelled"]);
@@ -195,6 +215,10 @@ export function createSwitchableApiClient(initial: ApiClient): SwitchableApiClie
     getThread: (id) => current.getThread(id),
     deleteThread: (id) => current.deleteThread(id),
     updateSuggestion: (threadId, suggestionId, body) => current.updateSuggestion(threadId, suggestionId, body),
+    getGitHubAuth: () => current.getGitHubAuth(),
+    startGitHubSignIn: () => current.startGitHubSignIn(),
+    cancelGitHubSignIn: () => current.cancelGitHubSignIn(),
+    signOutGitHub: () => current.signOutGitHub(),
   };
 }
 
@@ -208,6 +232,9 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
   const threadPath = (threadId: string, rest = "") => `/threads/${encodeURIComponent(threadId)}${rest}`;
   const getJson = <S extends z.ZodType>(schema: S, path: string) =>
     sendJson(schema, `${baseUrl}${path}`, { headers: auth });
+  // No body and no JSON content-type: the agent rejects an empty JSON body.
+  const authCall = (method: "POST" | "DELETE", path: string) =>
+    sendJson(GitHubAuthStatus, `${baseUrl}${path}`, { method, headers: auth });
 
   async function send(url: string, init: RequestInit): Promise<Response> {
     let res: Response;
@@ -333,5 +360,9 @@ export function createApiClient(opts: ApiClientOptions): ApiClient {
       const path = threadPath(threadId, `/suggestions/${encodeURIComponent(suggestionId)}`);
       await send(`${baseUrl}${path}`, postJson(body));
     },
+    getGitHubAuth: () => getJson(GitHubAuthStatus, "/auth/github"),
+    startGitHubSignIn: () => authCall("POST", "/auth/github/device"),
+    cancelGitHubSignIn: () => authCall("DELETE", "/auth/github/device"),
+    signOutGitHub: () => authCall("DELETE", "/auth/github"),
   };
 }

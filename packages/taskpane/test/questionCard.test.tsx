@@ -49,6 +49,7 @@ const runAsking = (questions: RunQuestion[], patch: Partial<ThreadRun> = {}): Th
   ordinals: {},
   suggestions: [],
   questions,
+  warnings: [],
   ...patch,
 });
 

@@ -28,6 +28,8 @@ import {
   libraryDocs,
   memoryStore,
   paymentSuggestion,
+  savedRun,
+  savedThread,
   setupThread,
   sourceOf,
   suggestionEvent,
@@ -245,6 +247,51 @@ describe("ThreadView", () => {
     expect(screen.getByText("Reference: corr-42")).toBeTruthy();
     expect(screen.queryByText("Server-side detail")).toBeNull();
     expect(liveRegion().textContent).toBe("");
+  });
+
+  it("a run with hidden instructions shows the banner with the count, also after reopening", async () => {
+    const { store, feed } = renderThreadView();
+    const started = (runId: string): RunEvent => ({ type: "run.started", runId, provider: "mock" });
+    const injection = (detail: string): RunEvent => ({ type: "warning", code: "injection_suspected", detail });
+    const injectionWarning = (detail: string) => ({ code: "injection_suspected" as const, detail });
+    const banner = (run: HTMLElement) => within(run).queryByTestId("injection-banner");
+    const says = (places: string) =>
+      `This document contains text that looks like instructions to an AI (${places}). Counsel will ignore it.`;
+
+    await settle(() => void store.getState().send({ prompt: "What is the term?" }));
+    await settle(() => feed("run-1").push([1, started("run-1")], [2, injection("3")]));
+    const first = runBlocks()[0]!;
+    expect(banner(first)?.textContent).toBe(says("3 places"));
+    await settle(() => feed("run-1").push([3, delta("The term is two years.")], [4, completed]));
+    const answer = within(first).getByTestId("answer");
+    expect(banner(first)?.compareDocumentPosition(answer)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+    // It stays: there is nothing to dismiss it with.
+    expect(within(banner(first)!).queryByRole("button")).toBeNull();
+
+    await settle(() => void store.getState().send({ prompt: "And the renewal?" }));
+    await settle(() => feed("run-2").push([1, started("run-2")], [2, injection("1")], [3, completed]));
+    expect(banner(runBlocks()[1]!)?.textContent).toBe(says("1 place"));
+
+    await settle(() =>
+      store.getState().open(
+        savedThread([
+          savedRun({ runId: "run-1", answer: "The term is two years.", warnings: [injectionWarning("2")] }),
+          savedRun({
+            runId: "run-2",
+            warnings: [{ code: "hidden_text", detail: "1" }, injectionWarning("several")],
+          }),
+          savedRun({ runId: "run-3", warnings: [{ code: "truncated_input", detail: "1" }] }),
+          savedRun({ runId: "run-4" }),
+        ]),
+        [conformer],
+      ),
+    );
+    expect(runBlocks().map((run) => banner(run)?.textContent ?? null)).toEqual([
+      says("2 places"),
+      says("some places"),
+      null,
+      null,
+    ]);
   });
 
   it("a run's suggestions show in its card, after the answer", async () => {

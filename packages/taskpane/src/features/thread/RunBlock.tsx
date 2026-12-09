@@ -10,6 +10,7 @@ import { AgentChip } from "../composer/AgentChip";
 import { SourceChip } from "../composer/SourceChip";
 import { SuggestionsCard } from "../suggestions/SuggestionsCard";
 import { Answer } from "./Answer";
+import { InjectionBanner } from "./InjectionBanner";
 import { StepsList } from "./StepsList";
 
 const useStyles = makeStyles({
@@ -75,9 +76,9 @@ export type RunBlockProps = {
 };
 
 /**
- * One run in the thread: the lawyer's message (agent chip, source chips and prompt), the agent's steps, the questions
- * it asked with their answers, the streamed answer with its citations, and the suggestions card. Each part enters as it
- * arrives.
+ * One run in the thread: the lawyer's message (agent chip, source chips and prompt), a banner when what the run was
+ * given looked like it held instructions to an AI, the agent's steps, the questions it asked with their answers, the
+ * streamed answer with its citations, and the suggestions card. Each part enters as it arrives.
  */
 export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const styles = useStyles();
@@ -86,6 +87,7 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
   const active = run.status === "starting" || run.status === "streaming";
   const hasAnswer = active || run.answer !== "" || run.citations.length > 0;
   const answered = run.questions.filter((question) => question.status === "answered");
+  const injection = run.warnings.find((warning) => warning.code === "injection_suspected");
   return (
     <motion.article
       className={styles.root}
@@ -106,6 +108,11 @@ export function RunBlock({ run, actions, doc }: RunBlockProps) {
         )}
         <p className={styles.prompt}>{run.prompt}</p>
       </motion.div>
+      {injection !== undefined && (
+        <motion.div variants={part}>
+          <InjectionBanner detail={injection.detail} />
+        </motion.div>
+      )}
       {run.steps.length > 0 && <StepsList steps={run.steps} />}
       {answered.length > 0 && (
         <motion.ul className={styles.answers} data-testid="answered-questions" variants={part}>

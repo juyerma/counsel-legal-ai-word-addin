@@ -430,7 +430,8 @@ export function savedThread(runs: ThreadRunRecord[], init: Partial<Thread> = {})
 /**
  * A fake API whose runs the test feeds (`feed(runId)`); the nth run created is `run-n`, in the saved thread
  * `THREAD_ID`. It lists `agents` (the conformer by default), the mock and a signed-in Copilot with one model, and no
- * matters, Library documents or saved threads; it accepts every suggestion status.
+ * matters, Library documents or saved threads; it accepts every suggestion status. Its GitHub sign-in is signed in,
+ * and signing out or cancelling leaves it signed out.
  */
 export function fakeService(agents: AgentInfo[] = [conformer]) {
   const feeds = new Map<string, ReturnType<typeof createFeed>>();
@@ -465,6 +466,12 @@ export function fakeService(agents: AgentInfo[] = [conformer]) {
     getThread: vi.fn<ApiClient["getThread"]>(() => Promise.reject(new Error("unused"))),
     deleteThread: vi.fn<ApiClient["deleteThread"]>(() => Promise.resolve()),
     updateSuggestion: vi.fn<ApiClient["updateSuggestion"]>(() => Promise.resolve()),
+    getGitHubAuth: vi.fn<ApiClient["getGitHubAuth"]>(() =>
+      Promise.resolve({ state: "signed_in", login: "ada-counsel", saved: true }),
+    ),
+    startGitHubSignIn: vi.fn<ApiClient["startGitHubSignIn"]>(() => Promise.reject(new Error("unused"))),
+    cancelGitHubSignIn: vi.fn<ApiClient["cancelGitHubSignIn"]>(() => Promise.resolve({ state: "signed_out" })),
+    signOutGitHub: vi.fn<ApiClient["signOutGitHub"]>(() => Promise.resolve({ state: "signed_out" })),
   } satisfies ApiClient;
   return { api, feed };
 }
