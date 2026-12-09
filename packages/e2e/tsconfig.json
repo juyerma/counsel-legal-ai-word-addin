@@ -8,5 +8,5 @@
     "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node"]
   },
-  "include": ["playwright.config.ts", "globalSetup.ts", "tests"]
+  "include": ["playwright.config.ts", "globalSetup.ts", "stubGitHub.ts", "tests"]
 }

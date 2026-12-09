@@ -238,13 +238,16 @@ See [`packages/agent/spikes/README.md`](../packages/agent/spikes/README.md).
 npm test            # Vitest, every package except e2e
 npm run typecheck
 npm run lint
-npm run e2e         # Playwright, Chromium; starts `npm run dev:fake` (outside CI, reuses a running dev server)
+npm run e2e         # Playwright, Chromium; starts `npm run dev:fake` and a stub GitHub
 ```
 
-Before the first `npm run e2e`, install the browser: `npx playwright install chromium`. With `CI=1 npm run e2e`,
-Playwright always starts its own servers (stop any dev server first: they share ports 3000 and 4000) and also writes
-an HTML report to `packages/e2e/playwright-report/`. The servers it starts save their threads in
-`.counsel/e2e-threads/`, which each run clears first, so your own `.counsel/threads/` is left alone.
+Before the first `npm run e2e`, install the browser: `npx playwright install chromium`. Playwright always starts its
+own servers, never a running dev server (stop it first: they share ports 3000 and 4000), and a stub GitHub on port
+4010; with `CI=1` it also writes an HTML report to `packages/e2e/playwright-report/`. The servers it starts save their
+threads in `.counsel/e2e-threads/`, which each run clears first, so your own `.counsel/threads/` is left alone. Their
+agent runs the mock unless a test chooses Copilot, and signs in to the stub instead of GitHub: it ignores
+`GITHUB_TOKEN`, keeps the sign-in in memory rather than your keychain, and has the stub as its proxy, which forwards
+nothing, so nothing it starts reaches GitHub or Copilot.
 
 CI (`.github/workflows/ci.yml`) runs the same commands on every push and pull request to `main`: `npm ci`, then
 typecheck, lint and unit tests in one job, and the Playwright tests in another, which uploads the report and traces

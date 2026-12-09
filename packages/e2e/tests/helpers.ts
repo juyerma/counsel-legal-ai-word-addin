@@ -136,6 +136,52 @@ export async function rejectThisRun(page: Page): Promise<void> {
   await confirm.click();
 }
 
+/** Requests to the service, through the pane's server, with the dev token the pane uses. */
+async function serviceApi(page: Page) {
+  const config = await page.request.get("/config.json");
+  const { apiBase, devToken } = (await config.json()) as { apiBase: string; devToken: string };
+  const headers = { authorization: `Bearer ${devToken}` };
+  return {
+    get: (path: string) => page.request.get(`${apiBase}${path}`, { headers }),
+    delete: (path: string) => page.request.delete(`${apiBase}${path}`, { headers }),
+  };
+}
+
+/** A state of the service's GitHub sign-in, as `@counsel/shared`'s `GitHubAuthStatus` has it. */
+export type GitHubSignInState = "signed_out" | "pending" | "signed_in" | "env";
+
+/** Where the service's GitHub sign-in stands. */
+export async function gitHubSignInState(page: Page): Promise<GitHubSignInState> {
+  const response = await (await serviceApi(page)).get("/auth/github");
+  expect(response.ok()).toBe(true);
+  return ((await response.json()) as { state: GitHubSignInState }).state;
+}
+
+/**
+ * Signs the service out of GitHub, stopping any sign-in under way. The sign-in is the whole service's, which every
+ * test shares: a test that signs in signs out when it ends, passed or not.
+ */
+export async function signOutOfGitHub(page: Page): Promise<void> {
+  const response = await (await serviceApi(page)).delete("/auth/github");
+  expect(response.ok()).toBe(true);
+  expect(((await response.json()) as { state: GitHubSignInState }).state).toBe("signed_out");
+}
+
+/** Opens Settings from the pane's header, and returns it. */
+export async function openSettings(page: Page) {
+  await page.getByRole("button", { name: "Settings", exact: true }).click();
+  const settings = page.getByRole("region", { name: "Settings", exact: true });
+  await expect(settings).toBeVisible();
+  return settings;
+}
+
+/** Chooses the runner named `name` in Settings, which must show. */
+export async function chooseRunner(page: Page, name: "Mock (no AI, scripted)" | "GitHub Copilot"): Promise<void> {
+  const radio = page.getByRole("radio", { name, exact: true });
+  await radio.check();
+  await expect(radio).toBeChecked();
+}
+
 /** History, while it shows. */
 function historyPanel(page: Page) {
   return page.getByRole("region", { name: "History", exact: true });
@@ -171,10 +217,7 @@ export async function waitForSaved(
 ): Promise<string> {
   const docKey = await fake(page, (f) => f.settings.get("counsel.docKey"));
   if (docKey === undefined) throw new Error("The document has no key: nothing has run on it.");
-  const config = await page.request.get("/config.json");
-  const { apiBase, devToken } = (await config.json()) as { apiBase: string; devToken: string };
-  const get = (path: string) =>
-    page.request.get(`${apiBase}${path}`, { headers: { authorization: `Bearer ${devToken}` } });
+  const { get } = await serviceApi(page);
   let id: string | undefined;
   await expect
     .poll(
