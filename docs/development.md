@@ -20,6 +20,9 @@ agent, how threads are saved, real models through GitHub Copilot, and the checks
 npm install
 ```
 
+The lockfiles name packages by version and integrity hash, not by registry URL (`omit-lockfile-registry-resolved` in
+`.npmrc`), so installs use whichever npm registry you have configured.
+
 ## Run in a browser (fake mode)
 
 ```sh
@@ -224,7 +227,7 @@ cp packages/agent/.env.example packages/agent/.env
 | `COUNSEL_GITHUB_CLIENT_ID` | Counsel's own GitHub App | The GitHub App the pane signs in to (see [Your own GitHub App](#your-own-github-app)) |
 | `COUNSEL_SECRET_STORE` | `keychain` | Where the sign-in is kept: `keychain` (the OS keychain) or `memory` (until the service stops) |
 | `COUNSEL_COPILOT_MODEL` | Copilot's default | The model of Copilot runs that name none |
-| `COUNSEL_COPILOT_TIMEOUT_MS` | `600000` (ten minutes) | How long a Copilot run may take, in milliseconds: at most `3600000` (an hour), so a run ends before the token it started with is renewed |
+| `COUNSEL_COPILOT_TIMEOUT_MS` | `600000` (ten minutes) | How long a Copilot run may take, in milliseconds: at most `3600000` (an hour), so a run ends before the token it started with expires |
 | `COUNSEL_SECTION_TOKENS` | from the model | Past how many tokens a run's prompt is reviewed in sections (see [Long documents](#long-documents)) |
 | `COUNSEL_PROVIDER` | `mock` | The runner of requests that name none; the pane always names one |
 
