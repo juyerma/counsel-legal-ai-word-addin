@@ -1,0 +1,14 @@
+# Secret scanning: `gitleaks git .` scans every commit with gitleaks' default rules.
+# The values below are test fixtures, not credentials: GitHub's documentation example tokens for a GitHub App
+# user-to-server token and its refresh token, and a made-up bearer token (base64 for
+# "test-token-that-is-43-chars-long"). They're listed one by one so any other token still fails the scan.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures"
+regexes = [
+  '''^ghu_16C7e42F292c6912E7710c838347Ae178B4a$''',
+  '''^ghr_1B4a2e77838347a7E420ce178F2E7c6912E1''',
+  '''^dGVzdC10b2tlbi10aGF0LWlzLTQzLWNoYXJzLWxvbmc$''',
+]
